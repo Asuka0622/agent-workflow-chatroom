@@ -101,7 +101,11 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.post('/mcp', async (req, res) => {
     const body = req.body;
     const ac = new AbortController();
-    req.on('close', () => ac.abort());
+    // `req` emits 'close' as soon as a POST body has been read, which cancelled every chatroom_wait at
+    // once. The response's 'close' before it finished is the real "client went away".
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
 
     try {
       if (Array.isArray(body)) {
@@ -868,7 +872,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     const onClose = () => {
       if (!res.writableEnded) ac.abort();
     };
-    req.on('close', onClose);
+    // the response's close, not the request's: a POST request "closes" once its body is read
+    res.on('close', onClose);
     try {
       const body = (req.body || {}) as {
         prompt?: string;
