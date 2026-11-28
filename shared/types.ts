@@ -113,6 +113,12 @@ export interface WorkflowNodeConfig {
   fallbackProviderId?: string;
   /** How upstream outputs reach this node's prompt: auto (default) / full / summary / none */
   inputMode?: 'auto' | 'full' | 'summary' | 'none';
+  /** Model for this node, overriding the member's default (e.g. opus / sonnet / haiku for Claude) */
+  model?: string;
+  /** Thinking effort for this node, overriding the member's default */
+  effort?: ThinkingLevel;
+  /** Cheaper model of the same subscription to try before switching to the fallback member */
+  downgradeModel?: string;
   position: { x: number; y: number };
   width?: number;
 }
@@ -133,6 +139,8 @@ export interface WorkflowDefinition {
   description: string;
   nodes: WorkflowNodeConfig[];
   edges: WorkflowEdgeConfig[];
+  /** At most this many model nodes run at once (default 3); the rest wait as "queued" */
+  maxParallelModels?: number;
 }
 
 export type WorkflowTemplateCategory = 'dev' | 'review' | 'brainstorm' | 'writing' | 'custom';
@@ -166,6 +174,8 @@ export interface NodeExecutionState {
   branchResult?: 'true' | 'false';
   /** Isolated git worktree this node edited code in (nodes with codeEdits) */
   worktree?: NodeWorktree;
+  /** model actually used, when the node or a downgrade picked one */
+  modelUsed?: string;
 }
 
 export interface NodeWorktree {
@@ -219,6 +229,8 @@ export interface TokenUsage {
   cacheReadTokens?: number;
   costUsd?: number;
   creditsUsed?: number;
+  /** model that produced this usage, when known (per-node model overrides) */
+  model?: string;
   estimated?: boolean;
   source?: 'api' | 'cli' | 'agent' | 'estimated';
 }
@@ -257,6 +269,8 @@ export interface MemberUsageRecord {
   exactTokens: number;
   estimatedTokens: number;
   totalCostUsd?: number;
+  /** the same member's usage split by model (one subscription, several models) */
+  byModel?: Record<string, { calls: number; totalTokens: number; costUsd?: number }>;
   lastUsedAt?: string;
   quota?: MemberQuotaConfig;
 }
@@ -379,6 +393,8 @@ export interface AgentTask {
 
 export interface ApprovalPayload {
   decision: 'approved' | 'rejected';
+  /** Which waiting gate this decision is for; defaults to the first one waiting */
+  nodeId?: string;
   feedback?: string;
   overrideSynthesis?: string;
 }

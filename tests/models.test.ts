@@ -1,0 +1,126 @@
+import { fakeProvider, reqNode, node, tmpRoot, waitForRun } from './helpers.js';
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import type { ProviderConfig } from '../shared/types.js';
+import { buildCliInvocation } from '../server/cliRunner.js';
+import { engine } from '../server/engine.js';
+import {
+  loadMemberUsage,
+  loadWorkflow,
+  saveProviders,
+  saveWorkflow,
+  subscriptionKeyOf,
+  syncSubscriptionQuota,
+  updateMemberQuota,
+} from '../server/store.js';
+
+const cli = (command: string, args: string[], extra: Partial<ProviderConfig> = {}): ProviderConfig => ({
+  id: command,
+  name: command,
+  shortName: command,
+  accentColor: '#000',
+  subscriptionHint: '',
+  command,
+  args,
+  inputMode: 'stdin',
+  installCmd: '',
+  loginCmd: '',
+  docsHint: '',
+  timeoutSec: 300,
+  ...extra,
+});
+
+describe('per-node model and effort reach the CLI', () => {
+  test('Claude: --model and --effort, plus stream-json for live quota', () => {
+    const { args } = buildCliInvocation(
+      cli('claude', ['-p', '--output-format', 'text'], { modelFlag: '--model', model: 'opus', thinkingLevel: 'high' }),
+      'p',
+    );
+    assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'opus']);
+    assert.deepEqual(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2), ['--effort', 'high']);
+    assert.ok(args.includes('stream-json') && args.includes('--verbose'));
+  });
+
+  test('Codex: -m, reasoning effort mapped (max → xhigh), workspace-write only with edits', () => {
+    const codex = cli('codex', ['exec', '-'], { modelFlag: '-m', model: 'gpt-x', thinkingLevel: 'max' });
+    const plain = buildCliInvocation(codex, 'p').args;
+    assert.ok(plain.join(' ').includes('-m gpt-x'));
+    assert.ok(plain.includes('model_reasoning_effort=xhigh'));
+    assert.ok(!plain.includes('--sandbox'));
+    const edits = buildCliInvocation(codex, 'p', { allowEdits: true }).args;
+    assert.deepEqual(edits.slice(0, 3), ['exec', '--sandbox', 'workspace-write']);
+  });
+
+  test('Ollama: the model is the positional argument after run', () => {
+    const { args } = buildCliInvocation(cli('ollama', ['run', 'qwen2.5-coder:14b'], { model: 'llama3.3' }), 'p');
+    assert.ok(args.includes('llama3.3'));
+    assert.ok(!args.includes('qwen2.5-coder:14b'));
+    assert.ok(args.includes('--verbose'));
+  });
+});
+
+describe('one subscription, many members', () => {
+  test('members driving the same official CLI share a subscription key', () => {
+    assert.equal(subscriptionKeyOf(cli('claude', [])), 'cli:claude');
+    assert.equal(subscriptionKeyOf(cli(String.raw`C:\npm\claude.cmd`, [])), 'cli:claude');
+    assert.notEqual(subscriptionKeyOf(cli('codex', [])), 'cli:claude');
+    assert.equal(subscriptionKeyOf(cli('node', [], { id: 'x' })), 'member:x');
+    assert.equal(subscriptionKeyOf(cli('claude', [], { id: 'api', connectionType: 'anthropic_api' as ProviderConfig['connectionType'] })), 'member:api');
+  });
+
+  test('an official quota reading is copied to every member of that subscription', () => {
+    saveProviders([cli('claude', [], { id: 'claude_opus' }), cli('claude.exe', [], { id: 'claude_fast' }), cli('codex', [], { id: 'codex' })]);
+    const ids = syncSubscriptionQuota('claude_opus', { mode: 'subscription', usedPercent: 42, balanceSource: 'api' });
+    assert.deepEqual(ids.sort(), ['claude_fast', 'claude_opus']);
+    const usage = loadMemberUsage();
+    assert.equal(usage.claude_fast?.quota?.usedPercent, 42);
+    assert.equal(usage.codex?.quota?.usedPercent, undefined);
+  });
+});
+
+describe('engine: models within one member', () => {
+  function start(nodes: ReturnType<typeof node>[]) {
+    saveWorkflow({ ...loadWorkflow(), nodes, edges: [] });
+    const run = engine.createAndStartRun({ title: 't', requirement: 'test', repoPath: tmpRoot, executionMode: 'real', startWorkflow: true });
+    return () => engine.getRun(run.id);
+  }
+  const finished = (r: { status: string }) => r.status === 'completed' || r.status === 'failed';
+
+  test('the node’s model is passed to the CLI and usage is filed under that model', async () => {
+    saveProviders([fakeProvider('echo', 'args', '', { modelFlag: '--model' })]);
+    const get = start([reqNode(), node('n', 'llm', ['user_requirement'], { providerId: 'echo', model: 'opus' })]);
+    const run = await waitForRun(get, finished);
+    assert.equal(run.nodes.n.status, 'completed');
+    assert.match(run.nodes.n.output, /ARGS .*--model opus/);
+    assert.equal(run.nodes.n.modelUsed, 'opus');
+    assert.equal(run.nodes.n.providerUsed, 'echo · opus');
+    assert.equal(loadMemberUsage().echo?.byModel?.opus?.calls, 1);
+  });
+
+  test('a rate-limited model drops to the same subscription’s cheaper model first', async () => {
+    saveProviders([fakeProvider('gate', 'model-gate', 'sonnet', { modelFlag: '--model' }), fakeProvider('ok', 'ok', 'other')]);
+    const get = start([
+      reqNode(),
+      node('n', 'llm', ['user_requirement'], { providerId: 'gate', model: 'opus', downgradeModel: 'sonnet', fallbackProviderId: 'ok' }),
+    ]);
+    const run = await waitForRun(get, finished);
+    assert.equal(run.nodes.n.status, 'completed');
+    assert.match(run.nodes.n.output, /OK on sonnet/);
+    assert.equal(run.nodes.n.modelUsed, 'sonnet');
+    assert.ok(run.nodes.n.logs.some((l) => l.includes('降级到同订阅的 sonnet')));
+  });
+
+  test('a used-up subscription skips all its models and goes to another member', async () => {
+    saveProviders([fakeProvider('tired', 'model-gate', 'sonnet', { modelFlag: '--model' }), fakeProvider('ok', 'ok', 'other')]);
+    updateMemberQuota('tired', { mode: 'subscription', usedPercent: 99, balanceSource: 'api', balanceCheckedAt: new Date().toISOString() });
+    const get = start([
+      reqNode(),
+      node('n', 'llm', ['user_requirement'], { providerId: 'tired', model: 'opus', downgradeModel: 'sonnet', fallbackProviderId: 'ok' }),
+    ]);
+    const run = await waitForRun(get, finished);
+    assert.equal(run.nodes.n.status, 'completed');
+    assert.match(run.nodes.n.output, /OK from other/);
+    assert.ok(!run.nodes.n.logs.some((l) => l.includes('降级到同订阅')), 'did not waste a call on the same subscription');
+    assert.ok(run.nodes.n.logs.some((l) => /已用 99%，直接改用 ok/.test(l)));
+  });
+});

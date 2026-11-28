@@ -231,6 +231,7 @@ export const App: React.FC = () => {
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [inlineFeedback, setInlineFeedback] = useState('');
+  const [pickedGateId, setPickedGateId] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
@@ -1568,7 +1569,8 @@ export const App: React.FC = () => {
   const handleApproval = async (payload: ApprovalPayload) => {
     if (!activeRun) return;
     try {
-      const { run } = await api.submitApproval(activeRun.id, payload);
+      // several gates can wait at once (parallel branches): decide for the one on screen
+      const { run } = await api.submitApproval(activeRun.id, { ...payload, nodeId: payload.nodeId ?? approvalGateId ?? undefined });
       setActiveRun(run);
       setInlineFeedback('');
     } catch (err) {
@@ -2001,6 +2003,10 @@ export const App: React.FC = () => {
   const isWaitingApproval =
     activeRun?.status === 'waiting_approval' ||
     Object.values(activeRun?.nodes || {}).some((n) => n.status === 'waiting_approval');
+  // gates waiting right now, in canvas order; the card decides for the picked one (default: first)
+  const waitingGates = (workflow?.nodes || []).filter((n) => activeRun?.nodes[n.id]?.status === 'waiting_approval');
+  const approvalGateId =
+    waitingGates.find((g) => g.id === pickedGateId)?.id ?? waitingGates[0]?.id ?? null;
   const isRunning = activeRun?.status === 'running';
   const hasWorkflowActivity = Boolean(activeRun?.requirement);
   const totalConnectedCount = onlineAgents.length + readyProviders.length;
@@ -3722,7 +3728,29 @@ export const App: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <Hand size={16} />
                     <strong>{tr('等待人工拍板', 'Awaiting Approval')}</strong>
-                    <span className="muted-sm">{tr('双方案对比已完成', 'Proposals ready for review')}</span>
+                    {waitingGates.length > 1 ? (
+                      <select
+                        className="select approval-gate-pick"
+                        value={approvalGateId ?? ''}
+                        onChange={(e) => setPickedGateId(e.target.value)}
+                        title={tr('有多个拍板同时在等，选择要处理的一个', 'Several gates are waiting; pick one')}
+                      >
+                        {waitingGates.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.title}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="muted-sm">
+                        {waitingGates[0]?.title || tr('双方案对比已完成', 'Proposals ready for review')}
+                      </span>
+                    )}
+                    {waitingGates.length > 1 && (
+                      <span className="muted-sm">
+                        {tr(`共 ${waitingGates.length} 个在等`, `${waitingGates.length} waiting`)}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"

@@ -6,8 +6,8 @@ import { engine } from '../server/engine.js';
 import { loadWorkflow, saveWorkflow } from '../server/store.js';
 
 /** Save `nodes` as the workflow and start a run. Mock mode speeds delays up 5x (1s → 200ms). */
-function start(nodes: WorkflowNodeConfig[], executionMode: 'mock' | 'real' = 'mock') {
-  saveWorkflow({ ...loadWorkflow(), nodes, edges: [] });
+function start(nodes: WorkflowNodeConfig[], executionMode: 'mock' | 'real' = 'mock', maxParallelModels?: number) {
+  saveWorkflow({ ...loadWorkflow(), nodes, edges: [], maxParallelModels });
   const run = engine.createAndStartRun({ title: 't', requirement: 'test', repoPath: tmpRoot, executionMode, startWorkflow: true });
   const get = () => engine.getRun(run.id);
   return { id: run.id, get, clock: statusClock(get) };
@@ -123,5 +123,65 @@ describe('event-driven scheduler', () => {
     assert.equal(run.status, 'completed');
     assert.equal(run.nodes.off.status, 'skipped');
     assert.equal(run.nodes.after_off.status, 'completed');
+  });
+});
+
+describe('parallel-model cap and targeted approvals', () => {
+  test('no more model nodes run at once than the cap; the rest wait as queued', async () => {
+    const models = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) =>
+      node(id, 'llm', ['user_requirement'], { providerId: 'claude', promptTemplate: '{{requirement}}' }),
+    );
+    const { get } = start([reqNode(), ...models, delay('join', models.map((m) => m.id), 1)], 'mock', 2);
+    let maxRunning = 0;
+    let sawQueued = false;
+    const sampler = setInterval(() => {
+      const nodes = Object.entries(get()?.nodes || {}).filter(([id]) => id.startsWith('m'));
+      maxRunning = Math.max(maxRunning, nodes.filter(([, s]) => s.status === 'running').length);
+      sawQueued ||= nodes.some(([, s]) => s.status === 'queued');
+    }, 10);
+    const run = await waitForRun(get, finished, 30_000);
+    clearInterval(sampler);
+    assert.equal(run.status, 'completed');
+    assert.equal(maxRunning, 2, `at most 2 at once (saw ${maxRunning})`);
+    assert.ok(sawQueued, 'extra nodes showed as queued');
+    assert.ok(run.nodes.m5.logs.some((l) => l.includes('排队中')));
+  });
+
+  test('non-model nodes are not held back by the cap', async () => {
+    const { get, clock } = start(
+      [
+        reqNode(),
+        node('m1', 'llm', ['user_requirement'], { providerId: 'claude' }),
+        delay('d1', ['user_requirement'], 1),
+        delay('d2', ['user_requirement'], 1),
+      ],
+      'mock',
+      1,
+    );
+    await waitForRun(get, finished);
+    clock.stop();
+    assert.ok(clock.at('d2', 'running')! < clock.at('m1', 'completed')!, 'delays ran alongside the single model slot');
+  });
+
+  test('with two gates waiting, approving one by id moves only its branch', async () => {
+    const { id, get } = start([
+      reqNode(),
+      delay('a', ['user_requirement'], 1),
+      delay('b', ['user_requirement'], 1),
+      node('g1', 'human_gate', ['a']),
+      node('g2', 'human_gate', ['b']),
+      delay('after_g1', ['g1'], 1),
+      delay('after_g2', ['g2'], 1),
+    ]);
+    await waitForRun(get, (r) => r.status === 'waiting_approval');
+    engine.submitApproval(id, { decision: 'approved', nodeId: 'g2' });
+    let run = await waitForRun(get, (r) => r.nodes.after_g2.status === 'completed');
+    assert.equal(run.nodes.g1.status, 'waiting_approval', 'g1 is still waiting');
+    assert.equal(run.nodes.after_g1.status, 'idle');
+    assert.throws(() => engine.submitApproval(id, { decision: 'approved', nodeId: 'g2' }), /不在等待中/);
+
+    engine.submitApproval(id, { decision: 'approved', nodeId: 'g1' });
+    run = await waitForRun(get, finished);
+    assert.equal(run.status, 'completed');
   });
 });

@@ -52,7 +52,7 @@ describe('model node recovery', () => {
     const run = await waitForRun(get, finished);
     assert.equal(run.nodes.n.status, 'completed');
     assert.equal(run.nodes.n.output.trim(), 'OK from backup');
-    assert.match(recoveryLog(run.nodes.n.logs), /已用 99%，直接改用备用模型 ok/);
+    assert.match(recoveryLog(run.nodes.n.logs), /已用 99%，直接改用 ok/);
   });
 
   test('a CLI that cannot run is not retried', async () => {

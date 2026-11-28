@@ -43,6 +43,7 @@ import {
   loadWorkflowTemplates,
   loadMemberUsage,
   recordMemberUsage,
+  subscriptionKeyOf,
   saveArtifact,
   saveRun,
   saveWorkflow,
@@ -73,10 +74,32 @@ export function deriveRoomTitle(content: string): string {
 interface NodeActor {
   id: string;
   shortName: string;
+  /** model this run uses, when a node / downgrade picked one */
+  model?: string;
   avatar?: string;
   accentColor: string;
   isConnectedAgent: boolean;
   provider?: ProviderConfig;
+}
+
+const DEFAULT_MAX_PARALLEL_MODELS = 3;
+
+/** The same member running a specific model / effort (copies the provider; agents are left as they are). */
+function withModel(actor: NodeActor, model?: string, effort?: ProviderConfig['thinkingLevel']): NodeActor {
+  if (!actor.provider || (!model && (!effort || effort === 'default'))) return { ...actor, model: actor.provider?.model || undefined };
+  const provider: ProviderConfig = {
+    ...actor.provider,
+    model: model || actor.provider.model,
+    thinkingLevel: effort && effort !== 'default' ? effort : actor.provider.thinkingLevel,
+  };
+  return { ...actor, provider, model: provider.model || undefined };
+}
+
+const actorLabel = (a: NodeActor) => (a.model ? `${a.shortName} · ${a.model}` : a.shortName);
+
+/** Node kinds that call a model (and so count against the parallel-model cap). */
+function isModelKind(kind?: string): boolean {
+  return kind === 'llm' || kind === 'consensus' || kind === 'debate' || kind === 'review_loop';
 }
 
 /** Is this a quota / rate-limit problem, a problem retrying cannot fix, or worth another try? */
@@ -1167,9 +1190,11 @@ ${promptBody}`;
     if (!run) {
       throw new Error('找不到对应的运行记录');
     }
-    const gate = Object.values(run.nodes).find((n) => n.status === 'waiting_approval');
-    if (!gate) {
-      throw new Error('当前不处于「拍板」等待状态');
+    const gate = payload.nodeId
+      ? run.nodes[payload.nodeId]
+      : Object.values(run.nodes).find((n) => n.status === 'waiting_approval');
+    if (!gate || gate.status !== 'waiting_approval') {
+      throw new Error(payload.nodeId ? '这个拍板节点当前不在等待中' : '当前不处于「拍板」等待状态');
     }
     const gateId = gate.nodeId;
 
@@ -1362,7 +1387,7 @@ ${promptBody}`;
           // Idle nodes whose existing dependencies are ALL completed/skipped (and not already started)
           const readyNodes = workflow.nodes.filter((node) => {
             const st = run.nodes[node.id];
-            if (!st || st.status !== 'idle' || inFlight.has(node.id)) return false;
+            if (!st || (st.status !== 'idle' && st.status !== 'queued') || inFlight.has(node.id)) return false;
             const validDeps = (node.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));
             return validDeps.every((depId) => {
               const dep = run.nodes[depId];
@@ -1387,7 +1412,22 @@ ${promptBody}`;
               });
             }
 
+            const cap = Math.max(1, Math.min(10, Number(workflow.maxParallelModels ?? DEFAULT_MAX_PARALLEL_MODELS) || DEFAULT_MAX_PARALLEL_MODELS));
+            let runningModels = Array.from(inFlight.keys()).filter((id) => isModelKind(workflow.nodes.find((n) => n.id === id)?.kind)).length;
             for (const node of readyNodes.filter((n) => n.kind !== 'human_gate')) {
+              if (isModelKind(node.kind)) {
+                if (runningModels >= cap) {
+                  // over the cap: wait in line; a finishing node kicks the loop and frees a slot
+                  const st = run.nodes[node.id];
+                  if (st.status !== 'queued') {
+                    st.status = 'queued';
+                    st.logs.push(`排队中：同时最多运行 ${cap} 个模型节点，等前面的完成后自动开始。`);
+                    this.emitUpdate(run);
+                  }
+                  continue;
+                }
+                runningModels += 1;
+              }
               const p = this.executeNode(run, workflow, node, aborter.signal)
                 .catch((err) => {
                   const st = run.nodes[node.id];
@@ -1708,6 +1748,7 @@ ${promptBody}`;
             { inputText: `${run.requirement || ''}\n${node.promptTemplate || ''}`, outputText: state.output },
             'estimated',
           );
+        if (state.modelUsed) nodeUsage.model = state.modelUsed;
         chatMsg.usage = nodeUsage;
         if (!useMock) {
           recordMemberUsage(usedActor.id, nodeUsage);
@@ -1930,15 +1971,26 @@ ${promptBody}`;
     onDispatched: (meta: { taskId: string; taskFilePath: string; replyMdPath: string; directPrompt: string }) => void,
     onSwitch: (actor: NodeActor) => void,
   ): Promise<NodeActor> {
+    const state = run.nodes[node.id];
+    // the node's own model / effort (same member, same subscription)
+    const first = withModel(primary, node.model, node.effort);
+    if (first.model) {
+      this.appendNodeLog(run, node.id, `[模型] ${first.shortName} · ${first.model}${node.effort && node.effort !== 'default' ? ` · 思考 ${node.effort}` : ''}\n`);
+    }
+    state.modelUsed = first.model;
+    state.providerUsed = actorLabel(first);
+
     // dry runs and external agents (their own app handles retries) run once, as before
     if (useMock || primary.isConnectedAgent) {
-      await this.executeLlmNode(run, node, primary, useMock, signal, onClaimed, onDispatched);
-      return primary;
+      await this.executeLlmNode(run, node, first, useMock, signal, onClaimed, onDispatched);
+      return first;
     }
-    const state = run.nodes[node.id];
     const log = (line: string) => this.appendNodeLog(run, node.id, `[容错] ${line}\n`);
     const retries = Math.max(0, Math.min(3, Number(node.retries ?? 1) || 0));
-    const candidates = [primary];
+    const candidates: NodeActor[] = [first];
+    if (node.downgradeModel && node.downgradeModel !== first.model) {
+      candidates.push(withModel(primary, node.downgradeModel, node.effort));
+    }
     if (node.fallbackProviderId && node.fallbackProviderId !== primary.id) {
       const fb = this.resolveActor(providers, node.fallbackProviderId);
       if (fb.id === node.fallbackProviderId) candidates.push(fb);
@@ -1950,11 +2002,21 @@ ${promptBody}`;
       const next = candidates[ci + 1];
       const usedUp = next ? subscriptionUsedUp(actor.id) : null;
       if (usedUp !== null) {
-        log(`${actor.shortName} 的订阅额度已用 ${usedUp}%，直接改用备用模型 ${next!.shortName}`);
-        continue;
+        // a used-up window covers every model of that subscription: jump past all of them
+        const key = actor.provider ? subscriptionKeyOf(actor.provider) : `member:${actor.id}`;
+        let skip = ci + 1;
+        while (skip < candidates.length && candidates[skip].provider && subscriptionKeyOf(candidates[skip].provider!) === key) skip++;
+        if (skip >= candidates.length) {
+          log(`${actorLabel(actor)} 的订阅额度已用 ${usedUp}%，同订阅没有其他可用模型，仍尝试运行`);
+        } else {
+          log(`${actorLabel(actor)} 的订阅额度已用 ${usedUp}%，直接改用 ${actorLabel(candidates[skip])}`);
+          ci = skip - 1;
+          continue;
+        }
       }
       if (ci > 0) {
-        state.providerUsed = actor.shortName;
+        state.providerUsed = actorLabel(actor);
+        state.modelUsed = actor.model;
         onSwitch(actor);
         this.emitUpdate(run);
       }
@@ -1974,7 +2036,7 @@ ${promptBody}`;
             .slice(0, 200);
           const kind = classifyModelFailure(err);
           if (kind !== 'transient') {
-            log(`${actor.shortName} ${kind === 'quota' ? '额度不足或被限流' : '无法运行'}：${msg}`);
+            log(`${actorLabel(actor)} ${kind === 'quota' ? '额度不足或被限流' : '无法运行'}：${msg}`);
             break;
           }
           if (attempt < retries) {
@@ -1991,7 +2053,13 @@ ${promptBody}`;
           }
         }
       }
-      if (next) log(`改用备用模型 ${next.shortName}`);
+      if (next) {
+        log(
+          next.id === actor.id
+            ? `降级到同订阅的 ${next.model}`
+            : `改用备用模型 ${actorLabel(next)}`,
+        );
+      }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? '没有可用的模型'));
   }

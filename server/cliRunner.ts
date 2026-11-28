@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
-import { updateMemberQuota } from './store.js';
+import { syncSubscriptionQuota } from './store.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -461,11 +461,23 @@ export function parseOllamaVerbose(stderr: string): TokenUsage | null {
   return { inputTokens: input, outputTokens: output, totalTokens: input + output, estimated: false, source: 'cli' };
 }
 
-export function runProviderCli(
+export interface CliInvocation {
+  args: string[];
+  jsonKind: 'claude' | 'gemini' | null;
+  expectClaudeJson: boolean;
+  isOllamaCli: boolean;
+  commandPreview: string;
+}
+
+/**
+ * Everything about how a CLI member is invoked, without running it: output format upgrades, edit
+ * permissions, model and effort flags. Pure, so the per-node model / effort mapping can be unit-tested.
+ */
+export function buildCliInvocation(
   provider: ProviderConfig,
   prompt: string,
-  options: RunCliOptions,
-): Promise<RunCliResult> {
+  options: Pick<RunCliOptions, 'allowEdits'> = {},
+): CliInvocation {
   const args = [...provider.args];
   const cmdLower = provider.command.toLowerCase();
   const isClaudeCli = cmdLower === 'claude' || cmdLower.endsWith('\\claude') || cmdLower.endsWith('/claude') || cmdLower.endsWith('claude.cmd') || cmdLower.endsWith('claude.exe');
@@ -518,6 +530,11 @@ export function runProviderCli(
   }
   if (provider.model && provider.modelFlag) {
     args.push(provider.modelFlag, provider.model);
+  } else if (provider.model && isOllamaCli) {
+    const runIdx = args.indexOf('run');
+    const modelIdx = args.findIndex((a, i) => i > runIdx && !a.startsWith('-'));
+    if (modelIdx > runIdx) args[modelIdx] = provider.model;
+    else args.splice(runIdx + 1, 0, provider.model);
   }
   const effort = provider.thinkingLevel;
   if (effort && effort !== 'default') {
@@ -549,6 +566,16 @@ export function runProviderCli(
       ? `${provider.command} ${args.join(' ')} < prompt.txt`
       : `${provider.command} ${args.slice(0, -1).join(' ')} "<prompt>"`;
 
+
+  return { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview };
+}
+
+export function runProviderCli(
+  provider: ProviderConfig,
+  prompt: string,
+  options: RunCliOptions,
+): Promise<RunCliResult> {
+  const { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview } = buildCliInvocation(provider, prompt, options);
   const cwd = fs.existsSync(options.cwd) ? options.cwd : process.cwd();
 
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
@@ -657,7 +684,7 @@ export function runProviderCli(
             if (rateLimit) {
               const quota = claudeRateLimitToQuota(rateLimit);
               if (quota) {
-                updateMemberQuota(provider.id, quota);
+                syncSubscriptionQuota(provider.id, quota);
                 options.onLog?.(
                   `[Claude CLI] 订阅额度：5 小时窗口已用 ${quota.usedPercent}%${quota.secondaryUsedPercent !== undefined ? ` · 7 天窗口已用 ${quota.secondaryUsedPercent}%` : ''}\n`,
                 );

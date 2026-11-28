@@ -298,6 +298,24 @@ const MODEL_NODE_KINDS = new Set<NodeKind>(['llm', 'consensus', 'debate', 'revie
 
 const CANVAS_SNAP = 16;
 
+const isClaudeMember = (p: ProviderConfig) =>
+  (!p.connectionType || p.connectionType === 'cli') && /(^|[\\/])claude(\.(exe|cmd))?$/i.test(p.command.trim());
+
+/** Model names worth suggesting for a member. Claude CLI accepts the stable aliases; others: their default. */
+function modelSuggestionsFor(p?: ProviderConfig): string[] {
+  if (!p) return [];
+  const own = p.model ? [p.model] : [];
+  return isClaudeMember(p) ? Array.from(new Set(['opus', 'sonnet', 'haiku', ...own])) : own;
+}
+
+/** Rough difficulty of a node from its title / subtitle. */
+function tierForNode(n: WorkflowNodeConfig): 'opus' | 'sonnet' | 'haiku' {
+  const text = `${n.title} ${n.subtitle || ''}`;
+  if (/规划|方案|架构|设计|审查|评审|审阅|裁判|汇总|合成|决策|plan|design|review|architect|judge/i.test(text)) return 'opus';
+  if (/检查|格式|整理|摘要|翻译|命名|校对|lint|format|summar|translate|check/i.test(text)) return 'haiku';
+  return 'sonnet';
+}
+
 /** Same node data? Callbacks and config compare by identity, run state by value (SSE sends fresh objects). */
 function canvasDataEqual(a: CanvasNodeData, b: CanvasNodeData): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof CanvasNodeData>;
@@ -363,6 +381,8 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
         };
       case 'waiting_approval':
         return { icon: <Hand size={11} />, text: tr('待拍板', 'Approval'), cls: 'is-waiting' };
+      case 'queued':
+        return { icon: <Clock size={11} />, text: tr('排队中', 'Queued'), cls: 'is-queued' };
       case 'completed':
         return {
           icon: <CheckCircle2 size={11} />,
@@ -1396,6 +1416,30 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     [onSaveWorkflow, selectedNodeId],
   );
 
+  // Same subscription, different models: heavy thinking on the strong model, routine work on cheaper ones
+  const handleTierModels = async () => {
+    const wf = workflowRef.current;
+    let changed = 0;
+    const nextNodes = wf.nodes.map((n) => {
+      if (n.kind !== 'llm' || n.model) return n;
+      const member = providers.find((p) => p.id === n.providerId);
+      if (!member || !isClaudeMember(member)) return n;
+      const tier = tierForNode(n);
+      changed += 1;
+      return { ...n, model: tier, downgradeModel: n.downgradeModel ?? (tier === 'opus' ? 'sonnet' : tier === 'sonnet' ? 'haiku' : undefined) };
+    });
+    if (changed === 0) {
+      window.alert(
+        tr(
+          '没有可分档的节点：目前只对执行成员是 Claude 命令行、且还没手动设模型的 AI 节点生效。',
+          'Nothing to tier: only AI nodes run by the Claude CLI without a model set are changed.',
+        ),
+      );
+      return;
+    }
+    await onSaveWorkflow({ ...wf, nodes: nextNodes }, tr(`已按难度给 ${changed} 个节点分配模型`, `Tiered ${changed} nodes`));
+  };
+
   const handleAutoLayout = async () => {
     const wf = workflowRef.current;
     const layout = computeAutoLayout(wf.nodes);
@@ -1969,6 +2013,44 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                 <span>{tr('分配模型', 'Assign')}</span>
               </button>
             )}
+
+            <button
+              type="button"
+              className="cc-tool-btn"
+              onClick={() => void handleTierModels()}
+              title={tr(
+                '按节点难度给 Claude 节点分配同一订阅里的模型：规划 / 审查 / 汇总用 opus，实现用 sonnet，检查 / 整理用 haiku。只改没手动设过模型的节点。',
+                'Give Claude nodes a model by difficulty: plan / review / merge → opus, build → sonnet, checks → haiku. Only nodes without a model set.',
+              )}
+            >
+              <Layers size={12} />
+              <span>{tr('按难度分档', 'Tier Models')}</span>
+            </button>
+
+            <label
+              className="cc-tool-btn cc-parallel-pick"
+              title={tr(
+                '同时最多运行几个模型节点；超出的会显示「排队中」，前面的完成后自动开始。并行太多容易被限流。',
+                'How many model nodes may run at once; the rest show "Queued" and start as slots free up.',
+              )}
+            >
+              <span>{tr('同时运行', 'Parallel')}</span>
+              <select
+                value={String(workflow.maxParallelModels ?? 3)}
+                onChange={(e) =>
+                  void onSaveWorkflow(
+                    { ...workflowRef.current, maxParallelModels: Number(e.target.value) },
+                    tr(`同时最多运行 ${e.target.value} 个模型节点`, `Up to ${e.target.value} model nodes at once`),
+                  )
+                }
+              >
+                {[1, 2, 3, 4, 6, 8].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <button
               type="button"
@@ -2752,6 +2834,85 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Which model of the member's subscription this node uses */}
+                  {selectedNode.kind === 'llm' &&
+                    (() => {
+                      const member = providers.find((p) => p.id === selectedNode.providerId);
+                      const suggestions = modelSuggestionsFor(member);
+                      const listId = `cc-models-${selectedNode.id}`;
+                      return (
+                        <>
+                          <datalist id={listId}>
+                            {suggestions.map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                          <div className="grid-2" style={{ marginBottom: 10 }}>
+                            <div className="cc-field" style={{ marginBottom: 0 }}>
+                              <label title={tr('同一个成员（同一份订阅）里用哪个模型；留空用成员默认', 'Model within the member’s subscription; empty = member default')}>
+                                {tr('本节点模型', 'Node Model')}
+                              </label>
+                              <input
+                                className="input"
+                                list={listId}
+                                style={{ padding: '5px 8px', fontSize: 12 }}
+                                placeholder={member?.model || tr('成员默认', 'member default')}
+                                defaultValue={selectedNode.model || ''}
+                                key={`m-${selectedNode.id}-${selectedNode.model || ''}`}
+                                onBlur={(e) => {
+                                  const v = e.target.value.trim() || undefined;
+                                  if (v !== selectedNode.model) void onSaveNode({ ...selectedNode, model: v });
+                                }}
+                              />
+                            </div>
+                            <div className="cc-field" style={{ marginBottom: 0 }}>
+                              <label>{tr('思考强度', 'Effort')}</label>
+                              <select
+                                className="select"
+                                style={{ padding: '5px 8px', fontSize: 12 }}
+                                value={selectedNode.effort || 'default'}
+                                onChange={(e) =>
+                                  void onSaveNode({
+                                    ...selectedNode,
+                                    effort: e.target.value === 'default' ? undefined : (e.target.value as WorkflowNodeConfig['effort']),
+                                  })
+                                }
+                              >
+                                <option value="default">{tr('成员默认', 'Member default')}</option>
+                                <option value="low">low</option>
+                                <option value="medium">medium</option>
+                                <option value="high">high</option>
+                                <option value="xhigh">xhigh</option>
+                                <option value="max">max</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="cc-field">
+                            <label
+                              title={tr(
+                                '主模型被限流或额度不够时，先降到同一订阅里的这个模型（比如 opus → sonnet），还不行再换「备用模型」。',
+                                'On rate limit / quota, first drop to this model of the same subscription, then the fallback member.',
+                              )}
+                            >
+                              {tr('同订阅降级到', 'Downgrade within subscription')}
+                            </label>
+                            <input
+                              className="input"
+                              list={listId}
+                              style={{ padding: '5px 8px', fontSize: 12 }}
+                              placeholder={tr('不降级', 'none')}
+                              defaultValue={selectedNode.downgradeModel || ''}
+                              key={`d-${selectedNode.id}-${selectedNode.downgradeModel || ''}`}
+                              onBlur={(e) => {
+                                const v = e.target.value.trim() || undefined;
+                                if (v !== selectedNode.downgradeModel) void onSaveNode({ ...selectedNode, downgradeModel: v });
+                              }}
+                            />
+                          </div>
+                        </>
+                      );
+                    })()}
 
                   {/* Recovery: retries on transient failures, fallback member on quota / rate limit */}
                   {selectedNode.kind === 'llm' && (

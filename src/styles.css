@@ -9983,3 +9983,52 @@ button.jr-contents-head span {
 .cc-ref-chip button:hover {
   background: var(--bg-hover);
 }
+
+/* ===== Canvas: queued nodes and the parallel-model cap ===== */
+.cc-status-pill.is-queued,
+.is-queued.cc-node-status {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.cc-parallel-pick {
+  gap: 4px;
+  cursor: default;
+}
+
+.cc-parallel-pick select {
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+  cursor: pointer;
+}
+
+.approval-gate-pick {
+  width: auto;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+/* ===== Member profile: usage split by model ===== */
+.member-usage-bymodel {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.member-usage-bymodel li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 1px 0;
+}
+
+.member-usage-bymodel li span:first-child {
+  font-family: var(--font-mono, monospace);
+  color: var(--text);
+}

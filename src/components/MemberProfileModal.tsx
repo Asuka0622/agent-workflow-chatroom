@@ -594,6 +594,21 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   <span className="metric-sub">
                     ↑{formatTokenCount(usedIn)} · ↓{formatTokenCount(usedOut)} · {usedCalls} 次
                   </span>
+                  {usage?.byModel && Object.keys(usage.byModel).length > 0 && (
+                    <ul className="member-usage-bymodel">
+                      {Object.entries(usage.byModel)
+                        .sort((a, b) => b[1].totalTokens - a[1].totalTokens)
+                        .map(([model, m]) => (
+                          <li key={model}>
+                            <span>{model}</span>
+                            <span>
+                              {formatTokenCount(m.totalTokens)} tok · {m.calls} 次
+                              {m.costUsd ? ` · $${m.costUsd.toFixed(3)}` : ''}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
                 </div>
 
                 <div className="member-usage-metric">

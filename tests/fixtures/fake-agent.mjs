@@ -46,6 +46,21 @@ switch (mode) {
     console.log('这是很长的方案正文。'.repeat(1300));
     console.log('\n## 交接摘要\n- 结论：采用方案 A\n- 待办：补并发上限');
     break;
+  case 'args':
+    // echo the extra flags it was started with (after mode/arg), so tests can see model / effort flags
+    console.log(`ARGS ${process.argv.slice(3).join(' ')}`);
+    break;
+  case 'model-gate': {
+    // rate-limited unless started with `--model <argv[3]>`
+    const i = process.argv.indexOf('--model');
+    const model = i >= 0 ? process.argv[i + 1] : '';
+    if (model !== arg) {
+      console.error(`API Error: 429 rate limit exceeded for model ${model || '(default)'}`);
+      process.exit(1);
+    }
+    console.log(`OK on ${model}`);
+    break;
+  }
   case 'write': {
     // edits a file in the working folder: the first line of its prompt
     fs.writeFileSync(path.join(process.cwd(), 'agent-notes.txt'), `${prompt.split('\n')[0]}\n`);

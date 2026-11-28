@@ -188,6 +188,29 @@ export function saveMemberUsage(map: Record<string, MemberUsageRecord>): void {
   fs.writeFileSync(getPaths().usageFile, JSON.stringify(map, null, 2), 'utf8');
 }
 
+/**
+ * Members that share one login / quota: every member driving the same official CLI (claude, codex,
+ * gemini, agy, ollama) is one subscription; API members and other commands stand alone.
+ */
+export function subscriptionKeyOf(p: Pick<ProviderConfig, 'id' | 'command' | 'connectionType'>): string {
+  if (p.connectionType && p.connectionType !== 'cli') return `member:${p.id}`;
+  const base = path
+    .basename((p.command || '').trim())
+    .toLowerCase()
+    .replace(/\.(exe|cmd|bat|ps1)$/, '');
+  return ['claude', 'codex', 'gemini', 'agy', 'ollama'].includes(base) ? `cli:${base}` : `member:${p.id}`;
+}
+
+/** Apply an official quota reading to every member of the same subscription. Returns the member ids updated. */
+export function syncSubscriptionQuota(memberId: string, quota: Partial<MemberQuotaConfig>): string[] {
+  const providers = loadProviders();
+  const source = providers.find((p) => p.id === memberId);
+  const key = source ? subscriptionKeyOf(source) : `member:${memberId}`;
+  const ids = source ? providers.filter((p) => subscriptionKeyOf(p) === key).map((p) => p.id) : [memberId];
+  for (const id of ids) updateMemberQuota(id, quota);
+  return ids;
+}
+
 export function recordMemberUsage(memberId: string, usage: TokenUsage): MemberUsageRecord {
   const all = loadMemberUsage();
   const cur = all[memberId] || {
@@ -208,6 +231,15 @@ export function recordMemberUsage(memberId: string, usage: TokenUsage): MemberUs
   else cur.exactTokens += total;
   if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
     cur.totalCostUsd = Number(((cur.totalCostUsd || 0) + usage.costUsd).toFixed(6));
+  }
+  if (usage.model) {
+    cur.byModel ??= {};
+    const m = (cur.byModel[usage.model] ??= { calls: 0, totalTokens: 0 });
+    m.calls += 1;
+    m.totalTokens += total;
+    if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
+      m.costUsd = Number(((m.costUsd || 0) + usage.costUsd).toFixed(6));
+    }
   }
   if (cur.quota && typeof cur.quota.creditRemaining === 'number' && Number.isFinite(cur.quota.creditRemaining)) {
     const deduct =
