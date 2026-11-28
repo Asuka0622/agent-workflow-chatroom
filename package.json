@@ -14,7 +14,9 @@
     "dev:web": "vite",
     "build": "tsc -p tsconfig.server.json && vite build",
     "start": "node dist-server/server/index.js",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tests/tsconfig.json",
+    "test": "node --import tsx --test --test-force-exit \"tests/*.test.ts\"",
+    "test:fast": "node --import tsx --test --test-force-exit tests/pure.test.ts tests/worktrees.test.ts tests/scheduler.test.ts",
     "desktop:dev": "npm run build && electron .",
     "desktop:build": "npm run build && electron-builder --win portable",
     "desktop:dir": "npm run build && electron-builder --win --dir"

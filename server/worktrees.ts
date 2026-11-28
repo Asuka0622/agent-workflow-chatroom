@@ -71,9 +71,10 @@ export async function createNodeWorktree(repoPath: string, runId: string, nodeId
   fs.mkdirSync(path.dirname(wtPath), { recursive: true });
   await git(repoTop, ['worktree', 'add', '-b', branch, wtPath, baseCommit]);
 
-  // keep the same sub-folder the run points at (repoPath may be below the repo root)
-  const sub = path.relative(repoTop, path.resolve(repoPath));
-  const cwd = sub && !sub.startsWith('..') ? path.join(wtPath, sub) : wtPath;
+  // keep the same sub-folder the run points at (repoPath may be below the repo root). Ask git for the
+  // prefix instead of comparing paths: 8.3 short names, casing and symlinks would break path.relative.
+  const prefix = (await git(repoPath, ['rev-parse', '--show-prefix'])).trim().replace(/\/$/, '');
+  const cwd = prefix ? path.join(wtPath, ...prefix.split('/')) : wtPath;
   return {
     repoTop,
     path: wtPath,

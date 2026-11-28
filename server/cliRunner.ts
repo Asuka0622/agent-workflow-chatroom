@@ -551,7 +551,9 @@ export function runProviderCli(
 
   const cwd = fs.existsSync(options.cwd) ? options.cwd : process.cwd();
 
-  return new Promise((resolve, reject) => {
+  // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
+  // message in the console code page (garbled GBK on Chinese Windows), which would look like a flaky failure.
+  return ensureCommandExists(provider.command).then(() => new Promise<RunCliResult>((resolve, reject) => {
     const child = spawn(provider.command, args, {
       cwd,
       shell: IS_WIN,
@@ -731,7 +733,24 @@ export function runProviderCli(
     } else {
       child.stdin.end();
     }
-  });
+  }));
+}
+
+/** Commands confirmed to exist recently (lookups shell out to where/which, so keep them cheap). */
+const knownCommands = new Map<string, number>();
+const KNOWN_COMMAND_TTL_MS = 5 * 60 * 1000;
+
+async function ensureCommandExists(command: string): Promise<void> {
+  const key = command.trim().toLowerCase();
+  const seen = knownCommands.get(key);
+  if (seen && Date.now() - seen < KNOWN_COMMAND_TTL_MS) return;
+  if (await resolveCommandPath(command)) {
+    knownCommands.set(key, Date.now());
+    return;
+  }
+  throw new Error(
+    `无法启动 CLI「${command}」：找不到这个命令。请确认已安装并在终端完成订阅登录，或在模型池里改用 API Key / 邀请外部 Agent 接入。`,
+  );
 }
 
 export function runShellCommand(
