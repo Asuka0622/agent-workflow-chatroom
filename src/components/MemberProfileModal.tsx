@@ -710,7 +710,21 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               {usage?.quota?.balanceLabel && (
                 <div className="member-usage-balance-pill">
                   <Coins size={12} />
-                  <span>官方 API / 客户端余额：{usage.quota.balanceLabel}</span>
+                  <span>
+                    {usage.quota.balanceSource === 'api'
+                      ? '官方实时余额'
+                      : usage.quota.balanceSource === 'agent'
+                        ? '成员上报余额'
+                        : usage.quota.balanceSource === 'manual'
+                          ? '手填余额'
+                          : '余额'}
+                    ：{usage.quota.balanceLabel}
+                    {usage.quota.balanceCheckedAt && (
+                      <span className="member-usage-balance-time">
+                        {' '}· 更新于 {new Date(usage.quota.balanceCheckedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </span>
                 </div>
               )}
 

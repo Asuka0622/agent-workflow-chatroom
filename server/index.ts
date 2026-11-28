@@ -18,6 +18,7 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types.js';
+import { fetchProviderBalance } from './balance.js';
 import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
 import {
@@ -529,6 +530,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         quotaUpdate.balanceCheckedAt = new Date().toISOString();
       }
       if (Object.keys(quotaUpdate).length > 0) {
+        quotaUpdate.balanceSource = 'agent';
         updateMemberQuota(req.params.agentId, quotaUpdate);
       }
       const resolved = agentHub.submitReply(req.params.agentId, { taskId, content, usage });
@@ -568,6 +570,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       callLimit: patch.callLimit,
       periodLabel: patch.periodLabel !== undefined ? patch.periodLabel.trim() || undefined : undefined,
       balanceLabel: patch.balanceLabel !== undefined ? patch.balanceLabel.trim() || undefined : undefined,
+      balanceSource:
+        patch.balanceLabel || patch.usedPercent !== undefined || patch.creditRemaining !== undefined
+          ? 'manual'
+          : undefined,
       balanceCheckedAt:
         patch.balanceLabel || patch.usedPercent !== undefined || patch.creditRemaining !== undefined
           ? new Date().toISOString()
@@ -582,68 +588,18 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/usage/:memberId/refresh-balance', async (req, res) => {
-    const memberId = req.params.memberId;
-    const provider = loadProviders().find((p) => p.id === memberId);
+    const provider = loadProviders().find((p) => p.id === req.params.memberId);
     if (!provider || !provider.apiKey?.trim()) {
       res.json({
         ok: false,
         supported: false,
-        message: '外部桌面/订阅模型未向本地开放余额接口，可在下方设置预算额度追踪剩余用量。',
+        message: '外部桌面 / 订阅模型没有向本地开放余额接口，可以在下方手动填写额度。',
       });
       return;
     }
-
-    const baseUrl = (provider.apiBaseUrl || '').trim().toLowerCase();
-    const apiKey = provider.apiKey.trim();
     try {
-      if (baseUrl.includes('deepseek.com')) {
-        const resp = await fetch('https://api.deepseek.com/user/balance', {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!resp.ok) throw new Error(`DeepSeek 余额接口返回 ${resp.status}`);
-        const data = (await resp.json()) as {
-          is_available?: boolean;
-          balance_infos?: Array<{ currency?: string; total_balance?: string }>;
-        };
-        const first = data.balance_infos?.[0];
-        const label = first
-          ? `${first.currency || 'CNY'} ${first.total_balance ?? '0'}`
-          : data.is_available
-            ? '可用'
-            : '余额不足';
-        const record = updateMemberQuota(memberId, {
-          balanceLabel: label,
-          balanceCheckedAt: new Date().toISOString(),
-        });
-        res.json({ ok: true, supported: true, balanceLabel: label, record, usage: loadMemberUsage() });
-        return;
-      }
-
-      if (baseUrl.includes('openrouter.ai')) {
-        const resp = await fetch('https://openrouter.ai/api/v1/credits', {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!resp.ok) throw new Error(`OpenRouter 余额接口返回 ${resp.status}`);
-        const data = (await resp.json()) as {
-          data?: { total_credits?: number; total_usage?: number };
-        };
-        const remain = Math.max(0, (data.data?.total_credits ?? 0) - (data.data?.total_usage ?? 0));
-        const label = `USD $${remain.toFixed(4)} 剩余`;
-        const record = updateMemberQuota(memberId, {
-          balanceLabel: label,
-          balanceCheckedAt: new Date().toISOString(),
-        });
-        res.json({ ok: true, supported: true, balanceLabel: label, record, usage: loadMemberUsage() });
-        return;
-      }
-
-      res.json({
-        ok: false,
-        supported: false,
-        message: '该 API 服务商暂未提供公开余额查询接口（目前自动支持 DeepSeek / OpenRouter），可使用下方预算额度追踪剩余量。',
-      });
+      const result = await fetchProviderBalance(provider);
+      res.json({ ...result, usage: loadMemberUsage() });
     } catch (err) {
       res.status(502).json({
         ok: false,
@@ -1083,6 +1039,28 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
       const run = engine.rerunFromNode(req.params.id, nodeId);
       res.json({ run });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ===== Per-node isolated git worktrees =====
+  app.get('/api/runs/:id/nodes/:nodeId/worktree/diff', async (req, res) => {
+    try {
+      res.json({ diff: await engine.nodeWorktreeDiff(req.params.id, req.params.nodeId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/runs/:id/nodes/:nodeId/worktree/:action', async (req, res) => {
+    const action = req.params.action;
+    if (action !== 'merge' && action !== 'discard') {
+      res.status(400).json({ error: '未知操作' });
+      return;
+    }
+    try {
+      res.json({ run: await engine.resolveNodeWorktree(req.params.id, req.params.nodeId, action) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

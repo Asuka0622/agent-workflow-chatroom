@@ -1,0 +1,295 @@
+/* ===== SKIN // 复古终端 (Terminal) =====
+ * Visual-only: amber phosphor on near-black, scanlines, inverse video for selection,
+ * bright amber block for "needs you". Layout, controls and interactions are untouched.
+ * Everything is scoped to html[data-skin='terminal'] so it wins over [data-theme] without !important.
+ */
+html[data-skin='terminal'] {
+  --t-amber: #ffb000;
+  --t-hi: #ffd27a;
+  --t-dim: #b07a1c;
+  --t-faint: rgba(255, 176, 0, 0.22);
+  --t-bg: #110c05;
+  --t-mono: 'Cascadia Mono', 'Cascadia Code', 'Consolas', 'Microsoft YaHei', monospace;
+
+  --bg-canvas: #110c05;
+  --bg-sidebar: #0c0803;
+  --bg-elevated: #160f06;
+  --bg-subtle: #1c1408;
+  --bg-hover: #2a1d0a;
+  --bg-user: #1a1207;
+  --border: #3d2b0e;
+  --border-strong: #6e4d14;
+  --text: #ffb000;
+  --text-secondary: #dc9a2c;
+  --text-muted: #a3731e;
+  --ink: #ffb000;
+  --ink-text: #110c05;
+  --ink-hover: #ffd27a;
+  --code-bg: #1d1408;
+  --code-block-bg: #080502;
+  --code-block-text: #ffd27a;
+  --ef-yellow: #ffd27a;
+  --ef-yellow-bright: #ffd27a;
+  --ef-blue: #ffb000;
+  --ef-cyan: #ffc35c;
+  --ef-violet: #ff9d2e;
+  --ef-grid-line: rgba(255, 176, 0, 0.035);
+  --ef-grid-major: rgba(255, 176, 0, 0.06);
+  --shadow-composer: 0 0 0 1px rgba(255, 176, 0, 0.08), 0 0 30px rgba(255, 150, 0, 0.06);
+  --shadow-modal: 0 0 0 1px rgba(255, 176, 0, 0.3), 0 24px 72px rgba(0, 0, 0, 0.8);
+
+  --font-display: var(--t-mono);
+  --font-serif-cjk: var(--t-mono);
+  --font-mono: var(--t-mono);
+  --jr-paper: #150e06;
+  --jr-paper-2: #1b1308;
+  --jr-ink: #ffb000;
+  --jr-ink-soft: #a3731e;
+  --jr-rule: rgba(255, 176, 0, 0.55);
+  --jr-hair: rgba(255, 176, 0, 0.2);
+  --jr-grain: url('/skins/terminal/crt-grain.png');
+  color-scheme: dark;
+}
+
+html[data-skin='terminal'] body,
+html[data-skin='terminal'] #root {
+  font-family: var(--t-mono);
+  text-shadow: 0 0 5px rgba(255, 160, 0, 0.28);
+}
+
+html[data-skin='terminal'] input,
+html[data-skin='terminal'] textarea,
+html[data-skin='terminal'] button,
+html[data-skin='terminal'] select {
+  font-family: var(--t-mono);
+}
+
+html[data-skin='terminal'] ::selection {
+  background: var(--t-amber);
+  color: var(--t-bg);
+}
+
+/* square corners everywhere except status dots */
+html[data-skin='terminal'] .studio-app *:not([class*='dot']):not(.spin):not(.m-avatar-status) {
+  border-radius: 0;
+}
+
+/* scanlines + grain + vignette over the whole screen */
+html[data-skin='terminal'] .studio-app {
+  position: relative;
+  background: radial-gradient(ellipse 120% 90% at 50% 45%, #1d1408 0%, #110c05 62%, #080502 100%);
+}
+html[data-skin='terminal'] .studio-app::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.2) 0 1px, transparent 1px 3px), url('/skins/terminal/crt-grain.png');
+  box-shadow: inset 0 0 140px 30px rgba(0, 0, 0, 0.5);
+  mix-blend-mode: multiply;
+}
+
+/* the journal ambient stage (∞ rail, eye) becomes a faint amber trace */
+html[data-skin='terminal'] .ef-ambient-stage {
+  filter: grayscale(1) sepia(1) saturate(4) hue-rotate(-8deg) brightness(0.8);
+  opacity: 0.35;
+}
+
+/* ---------- sidebar ---------- */
+html[data-skin='terminal'] .studio-sidebar {
+  background: rgba(0, 0, 0, 0.28);
+  border-right-color: var(--t-faint);
+}
+html[data-skin='terminal'] .ef-brand-title {
+  color: var(--t-hi);
+  letter-spacing: 0.1em;
+}
+html[data-skin='terminal'] .studio-new-thread {
+  background: transparent;
+  color: var(--t-hi);
+  border: 1px solid var(--t-amber);
+  box-shadow: none;
+}
+html[data-skin='terminal'] .studio-new-thread:hover {
+  background: var(--t-amber);
+  color: var(--t-bg);
+  text-shadow: none;
+}
+html[data-skin='terminal'] .studio-thread-item.active,
+html[data-skin='terminal'] .wb-nav-btn.active {
+  background: var(--t-amber);
+  color: var(--t-bg);
+  text-shadow: none;
+  box-shadow: none;
+}
+html[data-skin='terminal'] .studio-thread-item.active * {
+  color: var(--t-bg);
+}
+html[data-skin='terminal'] .studio-thread-item.active .studio-thread-title::after {
+  content: '_';
+  margin-left: 2px;
+  animation: tskinBlink 1.1s steps(1) infinite;
+}
+html[data-skin='terminal'] .sb-section-head {
+  color: var(--t-dim);
+}
+
+/* ---------- top bar & progress ---------- */
+html[data-skin='terminal'] .studio-topbar {
+  background: rgba(0, 0, 0, 0.22);
+  border-bottom-color: var(--t-faint);
+  backdrop-filter: none;
+}
+html[data-skin='terminal'] .studio-segmented {
+  border-color: var(--t-dim);
+  background: transparent;
+}
+html[data-skin='terminal'] .studio-segmented button.active {
+  background: var(--t-amber);
+  color: var(--t-bg);
+  text-shadow: none;
+  box-shadow: none;
+}
+html[data-skin='terminal'] .stage-chip {
+  background: transparent;
+  border-color: var(--t-faint);
+}
+html[data-skin='terminal'] .stage-chip.status-completed {
+  color: var(--t-amber);
+}
+html[data-skin='terminal'] .stage-chip.status-waiting_approval {
+  background: var(--t-hi);
+  color: var(--t-bg);
+  border-color: var(--t-hi);
+  text-shadow: none;
+  box-shadow: 0 0 14px rgba(255, 210, 122, 0.45);
+}
+
+/* ---------- feed ---------- */
+html[data-skin='terminal'] .studio-ai-turn {
+  background: linear-gradient(90deg, rgba(255, 176, 0, 0.06), transparent 70%);
+  border: none;
+  border-left: 2px solid var(--t-amber);
+  box-shadow: none;
+}
+html[data-skin='terminal'] .studio-ai-name {
+  color: var(--t-hi);
+  letter-spacing: 0.04em;
+}
+html[data-skin='terminal'] .studio-ai-role::before {
+  content: '// ';
+}
+html[data-skin='terminal'] .studio-user-bubble {
+  background: rgba(255, 176, 0, 0.06);
+  border: 1px solid var(--t-dim);
+  box-shadow: none;
+  color: var(--t-hi);
+}
+html[data-skin='terminal'] .studio-user-text::before {
+  content: '$ ';
+  color: var(--t-dim);
+}
+html[data-skin='terminal'] .jr-running-head {
+  border-bottom-color: var(--t-faint);
+}
+
+/* "needs you": the approval slip glows bright amber */
+html[data-skin='terminal'] .studio-approval-card {
+  background: rgba(255, 210, 122, 0.05);
+  border: 1px solid var(--t-hi);
+  box-shadow: 0 0 0 3px var(--t-bg), 0 0 0 4px rgba(255, 210, 122, 0.35), 0 0 26px rgba(255, 190, 80, 0.16);
+}
+html[data-skin='terminal'] .studio-approval-card .inline-approval-head strong {
+  background: var(--t-hi);
+  color: var(--t-bg);
+  padding: 1px 8px;
+  text-shadow: none;
+  letter-spacing: 0.12em;
+}
+html[data-skin='terminal'] .studio-approval-card .btn::before {
+  content: '[ ';
+}
+html[data-skin='terminal'] .studio-approval-card .btn::after {
+  content: ' ]';
+}
+
+/* ---------- buttons ---------- */
+html[data-skin='terminal'] .btn {
+  background: transparent;
+  border-color: var(--t-dim);
+  color: var(--t-amber);
+  box-shadow: none;
+}
+html[data-skin='terminal'] .btn:hover {
+  background: var(--t-amber);
+  color: var(--t-bg);
+  text-shadow: none;
+}
+html[data-skin='terminal'] .btn-ink {
+  background: var(--t-hi);
+  border-color: var(--t-hi);
+  color: var(--t-bg);
+  font-weight: 700;
+  text-shadow: none;
+  box-shadow: 0 0 16px rgba(255, 210, 122, 0.35);
+}
+
+/* ---------- composer ---------- */
+html[data-skin='terminal'] .studio-composer-card {
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid var(--t-amber);
+  box-shadow: inset 0 0 30px rgba(255, 176, 0, 0.05);
+}
+html[data-skin='terminal'] .studio-textarea {
+  color: var(--t-hi);
+  caret-color: var(--t-hi);
+}
+html[data-skin='terminal'] .studio-textarea::placeholder {
+  color: #7a5514;
+}
+html[data-skin='terminal'] .at-pill {
+  background: transparent;
+  border-color: var(--t-faint);
+}
+html[data-skin='terminal'] .at-pill.is-implied {
+  border: 1px dashed var(--t-hi);
+  color: var(--t-hi);
+}
+html[data-skin='terminal'] .send-circle {
+  background: var(--t-amber);
+  color: var(--t-bg);
+  box-shadow: none;
+}
+
+/* ---------- mascot: 1-bit bitmap tinted amber ---------- */
+html[data-skin='terminal'] .rinne-dock .rinne-img {
+  visibility: hidden;
+}
+html[data-skin='terminal'] .rinne-dock .rinne-figure::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--t-amber);
+  -webkit-mask: url('/skins/shared/rinne-1bit.png') center bottom / contain no-repeat;
+  mask: url('/skins/shared/rinne-1bit.png') center bottom / contain no-repeat;
+  filter: drop-shadow(0 0 4px rgba(255, 170, 40, 0.6));
+}
+html[data-skin='terminal'] .rinne-dock.is-approval .rinne-figure::after {
+  background: var(--t-hi);
+}
+html[data-skin='terminal'] .rinne-bubble {
+  background: var(--t-bg);
+  border-color: var(--t-dim);
+  border-left-color: var(--t-amber);
+  box-shadow: none;
+}
+html[data-skin='terminal'] .rinne-bubble::after {
+  background: var(--t-bg);
+}
+
+@keyframes tskinBlink {
+  50% {
+    opacity: 0;
+  }
+}

@@ -168,6 +168,14 @@ export const api = {
       body: JSON.stringify({ nodeId }),
     }),
 
+  getNodeWorktreeDiff: (id: string, nodeId: string) =>
+    request<{ diff: string }>(`/api/runs/${id}/nodes/${encodeURIComponent(nodeId)}/worktree/diff`),
+
+  resolveNodeWorktree: (id: string, nodeId: string, action: 'merge' | 'discard') =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}/nodes/${encodeURIComponent(nodeId)}/worktree/${action}`, {
+      method: 'POST',
+    }),
+
   abortRun: (id: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/abort`, {
       method: 'POST',

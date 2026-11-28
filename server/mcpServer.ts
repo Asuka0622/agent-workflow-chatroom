@@ -259,6 +259,7 @@ async function executeMcpTool(
         quotaUpdate.balanceCheckedAt = new Date().toISOString();
       }
       if (Object.keys(quotaUpdate).length > 0) {
+        quotaUpdate.balanceSource = 'agent';
         updateMemberQuota(agentId, quotaUpdate);
       }
 

@@ -20,6 +20,7 @@ import {
   Layers,
   Loader2,
   Moon,
+  Palette,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -164,11 +165,40 @@ function formatTokenTooltip(u: TokenUsage): string {
   return `本次消耗：${u.estimated ? '~' : ''}${u.totalTokens.toLocaleString('en-US')} tokens\n输入：${u.inputTokens.toLocaleString('en-US')} · 输出：${u.outputTokens.toLocaleString('en-US')}${costLine}\n来源：${mode}`;
 }
 
+const SKINS = [
+  { id: 'journal', label: '期刊' },
+  { id: 'terminal', label: '复古终端' },
+] as const;
+type SkinId = (typeof SKINS)[number]['id'];
+
+// What a room has already approved spending on: auto-relay up to `relay` rounds (-1 = unlimited)
+// and real workflow runs.
+interface PaidAck {
+  relay: number;
+  workflow: boolean;
+}
+
+interface PaidGuard {
+  mode: 'chat' | 'workflow';
+  overrideContent?: string;
+  dryRun: boolean;
+  members: { id: string; name: string; billing: 'api' | 'subscription' }[];
+  relayRounds: number;
+  workflowSteps: number;
+  firstInRoom: boolean;
+}
+
 export const App: React.FC = () => {
   const { locale, isEn, setLocale, tr, tl } = useI18n();
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('ag_chat_theme');
     return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  // Visual skin: changes looks only, never layout or controls
+  const [skin, setSkin] = useState<SkinId>(() => {
+    const saved = localStorage.getItem('ag_chat_skin');
+    return SKINS.some((s) => s.id === saved) ? (saved as SkinId) : 'journal';
   });
 
   // Mascot (Rinne) visibility, remembered across sessions
@@ -191,6 +221,8 @@ export const App: React.FC = () => {
   const [activeRun, setActiveRun] = useState<WorkflowRun | null>(null);
 
   const [repoPath, setRepoPath] = useState('D:\\video');
+  // Paid-call confirmation waiting for the user's answer
+  const [paidGuard, setPaidGuard] = useState<PaidGuard | null>(null);
   // Inline room rename in the sidebar (double-click a room title)
   const [renamingRoomId, setRenamingRoomId] = useState<string | null>(null);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
@@ -357,6 +389,11 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-skin', skin);
+    localStorage.setItem('ag_chat_skin', skin);
+  }, [skin]);
+
+  useEffect(() => {
     localStorage.setItem('ag_rinne_visible', showRinne ? '1' : '0');
   }, [showRinne]);
 
@@ -488,7 +525,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (doneAssistantCount > 0) {
       void refreshMemberUsage();
+      // the server refreshes API balances right after a call; pick that up too
+      const t = window.setTimeout(() => void refreshMemberUsage(), 4000);
+      return () => window.clearTimeout(t);
     }
+    return undefined;
   }, [doneAssistantCount, refreshMemberUsage]);
 
   useEffect(() => {
@@ -1350,10 +1391,38 @@ export const App: React.FC = () => {
     }
   };
 
+  // ---- Paid-call guard: runs are real by default, so the first paid call in a room, a higher
+  // auto-relay limit, or a real workflow run asks once before spending subscription quota / API money.
+  const paidMemberInfo = (id: string): { name: string; billing: 'api' | 'subscription' } | null => {
+    const p = configuredProviders.find((x) => x.id === id);
+    if (!p || p.forceMock) return null;
+    return {
+      name: p.shortName,
+      billing: p.connectionType && p.connectionType !== 'cli' ? 'api' : 'subscription',
+    };
+  };
+
+  const readPaidAck = (): Record<string, PaidAck> => {
+    try {
+      return JSON.parse(localStorage.getItem('ag_paid_ack') || '{}');
+    } catch {
+      return {};
+    }
+  };
+
+  const writePaidAck = (roomId: string, ack: PaidAck) => {
+    const all = readPaidAck();
+    all[roomId] = ack;
+    localStorage.setItem('ag_paid_ack', JSON.stringify(all));
+  };
+
+  const relayLevel = (rounds: number) => (rounds === -1 ? Number.POSITIVE_INFINITY : Math.max(0, rounds));
+
   const handleSend = async (
     mode: 'chat' | 'workflow',
     overrideContent?: string,
     dryRun = false,
+    paidConfirmed = false,
   ) => {
     const text = (overrideContent !== undefined ? overrideContent : input).trim();
     const attachmentsToSend = overrideContent !== undefined ? [] : pendingAttachments;
@@ -1418,6 +1487,41 @@ export const App: React.FC = () => {
     }
 
     const runExecMode = dryRun ? 'mock' : 'real';
+
+    // Which paid members would this call wake?
+    const relayRounds = mode === 'chat' ? autoRelayRounds : 0;
+    const callIds =
+      mode === 'chat'
+        ? resolvedTargets
+        : Array.from(
+            new Set((workflow?.nodes || []).filter((n) => n.enabled !== false && n.providerId).map((n) => n.providerId)),
+          );
+    const paid = dryRun
+      ? []
+      : callIds.flatMap((id) => {
+          const info = paidMemberInfo(id);
+          return info ? [{ id, ...info }] : [];
+        });
+    if (paid.length > 0 && !paidConfirmed) {
+      const ack = activeRun ? readPaidAck()[activeRun.id] : undefined;
+      const needs =
+        !ack ||
+        (mode === 'workflow' && !ack.workflow) ||
+        (mode === 'chat' && relayLevel(relayRounds) > relayLevel(ack.relay));
+      if (needs) {
+        setPaidGuard({
+          mode,
+          overrideContent,
+          dryRun,
+          members: paid,
+          relayRounds,
+          workflowSteps: mode === 'workflow' ? (workflow?.nodes || []).filter((n) => n.enabled !== false).length : 0,
+          firstInRoom: !ack,
+        });
+        return;
+      }
+    }
+
     let roomId = activeRun?.id;
     if (!roomId) {
       const { run } = await api.createRun({
@@ -1446,6 +1550,16 @@ export const App: React.FC = () => {
         autoRelayMaxRounds: mode === 'chat' ? autoRelayRounds : 0,
       });
       setActiveRun(run);
+      if (paidConfirmed && paid.length > 0) {
+        const prev = readPaidAck()[roomId];
+        writePaidAck(roomId, {
+          relay:
+            mode === 'chat' && relayLevel(relayRounds) > relayLevel(prev?.relay ?? 0)
+              ? relayRounds
+              : prev?.relay ?? 0,
+          workflow: Boolean(prev?.workflow) || mode === 'workflow',
+        });
+      }
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
@@ -1479,23 +1593,40 @@ export const App: React.FC = () => {
     setActiveRun(run);
   };
 
+  // Canvas edits show up immediately; the server save follows. Only the latest save's answer is
+  // applied, and a failed save rolls the canvas back.
+  const workflowSaveSeqRef = useRef(0);
+  const saveWorkflowOptimistic = async (nextWf: WorkflowDefinition, okMsg?: string) => {
+    const seq = ++workflowSaveSeqRef.current;
+    let before: WorkflowDefinition | null = null;
+    setWorkflow((prev) => {
+      before = prev;
+      return nextWf;
+    });
+    try {
+      const res = await api.saveWorkflow(nextWf);
+      if (seq !== workflowSaveSeqRef.current) return;
+      setWorkflow(res.workflow);
+      if (res.templates) setWorkflowTemplates(res.templates);
+      if (okMsg) flash(okMsg);
+    } catch (err) {
+      if (seq !== workflowSaveSeqRef.current) return;
+      setWorkflow(before);
+      flash(`保存失败，已撤回：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const handleSaveNode = async (updatedNode: WorkflowNodeConfig) => {
     if (!workflow) return;
     const nextWf: WorkflowDefinition = {
       ...workflow,
       nodes: workflow.nodes.map((n) => (n.id === updatedNode.id ? updatedNode : n)),
     };
-    const res = await api.saveWorkflow(nextWf);
-    setWorkflow(res.workflow);
-    if (res.templates) setWorkflowTemplates(res.templates);
-    flash(`已更新「${updatedNode.title}」`);
+    await saveWorkflowOptimistic(nextWf, `已更新「${updatedNode.title}」`);
   };
 
   const handleSaveWorkflow = async (updatedWf: WorkflowDefinition, toastMsg?: string) => {
-    const res = await api.saveWorkflow(updatedWf);
-    setWorkflow(res.workflow);
-    if (res.templates) setWorkflowTemplates(res.templates);
-    if (toastMsg) flash(toastMsg);
+    await saveWorkflowOptimistic(updatedWf, toastMsg);
   };
 
   const handleApplyWorkflowTemplate = async (templateId: string) => {
@@ -1866,7 +1997,10 @@ export const App: React.FC = () => {
   );
   const isFreshRoom = realMessages.length === 0 && systemNotices.length === 0;
 
-  const isWaitingApproval = activeRun?.status === 'waiting_approval';
+  // a gate can wait while other branches keep running, so look at the nodes too
+  const isWaitingApproval =
+    activeRun?.status === 'waiting_approval' ||
+    Object.values(activeRun?.nodes || {}).some((n) => n.status === 'waiting_approval');
   const isRunning = activeRun?.status === 'running';
   const hasWorkflowActivity = Boolean(activeRun?.requirement);
   const totalConnectedCount = onlineAgents.length + readyProviders.length;
@@ -2399,6 +2533,7 @@ export const App: React.FC = () => {
                             text: `剩余 ${rem.toFixed(0)}%${q.resetAtLabel ? ` · ${q.resetAtLabel}` : ''}`,
                             usedPct: Math.min(100, Math.max(0, q.usedPercent)),
                             remainPct: rem,
+                            source: q.balanceSource,
                           };
                         }
                         if (q.creditRemaining !== undefined) {
@@ -2411,6 +2546,7 @@ export const App: React.FC = () => {
                             text: `剩余 ${q.creditRemaining.toLocaleString('en-US')} ${unit}${remPct !== undefined ? ` (${remPct.toFixed(0)}%)` : ''}`,
                             usedPct: remPct !== undefined ? 100 - remPct : undefined,
                             remainPct: remPct,
+                            source: q.balanceSource,
                           };
                         }
                         if (q.callLimit && q.callLimit > 0) {
@@ -2420,6 +2556,7 @@ export const App: React.FC = () => {
                             text: `剩余 ${rem}/${q.callLimit} 次 (${remPct.toFixed(0)}%)`,
                             usedPct: 100 - remPct,
                             remainPct: remPct,
+                            source: 'local' as const,
                           };
                         }
                         if (q.tokenLimit && q.tokenLimit > 0) {
@@ -2429,10 +2566,11 @@ export const App: React.FC = () => {
                             text: `剩余 ${formatCompactTokens(rem)} tok (${remPct.toFixed(0)}%)`,
                             usedPct: 100 - remPct,
                             remainPct: remPct,
+                            source: 'local' as const,
                           };
                         }
                         if (q.balanceLabel) {
-                          return { text: q.balanceLabel, usedPct: undefined, remainPct: undefined };
+                          return { text: q.balanceLabel, usedPct: undefined, remainPct: undefined, source: q.balanceSource };
                         }
                         return null;
                       })();
@@ -2546,7 +2684,27 @@ export const App: React.FC = () => {
                               <div className="mqc-meta">{m.subtitle}</div>
                               <div className="mqc-stats">
                                 <div className="mqc-stat-row">
-                                  <span className="mqc-label">{tr('累计消耗', 'Usage')}</span>
+                                  <span className="mqc-label">
+                                    {tr('累计消耗', 'Usage')}
+                                    {usageRec && usageRec.totalTokens > 0 && (
+                                      <span
+                                        className={`mqc-src ${(usageRec.estimatedTokens || 0) === 0 ? 'is-api' : (usageRec.exactTokens || 0) === 0 ? 'is-est' : 'is-mixed'}`}
+                                        title={tr(
+                                          `精确 ${formatCompactTokens(usageRec.exactTokens || 0)} · 估算 ${formatCompactTokens(usageRec.estimatedTokens || 0)}`,
+                                          `Exact ${formatCompactTokens(usageRec.exactTokens || 0)} · estimated ${formatCompactTokens(usageRec.estimatedTokens || 0)}`,
+                                        )}
+                                      >
+                                        {(usageRec.estimatedTokens || 0) === 0
+                                          ? tr('实际', 'exact')
+                                          : (usageRec.exactTokens || 0) === 0
+                                            ? tr('估算', 'est.')
+                                            : tr(
+                                                `含 ~${formatCompactTokens(usageRec.estimatedTokens || 0)} 估算`,
+                                                `~${formatCompactTokens(usageRec.estimatedTokens || 0)} est.`,
+                                              )}
+                                      </span>
+                                    )}
+                                  </span>
                                   <span className="mqc-val">
                                     {usageRec && usageRec.totalTokens > 0
                                       ? `${(usageRec.exactTokens || 0) === 0 ? '~' : ''}${formatCompactTokens(usageRec.totalTokens)} tok · ${usageRec.calls}${tr('次', ' calls')}`
@@ -2554,7 +2712,27 @@ export const App: React.FC = () => {
                                   </span>
                                 </div>
                                 <div className="mqc-stat-row">
-                                  <span className="mqc-label">{tr('剩余用量', 'Quota Left')}</span>
+                                  <span className="mqc-label">
+                                    {tr('剩余用量', 'Quota Left')}
+                                    {quotaSummary?.source && (
+                                      <span
+                                        className={`mqc-src is-${quotaSummary.source}`}
+                                        title={
+                                          q?.balanceCheckedAt
+                                            ? `${tr('更新于', 'Updated')} ${new Date(q.balanceCheckedAt).toLocaleString()}`
+                                            : undefined
+                                        }
+                                      >
+                                        {quotaSummary.source === 'api'
+                                          ? tr('官方实时', 'live')
+                                          : quotaSummary.source === 'agent'
+                                            ? tr('成员上报', 'reported')
+                                            : quotaSummary.source === 'manual'
+                                              ? tr('手填', 'manual')
+                                              : tr('本地记账', 'local tally')}
+                                      </span>
+                                    )}
+                                  </span>
                                   <span className={`mqc-val ${quotaSummary ? 'is-accent' : 'is-muted'}`}>
                                     {quotaSummary ? quotaSummary.text : tr('未校准', 'Not set')}
                                   </span>
@@ -2769,6 +2947,20 @@ export const App: React.FC = () => {
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             >
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className="studio-icon-btn"
+              title={`切换皮肤（当前：${SKINS.find((s) => s.id === skin)?.label}）`}
+              onClick={() => {
+                const i = SKINS.findIndex((s) => s.id === skin);
+                const next = SKINS[(i + 1) % SKINS.length];
+                setSkin(next.id);
+                flash(`皮肤：${next.label}`);
+              }}
+            >
+              <Palette size={15} />
             </button>
 
             <button
@@ -4865,6 +5057,88 @@ export const App: React.FC = () => {
       )}
 
       {toast && <div className="toast">{toast}</div>}
+
+      {paidGuard && (
+        <div className="modal-backdrop" onClick={() => setPaidGuard(null)}>
+          <div
+            className="modal paid-guard-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="paid-guard-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2 id="paid-guard-title">
+                {paidGuard.mode === 'workflow'
+                  ? tr('真实运行这条工作流？', 'Run this workflow for real?')
+                  : paidGuard.firstInRoom
+                    ? tr('这个会话第一次真实调用模型', 'First paid call in this room')
+                    : tr('互聊轮数调高了', 'Auto-relay limit raised')}
+              </h2>
+            </div>
+            <div className="modal-body">
+              <p>{tr('这次会调用：', 'This will call:')}</p>
+              <ul className="paid-guard-list">
+                {paidGuard.members.map((m) => (
+                  <li key={m.id}>
+                    <strong>{m.name}</strong>
+                    <span className={`paid-guard-tag is-${m.billing}`}>
+                      {m.billing === 'api'
+                        ? tr('API 按量计费', 'API, billed per token')
+                        : tr('消耗订阅额度', 'uses subscription quota')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {paidGuard.mode === 'workflow' ? (
+                <p className="paid-guard-note">
+                  {tr(
+                    `工作流共 ${paidGuard.workflowSteps} 个板块，会依次调用上面的模型。想先看流程，可以在画布里用试跑。`,
+                    `The workflow has ${paidGuard.workflowSteps} steps and calls the models above in turn. Use a dry run on the canvas to preview it first.`,
+                  )}
+                </p>
+              ) : paidGuard.relayRounds === -1 ? (
+                <p className="paid-guard-note is-warn">
+                  {tr(
+                    '互聊设为不限轮数：模型之间会一直互相 @ 接力，直到你点停止。',
+                    'Auto-relay is unlimited: models keep @-mentioning each other until you press Stop.',
+                  )}
+                </p>
+              ) : paidGuard.relayRounds > 0 ? (
+                <p className="paid-guard-note">
+                  {tr(
+                    `互聊最多 ${paidGuard.relayRounds} 轮：被 @ 到的其他成员也会被调用。`,
+                    `Auto-relay up to ${paidGuard.relayRounds} rounds: other members who get @-mentioned are called too.`,
+                  )}
+                </p>
+              ) : null}
+              <p className="paid-guard-foot">
+                {tr(
+                  '确认后，这个会话在同样或更低的设置下不再提示。',
+                  'After you confirm, this room will not ask again at the same or a lower setting.',
+                )}
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-sm" onClick={() => setPaidGuard(null)}>
+                {tr('先不发', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ink btn-sm"
+                autoFocus
+                onClick={() => {
+                  const g = paidGuard;
+                  setPaidGuard(null);
+                  void handleSend(g.mode, g.overrideContent, g.dryRun, true);
+                }}
+              >
+                {paidGuard.mode === 'workflow' ? tr('确认运行', 'Run') : tr('确认发送', 'Send')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showInvite && (
         <InviteAgentModal

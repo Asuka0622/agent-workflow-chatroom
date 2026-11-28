@@ -60,6 +60,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  NodeWorktree,
   NodeExecutionState,
   NodeKind,
   ProviderConfig,
@@ -70,6 +71,7 @@ import type {
   WorkflowRun,
 } from '../../shared/types';
 import { MarkdownView } from './MarkdownView';
+import { api } from '../api';
 import { useI18n } from '../i18n';
 
 type CanvasTab = 'canvas' | 'artifacts';
@@ -294,12 +296,38 @@ const NODE_PALETTE_GROUPS: Array<{ title: string; titleEn: string; items: Palett
 
 const MODEL_NODE_KINDS = new Set<NodeKind>(['llm', 'consensus', 'debate', 'review_loop']);
 
-const CanvasStepNode: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => {
+const CANVAS_SNAP = 16;
+
+/** Same node data? Callbacks and config compare by identity, run state by value (SSE sends fresh objects). */
+function canvasDataEqual(a: CanvasNodeData, b: CanvasNodeData): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof CanvasNodeData>;
+  for (const k of keys) {
+    if (a[k] === b[k]) continue;
+    if (k === 'state' || k === 'flowHint') {
+      if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/** A 1-second clock that only ticks while `active`, so only running nodes re-render each second. */
+function useNowTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => {
   const { isEn, tr } = useI18n();
   const {
     config,
     state,
-    nowTick,
     flowHint,
     providers,
     selected,
@@ -312,6 +340,7 @@ const CanvasStepNode: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => 
 
   const disabled = config.enabled === false;
   const status = disabled ? 'skipped' : state?.status || 'idle';
+  const nowTick = useNowTick(status === 'running');
   const kindMeta = KIND_META[config.kind] || KIND_META.llm;
   const provider = providers.find((p) => p.id === config.providerId);
   const hasOutput = Boolean(state?.output?.trim());
@@ -446,6 +475,27 @@ const CanvasStepNode: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => 
         </div>
       )}
 
+      {state?.worktree && (
+        <div
+          className={`cc-node-wt is-${state.worktree.status}`}
+          title={`${state.worktree.branch}\n${state.worktree.files.slice(0, 12).join('\n')}`}
+        >
+          <GitBranch size={10} />
+          {state.worktree.status === 'merged'
+            ? tr('改动已合并', 'Changes merged')
+            : state.worktree.status === 'discarded'
+              ? tr('改动已丢弃', 'Changes discarded')
+              : state.worktree.status === 'conflict'
+                ? tr('合并有冲突', 'Merge conflict')
+                : state.worktree.status === 'empty'
+                  ? tr('未改动文件', 'No file changes')
+                  : tr(
+                      `${state.worktree.filesChanged} 个文件 +${state.worktree.insertions} −${state.worktree.deletions} · 待合并`,
+                      `${state.worktree.filesChanged} files +${state.worktree.insertions} −${state.worktree.deletions} · to merge`,
+                    )}
+        </div>
+      )}
+
       {(status === 'running' || (status === 'failed' && state?.error)) && (
         <div
           className={`cc-node-live-log ${status === 'failed' ? 'is-err' : ''}`}
@@ -549,6 +599,126 @@ const CanvasStepNode: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => 
   );
 };
 
+/** Review an isolated worktree: change summary, the diff, and merge / discard. */
+const NodeWorktreePanel: React.FC<{ runId: string; nodeId: string; wt: NodeWorktree }> = ({ runId, nodeId, wt }) => {
+  const { tr } = useI18n();
+  const [diff, setDiff] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'diff' | 'merge' | 'discard' | null>(null);
+  const [error, setError] = useState('');
+  const open = wt.status === 'ready' || wt.status === 'conflict';
+
+  const toggleDiff = async () => {
+    if (diff !== null) {
+      setDiff(null);
+      return;
+    }
+    setBusy('diff');
+    setError('');
+    try {
+      setDiff((await api.getNodeWorktreeDiff(runId, nodeId)).diff || tr('（没有差异）', '(no diff)'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const resolve = async (action: 'merge' | 'discard') => {
+    if (action === 'discard' && !window.confirm(tr('丢弃这些改动？工作区和分支会被删除，无法恢复。', 'Discard these changes? The worktree and branch are deleted for good.'))) {
+      return;
+    }
+    setBusy(action);
+    setError('');
+    try {
+      await api.resolveNodeWorktree(runId, nodeId, action);
+      setDiff(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className={`cc-wt-panel is-${wt.status}`}>
+      <div className="cc-wt-head">
+        <GitBranch size={13} />
+        <strong>{tr('独立工作区', 'Isolated worktree')}</strong>
+        <code title={wt.path}>{wt.branch}</code>
+      </div>
+      <div className="cc-wt-sum">
+        {wt.status === 'empty'
+          ? tr('这个节点没有修改任何文件。', 'This node changed no files.')
+          : wt.status === 'merged'
+            ? tr(`已合并到你当前的分支（${wt.filesChanged} 个文件）。`, `Merged into your current branch (${wt.filesChanged} files).`)
+            : wt.status === 'discarded'
+              ? tr('改动已丢弃。', 'Changes discarded.')
+              : tr(
+                  `${wt.filesChanged} 个文件 · +${wt.insertions} −${wt.deletions}，还没进入你的仓库。`,
+                  `${wt.filesChanged} files · +${wt.insertions} −${wt.deletions}, not in your repo yet.`,
+                )}
+      </div>
+      {wt.status === 'conflict' && (
+        <div className="cc-wt-err">
+          {tr('合并有冲突，已撤回，你的仓库保持原样。可以在终端里手动合并分支：', 'Merge conflicted and was rolled back; your repo is unchanged. Merge the branch by hand:')}
+          <code>git merge {wt.branch}</code>
+          {wt.error && <pre>{wt.error}</pre>}
+        </div>
+      )}
+      {open && wt.files.length > 0 && (
+        <ul className="cc-wt-files">
+          {wt.files.slice(0, 12).map((f) => (
+            <li key={f}>{f}</li>
+          ))}
+          {wt.files.length > 12 && <li>… {tr(`还有 ${wt.files.length - 12} 个`, `${wt.files.length - 12} more`)}</li>}
+        </ul>
+      )}
+      {open && wt.filesChanged > 0 && (
+        <div className="cc-wt-actions">
+          <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void toggleDiff()}>
+            {busy === 'diff' ? tr('读取中…', 'Loading…') : diff !== null ? tr('收起差异', 'Hide diff') : tr('查看差异', 'View diff')}
+          </button>
+          <button type="button" className="btn btn-sm btn-ink" disabled={busy !== null} onClick={() => void resolve('merge')}>
+            {busy === 'merge' ? tr('合并中…', 'Merging…') : tr('合并到当前分支', 'Merge into current branch')}
+          </button>
+          <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void resolve('discard')}>
+            {tr('丢弃', 'Discard')}
+          </button>
+        </div>
+      )}
+      {error && <div className="cc-wt-err">{error}</div>}
+      {diff !== null && (
+        <pre className="cc-wt-diff">
+          {diff.split('\n').map((line, i) => (
+            <span
+              key={i}
+              className={
+                line.startsWith('+++') || line.startsWith('---')
+                  ? 'is-file'
+                  : line.startsWith('+')
+                    ? 'is-add'
+                    : line.startsWith('-')
+                      ? 'is-del'
+                      : line.startsWith('@@')
+                        ? 'is-hunk'
+                        : line.startsWith('diff ')
+                          ? 'is-head'
+                          : undefined
+              }
+            >
+              {line}
+              {'\n'}
+            </span>
+          ))}
+        </pre>
+      )}
+    </div>
+  );
+};
+
+// Re-render a node only when its own data object changes (the canvas reuses unchanged data objects).
+const CanvasStepNode = React.memo(CanvasStepNodeView);
+
 const nodeTypes = {
   canvasStep: CanvasStepNode,
 };
@@ -592,8 +762,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   isFullscreen,
   onToggleFullscreen,
   onClose,
-  onSaveWorkflow,
-  onSaveNode,
+  onSaveWorkflow: onSaveWorkflowProp,
+  onSaveNode: onSaveNodeProp,
   onApplyTemplate,
   onSaveAsTemplate,
   onCreateBlankCanvas,
@@ -614,6 +784,20 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 }) => {
   const { isEn, tr } = useI18n();
   const { fitView } = useReactFlow();
+  // The parent hands us fresh save functions on every render; keep stable wrappers so node
+  // callbacks (and so the memoised nodes) do not change each time the room updates.
+  const saveWorkflowPropRef = useRef(onSaveWorkflowProp);
+  saveWorkflowPropRef.current = onSaveWorkflowProp;
+  const saveNodePropRef = useRef(onSaveNodeProp);
+  saveNodePropRef.current = onSaveNodeProp;
+  const onSaveWorkflow = useCallback<WorkflowTemplateCanvasProps['onSaveWorkflow']>(
+    (...args) => saveWorkflowPropRef.current(...args),
+    [],
+  );
+  const onSaveNode = useCallback<WorkflowTemplateCanvasProps['onSaveNode']>(
+    (...args) => saveNodePropRef.current(...args),
+    [],
+  );
   const [activeTab, setActiveTab] = useState<CanvasTab>('canvas');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
@@ -910,6 +1094,11 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     [addNodeToCanvas],
   );
 
+  const handleSelectNode = useCallback((nid: string) => {
+    setSelectedNodeId(nid);
+    setShowNodePalette(false);
+  }, []);
+
   const computedNodes = useMemo<Node<CanvasNodeData>[]>(() => {
     const enabledList = workflow.nodes.filter((n) => n.enabled !== false);
     const nodeById = new Map(workflow.nodes.map((n) => [n.id, n]));
@@ -954,7 +1143,6 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         data: {
           config: cfg,
           state: run?.nodes[cfg.id],
-          nowTick: hasRunningWorkflowNode ? nowTick : undefined,
           flowHint,
           providers,
           selected: selectedNodeId === cfg.id,
@@ -962,10 +1150,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           onQuickToggleEnabled: handleQuickToggleEnabled,
           onQuickAddChild: handleQuickAddChild,
           onOpenArtifact: handleOpenArtifact,
-          onSelectNode: (nid) => {
-            setSelectedNodeId(nid);
-            setShowNodePalette(false);
-          },
+          onSelectNode: handleSelectNode,
         },
       };
     });
@@ -973,10 +1158,9 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     workflow.nodes,
     resolvedPositions,
     run,
-    hasRunningWorkflowNode,
-    nowTick,
     providers,
     selectedNodeId,
+    handleSelectNode,
     handleQuickModelChange,
     handleQuickToggleEnabled,
     handleQuickAddChild,
@@ -1050,12 +1234,41 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node<CanvasNodeData>>(computedNodes);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>(computedEdges);
 
+  // Nodes being dragged right now: run updates must not pull them back to their saved spot.
+  const draggingIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    setRfNodes(computedNodes);
+    setRfNodes((prev) => {
+      const prevById = new Map(prev.map((n) => [n.id, n]));
+      return computedNodes.map((next) => {
+        const cur = prevById.get(next.id);
+        if (!cur) return next;
+        const dragging = draggingIdsRef.current.has(next.id);
+        const position = dragging ? cur.position : next.position;
+        const data = canvasDataEqual(cur.data, next.data) ? cur.data : next.data;
+        if (
+          data === cur.data &&
+          position.x === cur.position.x &&
+          position.y === cur.position.y &&
+          cur.type === next.type &&
+          cur.draggable === next.draggable
+        ) {
+          return cur;
+        }
+        // keep React Flow's own fields (measured size, selection) and swap in the new data / position
+        return { ...cur, type: next.type, draggable: next.draggable, data, position };
+      });
+    });
   }, [computedNodes, setRfNodes]);
 
   useEffect(() => {
-    setRfEdges(computedEdges);
+    // keep an edge the user has selected (to delete it) selected across run updates
+    setRfEdges((prev) => {
+      const selected = new Set(prev.filter((e) => e.selected).map((e) => e.id));
+      return selected.size === 0
+        ? computedEdges
+        : computedEdges.map((e) => (selected.has(e.id) ? { ...e, selected: true } : e));
+    });
   }, [computedEdges, setRfEdges]);
 
   const prevWorkflowIdRef = useRef(workflow.id);
@@ -1069,28 +1282,36 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     }
   }, [workflow.id, fitView]);
 
+  const handleNodeDragStart = useCallback((_evt: unknown, node: Node, nodes: Node[]) => {
+    for (const n of nodes?.length ? nodes : [node]) draggingIdsRef.current.add(n.id);
+  }, []);
+
   const handleNodeDragStop = useCallback(
-    (_evt: unknown, dragged: Node) => {
+    (_evt: unknown, dragged: Node, draggedNodes: Node[]) => {
+      const moved = draggedNodes?.length ? draggedNodes : [dragged];
       const wf = workflowRef.current;
       const basePos = needsPixelLayout(wf.nodes)
         ? computeAutoLayout(wf.nodes)
         : Object.fromEntries(wf.nodes.map((n) => [n.id, n.position]));
+      // free movement while dragging, snapped to the grid once dropped
+      const snap = (v: number) => Math.round(v / CANVAS_SNAP) * CANVAS_SNAP;
+      const movedPos = new Map(moved.map((m) => [m.id, { x: snap(m.position.x), y: snap(m.position.y) }]));
+      setRfNodes((prev) =>
+        prev.map((n) => {
+          const pos = movedPos.get(n.id);
+          return pos ? { ...n, position: pos } : n;
+        }),
+      );
 
       const nextNodes = wf.nodes.map((n) => {
-        if (n.id === dragged.id) {
-          return {
-            ...n,
-            position: {
-              x: Math.round(dragged.position.x),
-              y: Math.round(dragged.position.y),
-            },
-          };
-        }
+        const pos = movedPos.get(n.id);
+        if (pos) return { ...n, position: pos };
         return { ...n, position: basePos[n.id] || n.position };
       });
+      for (const m of moved) draggingIdsRef.current.delete(m.id);
       void onSaveWorkflow({ ...wf, nodes: nextNodes });
     },
-    [onSaveWorkflow],
+    [onSaveWorkflow, setRfNodes],
   );
 
   const handleConnect: OnConnect = useCallback(
@@ -1269,7 +1490,9 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     stageArtifacts[stageArtifacts.length - 1] ||
     null;
 
-  const isWaitingApproval = run?.status === 'waiting_approval';
+  const isWaitingApproval =
+    run?.status === 'waiting_approval' ||
+    Object.values(run?.nodes || {}).some((n) => n.status === 'waiting_approval');
   const isWorkflowRunning =
     run?.status === 'running' ||
     workflow.nodes.some((n) => n.enabled !== false && run?.nodes[n.id]?.status === 'running');
@@ -2118,182 +2341,186 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
             </div>
           )}
 
-          {/* Smart Topology Advisor (catches unmerged blind parallel branches OR bare starter canvas) */}
-          {!isWorkflowRunning && unmergedParallelLeaves.length >= 2 && (
-            <div className="cc-advice-bar is-warn">
-              <div className="cc-advice-text">
-                <strong>{tr('提示：', 'Tip: ')}</strong>
-                <span>
-                  {tr(
-                    `当前有 ${unmergedParallelLeaves.length} 个并行节点互不可见且下游未汇总，直接运行会各自独立作答（不会互相对战或合并）。`,
-                    `${unmergedParallelLeaves.length} parallel branches are blind to each other with no downstream merge — they will answer independently unless merged or chained.`,
-                  )}
-                </span>
-              </div>
-              <div className="cc-advice-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ink"
-                  onClick={() => void handleAddMergeJudgeNode()}
-                >
-                  {tr('+ 一键补下游汇总 / 裁判', '+ Add Merge / Judge')}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleChainParallelLeaves()}
-                >
-                  {tr('改为串行交接', 'Chain Serially')}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {!isWorkflowRunning &&
-            unmergedParallelLeaves.length < 2 &&
-            workflow.nodes.length <= 2 &&
-            !showUsageGuide && (
-              <div className="cc-advice-bar is-guide">
-                <div className="cc-advice-text">
-                  <strong>{tr('快速搭画布：', 'Quick Start: ')}</strong>
-                  <span>{tr('选一种协作结构起步，或点上方「AI 生成」一句话自动搭好分工：', 'Pick a starter topology, or use AI Build above:')}</span>
-                </div>
-                <div className="cc-advice-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void handleApplyStarterPattern('chain')}
-                  >
-                    {tr('串行接力', 'Serial Relay')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ink"
-                    onClick={() => void handleApplyStarterPattern('blind_judge')}
-                  >
-                    {tr('并行盲跑 + 裁判', 'Blind Parallel + Judge')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void handleApplyStarterPattern('debate')}
-                  >
-                    {tr('双模型对抗', 'Dual Debate')}
-                  </button>
-                </div>
-              </div>
-            )}
-
-          {/* Live Workflow Run Progress HUD (mirrors chatroom waiting tray right inside canvas) */}
-          {showProgressStrip && (
-            <div
-              className={`cc-run-progress-bar ${
-                isWorkflowRunning
-                  ? 'is-running'
-                  : isWaitingApproval
-                    ? 'is-waiting'
-                    : activeRunNodes.some((x) => x.state.status === 'failed')
-                      ? 'is-failed'
-                      : 'is-done'
-              }`}
-              role="status"
-              aria-live="polite"
-            >
-              <div className="cc-rp-top">
-                <div className="cc-rp-summary">
-                  <span className="cc-rp-dot" />
-                  <strong>
-                    {isWorkflowRunning
-                      ? tr(
-                          `画布运行中 · ${activeRunNodes.filter((x) => x.state.status === 'running').length} 个节点执行中`,
-                          `Canvas Running · ${activeRunNodes.filter((x) => x.state.status === 'running').length} active`,
-                        )
-                      : isWaitingApproval
-                        ? tr('画布已暂停 · 等待人工拍板', 'Paused · Awaiting Approval')
-                        : activeRunNodes.some((x) => x.state.status === 'failed')
-                          ? tr('画布执行有节点失败', 'Canvas Run Has Failures')
-                          : tr('画布已全部完成', 'Canvas Completed')}
-                  </strong>
-                  <span className="cc-rp-count">
-                    {progressDone}/{progressTotal} {tr('步', 'steps')} ({progressPct}%)
-                  </span>
-                </div>
-
-                <div className="cc-rp-track-wrap">
-                  <div className="cc-rp-track">
-                    <div
-                      className="cc-rp-fill"
-                      style={{ width: `${Math.max(progressPct, isWorkflowRunning ? 8 : 0)}%` }}
-                    />
+          {/* ReactFlow Interactive Graph */}
+          <div className="cc-flow-wrap">
+            {/* Hints and the run HUD float over the canvas, so the canvas never jumps when they come and go */}
+            <div className="cc-flow-overlays">
+              {/* Smart Topology Advisor (catches unmerged blind parallel branches OR bare starter canvas) */}
+              {!isWorkflowRunning && unmergedParallelLeaves.length >= 2 && (
+                <div className="cc-advice-bar is-warn">
+                  <div className="cc-advice-text">
+                    <strong>{tr('提示：', 'Tip: ')}</strong>
+                    <span>
+                      {tr(
+                        `当前有 ${unmergedParallelLeaves.length} 个并行节点互不可见且下游未汇总，直接运行会各自独立作答（不会互相对战或合并）。`,
+                        `${unmergedParallelLeaves.length} parallel branches are blind to each other with no downstream merge — they will answer independently unless merged or chained.`,
+                      )}
+                    </span>
                   </div>
-                  {stageArtifacts.length > 0 && (
+                  <div className="cc-advice-actions">
                     <button
                       type="button"
-                      className="cc-tool-btn"
-                      style={{ padding: '2px 7px', fontSize: 11 }}
-                      onClick={() => setActiveTab('artifacts')}
+                      className="btn btn-sm btn-ink"
+                      onClick={() => void handleAddMergeJudgeNode()}
                     >
-                      <FileText size={11} />
-                      <span>{tr('看产出', 'Artifacts')} ({stageArtifacts.length})</span>
+                      {tr('+ 一键补下游汇总 / 裁判', '+ Add Merge / Judge')}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleChainParallelLeaves()}
+                    >
+                      {tr('改为串行交接', 'Chain Serially')}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {activeRunNodes.length > 0 && (
-                <div className="cc-rp-nodes">
-                  {activeRunNodes.map(({ node, state }) => {
-                    const sec =
-                      state.status === 'running' && state.startedAt
-                        ? Math.max(0, Math.floor((nowTick - new Date(state.startedAt).getTime()) / 1000))
-                        : state.durationMs !== undefined
-                          ? Math.round(state.durationMs / 1000)
-                          : 0;
-                    const lastLine =
-                      state.status === 'failed'
-                        ? state.error || '执行失败'
-                        : state.logs && state.logs.length > 0
-                          ? state.logs[state.logs.length - 1]
-                          : state.status === 'waiting_approval'
-                            ? '等待你点击「去拍板」确认'
-                            : '已派单，等待模型响应…';
-                    return (
+              {!isWorkflowRunning &&
+                unmergedParallelLeaves.length < 2 &&
+                workflow.nodes.length <= 2 &&
+                !showUsageGuide && (
+                  <div className="cc-advice-bar is-guide">
+                    <div className="cc-advice-text">
+                      <strong>{tr('快速搭画布：', 'Quick Start: ')}</strong>
+                      <span>{tr('选一种协作结构起步，或点上方「AI 生成」一句话自动搭好分工：', 'Pick a starter topology, or use AI Build above:')}</span>
+                    </div>
+                    <div className="cc-advice-actions">
                       <button
-                        key={node.id}
                         type="button"
-                        className={`cc-rp-node-chip status-${state.status}`}
-                        title={`点击查看「${node.title}」完整实时日志`}
-                        onClick={() => setSelectedNodeId(node.id)}
+                        className="btn btn-sm"
+                        onClick={() => void handleApplyStarterPattern('chain')}
                       >
-                        {state.status === 'running' ? (
-                          <Loader2 size={11} className="spin" />
-                        ) : state.status === 'waiting_approval' ? (
-                          <Hand size={11} />
-                        ) : (
-                          <AlertCircle size={11} />
-                        )}
-                        <span className="cc-rp-node-title">{node.title}</span>
-                        {state.providerUsed && (
-                          <span className="cc-rp-node-model">{state.providerUsed}</span>
-                        )}
-                        <span className="cc-rp-node-log">{lastLine}</span>
-                        <span className="cc-rp-node-time">{sec}s</span>
+                        {tr('串行接力', 'Serial Relay')}
                       </button>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ink"
+                        onClick={() => void handleApplyStarterPattern('blind_judge')}
+                      >
+                        {tr('并行盲跑 + 裁判', 'Blind Parallel + Judge')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleApplyStarterPattern('debate')}
+                      >
+                        {tr('双模型对抗', 'Dual Debate')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {/* Live Workflow Run Progress HUD (mirrors chatroom waiting tray right inside canvas) */}
+              {showProgressStrip && (
+                <div
+                  className={`cc-run-progress-bar ${
+                    isWorkflowRunning
+                      ? 'is-running'
+                      : isWaitingApproval
+                        ? 'is-waiting'
+                        : activeRunNodes.some((x) => x.state.status === 'failed')
+                          ? 'is-failed'
+                          : 'is-done'
+                  }`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className="cc-rp-top">
+                    <div className="cc-rp-summary">
+                      <span className="cc-rp-dot" />
+                      <strong>
+                        {isWorkflowRunning
+                          ? tr(
+                              `画布运行中 · ${activeRunNodes.filter((x) => x.state.status === 'running').length} 个节点执行中`,
+                              `Canvas Running · ${activeRunNodes.filter((x) => x.state.status === 'running').length} active`,
+                            )
+                          : isWaitingApproval
+                            ? tr('画布已暂停 · 等待人工拍板', 'Paused · Awaiting Approval')
+                            : activeRunNodes.some((x) => x.state.status === 'failed')
+                              ? tr('画布执行有节点失败', 'Canvas Run Has Failures')
+                              : tr('画布已全部完成', 'Canvas Completed')}
+                      </strong>
+                      <span className="cc-rp-count">
+                        {progressDone}/{progressTotal} {tr('步', 'steps')} ({progressPct}%)
+                      </span>
+                    </div>
+
+                    <div className="cc-rp-track-wrap">
+                      <div className="cc-rp-track">
+                        <div
+                          className="cc-rp-fill"
+                          style={{ width: `${Math.max(progressPct, isWorkflowRunning ? 8 : 0)}%` }}
+                        />
+                      </div>
+                      {stageArtifacts.length > 0 && (
+                        <button
+                          type="button"
+                          className="cc-tool-btn"
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => setActiveTab('artifacts')}
+                        >
+                          <FileText size={11} />
+                          <span>{tr('看产出', 'Artifacts')} ({stageArtifacts.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {activeRunNodes.length > 0 && (
+                    <div className="cc-rp-nodes">
+                      {activeRunNodes.map(({ node, state }) => {
+                        const sec =
+                          state.status === 'running' && state.startedAt
+                            ? Math.max(0, Math.floor((nowTick - new Date(state.startedAt).getTime()) / 1000))
+                            : state.durationMs !== undefined
+                              ? Math.round(state.durationMs / 1000)
+                              : 0;
+                        const lastLine =
+                          state.status === 'failed'
+                            ? state.error || '执行失败'
+                            : state.logs && state.logs.length > 0
+                              ? state.logs[state.logs.length - 1]
+                              : state.status === 'waiting_approval'
+                                ? '等待你点击「去拍板」确认'
+                                : '已派单，等待模型响应…';
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            className={`cc-rp-node-chip status-${state.status}`}
+                            title={`点击查看「${node.title}」完整实时日志`}
+                            onClick={() => setSelectedNodeId(node.id)}
+                          >
+                            {state.status === 'running' ? (
+                              <Loader2 size={11} className="spin" />
+                            ) : state.status === 'waiting_approval' ? (
+                              <Hand size={11} />
+                            ) : (
+                              <AlertCircle size={11} />
+                            )}
+                            <span className="cc-rp-node-title">{node.title}</span>
+                            {state.providerUsed && (
+                              <span className="cc-rp-node-model">{state.providerUsed}</span>
+                            )}
+                            <span className="cc-rp-node-log">{lastLine}</span>
+                            <span className="cc-rp-node-time">{sec}s</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
 
-          {/* ReactFlow Interactive Graph */}
-          <div className="cc-flow-wrap">
             <ReactFlow
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
+              onNodeDragStart={handleNodeDragStart}
               onNodeDragStop={handleNodeDragStop}
               onConnect={handleConnect}
               onEdgesDelete={handleEdgesDelete}
@@ -2303,8 +2530,6 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                 setShowNodePalette(false);
               }}
               deleteKeyCode={['Backspace', 'Delete']}
-              snapToGrid
-              snapGrid={[16, 16]}
               fitView
               fitViewOptions={{ padding: 0.16 }}
               minZoom={0.35}
@@ -2417,6 +2642,29 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                     </div>
                   )}
 
+                  {run && selectedNodeState?.worktree && (
+                    <NodeWorktreePanel runId={run.id} nodeId={selectedNode.id} wt={selectedNodeState.worktree} />
+                  )}
+
+                  {selectedNode.kind === 'llm' && (
+                    <label className="cc-wt-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.codeEdits)}
+                        onChange={(e) => void onSaveNode({ ...selectedNode, codeEdits: e.target.checked })}
+                      />
+                      <span>
+                        <strong>{tr('在独立 git 工作区里改代码', 'Edit code in its own git worktree')}</strong>
+                        <small>
+                          {tr(
+                            '这个节点会在单独的分支和文件夹里直接改文件，并行节点互不覆盖；你的仓库不受影响，看过差异再决定合并或丢弃。仅本地命令行模型（Claude / Codex / Gemini CLI）可用。',
+                            'The node edits files on its own branch and folder, so parallel nodes never collide. Your repo is untouched until you review the diff and merge. Local CLI models only (Claude / Codex / Gemini CLI).',
+                          )}
+                        </small>
+                      </span>
+                    </label>
+                  )}
+
                   <div className="cc-field">
                     <label>{tr('节点标题', 'Node Title')}</label>
                     <input
@@ -2502,6 +2750,50 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           </select>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Recovery: retries on transient failures, fallback member on quota / rate limit */}
+                  {selectedNode.kind === 'llm' && (
+                    <div className="grid-2" style={{ marginBottom: 10 }}>
+                      <div className="cc-field" style={{ marginBottom: 0 }}>
+                        <label title={tr('超时、断网、进程崩溃这类临时失败会自动重试，间隔 5s / 15s / 30s', 'Timeouts, network errors and crashes are retried after 5s / 15s / 30s')}>
+                          {tr('失败自动重试', 'Auto Retry')}
+                        </label>
+                        <select
+                          className="select"
+                          style={{ padding: '5px 8px', fontSize: 12 }}
+                          value={String(selectedNode.retries ?? 1)}
+                          onChange={(e) => void onSaveNode({ ...selectedNode, retries: Number(e.target.value) })}
+                        >
+                          <option value="0">{tr('不重试', 'Off')}</option>
+                          <option value="1">{tr('1 次（默认）', '1 (default)')}</option>
+                          <option value="2">{tr('2 次', '2')}</option>
+                          <option value="3">{tr('3 次', '3')}</option>
+                        </select>
+                      </div>
+                      <div className="cc-field" style={{ marginBottom: 0 }}>
+                        <label title={tr('主模型额度用完、被限流或无法运行时，自动换成这个模型', 'Used when the main model is out of quota, rate-limited or cannot run')}>
+                          {tr('备用模型', 'Fallback Model')}
+                        </label>
+                        <select
+                          className="select"
+                          style={{ padding: '5px 8px', fontSize: 12 }}
+                          value={selectedNode.fallbackProviderId || ''}
+                          onChange={(e) =>
+                            void onSaveNode({ ...selectedNode, fallbackProviderId: e.target.value || undefined })
+                          }
+                        >
+                          <option value="">{tr('不设置', 'None')}</option>
+                          {providers
+                            .filter((p) => p.id !== selectedNode.providerId)
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.shortName}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
                     </div>
                   )}
 
@@ -2751,6 +3043,65 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                         value={draftPrompt}
                         onChange={(e) => setDraftPrompt(e.target.value)}
                       />
+                      {/* Reference one upstream node explicitly: its handoff summary or its full output */}
+                      {(selectedNode.dependsOn || []).length > 0 && (
+                        <div className="cc-ref-chips">
+                          <span>{tr('插入上游引用：', 'Insert upstream:')}</span>
+                          {(selectedNode.dependsOn || []).map((depId) => {
+                            const dep = workflow.nodes.find((n) => n.id === depId);
+                            if (!dep || dep.kind === 'human_input') return null;
+                            return (
+                              <span key={depId} className="cc-ref-chip">
+                                <em>{dep.title}</em>
+                                <button
+                                  type="button"
+                                  title={`{{summary.${depId}}}`}
+                                  onClick={() => setDraftPrompt((prev) => `${prev}${prev ? '\n' : ''}{{summary.${depId}}}`)}
+                                >
+                                  {tr('摘要', 'summary')}
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`{{full.${depId}}}`}
+                                  onClick={() => setDraftPrompt((prev) => `${prev}${prev ? '\n' : ''}{{full.${depId}}}`)}
+                                >
+                                  {tr('全文', 'full')}
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* How upstream outputs reach this node */}
+                  {selectedNode.kind === 'llm' && (
+                    <div className="cc-field">
+                      <label
+                        title={tr(
+                          '自动：上游输出 6000 字以内原样传，更长的改传它的「交接摘要」（没有摘要就保留开头和结尾）。代码改动清单始终保留。',
+                          'Auto: outputs up to 6000 chars pass whole; longer ones pass their handoff summary (or head + tail). Code-change lists are always kept.',
+                        )}
+                      >
+                        {tr('前序产出传递方式', 'Upstream Context')}
+                      </label>
+                      <select
+                        className="select"
+                        style={{ padding: '5px 8px', fontSize: 12 }}
+                        value={selectedNode.inputMode || 'auto'}
+                        onChange={(e) =>
+                          void onSaveNode({
+                            ...selectedNode,
+                            inputMode: e.target.value === 'auto' ? undefined : (e.target.value as 'full' | 'summary' | 'none'),
+                          })
+                        }
+                      >
+                        <option value="auto">{tr('自动（推荐，长输出只传交接摘要）', 'Auto (recommended)')}</option>
+                        <option value="full">{tr('完整（全文传入，最费 token）', 'Full (most tokens)')}</option>
+                        <option value="summary">{tr('仅摘要（最省）', 'Summary only (fewest tokens)')}</option>
+                        <option value="none">{tr('不传（只看需求和自己的提示词）', 'None')}</option>
+                      </select>
                     </div>
                   )}
 

@@ -9718,3 +9718,268 @@ button.jr-contents-head span {
 .cc-header-right {
   flex-shrink: 0;
 }
+
+/* ===== Paid-call guard: confirm before the first paid call in a room ===== */
+.paid-guard-modal {
+  max-width: 460px;
+}
+
+.paid-guard-modal .modal-body p {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.paid-guard-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paid-guard-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+
+.paid-guard-tag {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label-m);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.paid-guard-tag.is-api {
+  color: var(--ef-yellow);
+}
+
+.paid-guard-note.is-warn {
+  padding: 6px 10px;
+  border-left: 3px solid var(--ef-yellow-bright);
+  background: var(--bg-subtle);
+}
+
+.paid-guard-foot {
+  color: var(--text-muted);
+  font-size: 12.5px !important;
+}
+
+/* ===== Where a usage / quota figure came from ===== */
+.mqc-src {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 15px;
+  color: var(--text-muted);
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+.mqc-src.is-api {
+  border-color: #10b981;
+  color: #0f9f6e;
+}
+
+.mqc-src.is-agent {
+  border-color: var(--ef-blue);
+  color: var(--ef-blue);
+}
+
+.mqc-src.is-est,
+.mqc-src.is-mixed {
+  border-style: dashed;
+}
+
+/* Let the value drop under its label instead of being cut off in the narrow member card */
+.mqc-stat-row {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.mqc-stat-row .mqc-val {
+  margin-left: auto;
+  max-width: 100%;
+}
+
+/* ===== Canvas: hints and the run HUD float over the graph instead of pushing it down ===== */
+.cc-flow-overlays {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.cc-flow-overlays:empty {
+  display: none;
+}
+
+.cc-flow-overlays > .cc-advice-bar,
+.cc-flow-overlays > .cc-run-progress-bar {
+  pointer-events: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 22px -14px rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(6px);
+  max-height: 40%;
+  overflow: auto;
+}
+
+.cc-flow-overlays > .cc-advice-bar:not(.is-warn) {
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+}
+
+.cc-flow-overlays > .cc-run-progress-bar {
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+}
+
+/* ===== Canvas: per-node isolated git worktree ===== */
+.cc-node-wt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+.cc-node-wt.is-ready { border-color: rgba(37, 99, 235, 0.45); color: #2563eb; }
+.cc-node-wt.is-merged { border-color: rgba(16, 185, 129, 0.5); color: #0f9f6e; }
+.cc-node-wt.is-conflict { border-color: rgba(239, 68, 68, 0.5); color: #dc2626; }
+.cc-node-wt.is-discarded,
+.cc-node-wt.is-empty { opacity: 0.7; }
+
+.cc-wt-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.cc-wt-toggle input { margin-top: 2px; }
+.cc-wt-toggle strong { display: block; font-size: 12.5px; }
+.cc-wt-toggle small { display: block; margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
+
+.cc-wt-panel {
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid #2563eb;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+.cc-wt-panel.is-merged { border-left-color: #10b981; }
+.cc-wt-panel.is-conflict { border-left-color: #ef4444; }
+.cc-wt-panel.is-discarded,
+.cc-wt-panel.is-empty { border-left-color: var(--border-strong); }
+.cc-wt-head { display: flex; align-items: center; gap: 6px; }
+.cc-wt-head code {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.cc-wt-sum { margin-top: 6px; color: var(--text-secondary); }
+.cc-wt-files {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.cc-wt-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cc-wt-err {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.cc-wt-err code { display: block; margin-top: 4px; font-size: 11px; }
+.cc-wt-err pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 10.5px; }
+.cc-wt-diff {
+  margin: 8px 0 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--code-block-bg);
+  color: var(--code-block-text);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cc-wt-diff .is-add { color: #4ade80; }
+.cc-wt-diff .is-del { color: #f87171; }
+.cc-wt-diff .is-hunk { color: #60a5fa; }
+.cc-wt-diff .is-head,
+.cc-wt-diff .is-file { color: #facc15; }
+
+/* ===== Canvas: insert an upstream reference into the prompt ===== */
+.cc-ref-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cc-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+
+.cc-ref-chip em {
+  padding: 2px 6px;
+  font-style: normal;
+  color: var(--text-secondary);
+}
+
+.cc-ref-chip button {
+  padding: 2px 6px;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  font: inherit;
+  color: var(--ef-blue);
+  cursor: pointer;
+}
+
+.cc-ref-chip button:hover {
+  background: var(--bg-hover);
+}

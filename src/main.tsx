@@ -8,6 +8,8 @@ import '@fontsource/bodoni-moda/latin-700.css';
 import '@fontsource/bodoni-moda/latin-400-italic.css';
 import '@fontsource/noto-serif-sc/600.css';
 import './styles.css';
+// Skins: visual-only overrides keyed on html[data-skin]; layout and controls stay the same
+import './skins/terminal.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentTrigger, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
+import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
+import { updateMemberQuota } from './store.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -47,6 +48,8 @@ export interface RunCliOptions {
   cwd: string;
   signal?: AbortSignal;
   onLog?: (chunk: string) => void;
+  /** Let the CLI edit files without asking. Only passed when cwd is an isolated worktree. */
+  allowEdits?: boolean;
 }
 
 export interface RunCliResult {
@@ -332,6 +335,132 @@ export async function checkAllEnvironment(
   return Promise.all(checks);
 }
 
+/** Parse `gemini -p ... --output-format json`: { response, stats: { models: { <name>: { tokens: {...} } } } } */
+export function parseGeminiJson(stdout: string): { response?: string; usage?: TokenUsage } | null {
+  const start = stdout.indexOf('{');
+  const end = stdout.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const data = JSON.parse(stdout.slice(start, end + 1)) as {
+      response?: string;
+      stats?: {
+        models?: Record<
+          string,
+          { tokens?: { prompt?: number; candidates?: number; total?: number; cached?: number; thoughts?: number } }
+        >;
+      };
+    };
+    const models = Object.values(data.stats?.models || {});
+    let usage: TokenUsage | undefined;
+    if (models.length > 0) {
+      let input = 0;
+      let output = 0;
+      let cached = 0;
+      let total = 0;
+      for (const m of models) {
+        const t = m.tokens || {};
+        input += Math.max(0, Math.round(t.prompt || 0));
+        output += Math.max(0, Math.round((t.candidates || 0) + (t.thoughts || 0)));
+        cached += Math.max(0, Math.round(t.cached || 0));
+        total += Math.max(0, Math.round(t.total || 0));
+      }
+      usage = {
+        inputTokens: input,
+        outputTokens: output,
+        totalTokens: total || input + output,
+        cacheReadTokens: cached || undefined,
+        estimated: false,
+        source: 'cli',
+      };
+    }
+    return {
+      response: typeof data.response === 'string' && data.response.trim() ? data.response.trim() : undefined,
+      usage,
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface ClaudeResultEvent {
+  result?: string;
+  total_cost_usd?: number;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
+}
+
+interface ClaudeRateLimitInfo {
+  unifiedWindows?: Record<string, { utilization?: number; resetsAt?: number; status?: string }>;
+  rateLimitType?: string;
+  resetsAt?: number;
+}
+
+/** Parse Claude CLI output: a single json result, or stream-json lines (result + rate_limit_event). */
+export function parseClaudeStream(stdout: string): { result?: ClaudeResultEvent; rateLimit?: ClaudeRateLimitInfo } {
+  const text = stdout.trim();
+  if (text.startsWith('{') && !text.includes('\n')) {
+    try {
+      return { result: JSON.parse(text) as ClaudeResultEvent };
+    } catch {
+      return {};
+    }
+  }
+  let result: ClaudeResultEvent | undefined;
+  let rateLimit: ClaudeRateLimitInfo | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const l = line.trim();
+    if (!l.startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(l) as { type?: string; rate_limit_info?: ClaudeRateLimitInfo } & ClaudeResultEvent;
+      if (ev.type === 'result') result = ev;
+      else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) rateLimit = ev.rate_limit_info;
+    } catch {
+      // skip partial lines
+    }
+  }
+  return { result, rateLimit };
+}
+
+function formatResetAt(epochSec?: number): string | undefined {
+  if (!epochSec || !Number.isFinite(epochSec)) return undefined;
+  const d = new Date(epochSec * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} 重置`;
+}
+
+/** Map Claude's official subscription windows to the member quota (5h = main bar, 7d = secondary). */
+export function claudeRateLimitToQuota(info: ClaudeRateLimitInfo): Partial<MemberQuotaConfig> | null {
+  const w = info.unifiedWindows || {};
+  const five = w.five_hour;
+  const week = w.seven_day;
+  const pct = (u?: number) => (typeof u === 'number' && Number.isFinite(u) ? Math.round(u * 1000) / 10 : undefined);
+  const mainPct = pct(five?.utilization);
+  if (mainPct === undefined) return null;
+  return {
+    mode: 'subscription',
+    usedPercent: mainPct,
+    resetAtLabel: formatResetAt(five?.resetsAt),
+    secondaryLabel: week ? '7 天' : undefined,
+    secondaryUsedPercent: pct(week?.utilization),
+    balanceSource: 'api',
+    balanceCheckedAt: new Date().toISOString(),
+  };
+}
+
+/** Parse the stats block `ollama run --verbose` writes to stderr. */
+export function parseOllamaVerbose(stderr: string): TokenUsage | null {
+  const prompt = stderr.match(/prompt eval count:\s*(\d+)/i);
+  const evalCount = stderr.match(/(?:^|\n)\s*eval count:\s*(\d+)/i);
+  if (!prompt && !evalCount) return null;
+  const input = prompt ? Number(prompt[1]) : 0;
+  const output = evalCount ? Number(evalCount[1]) : 0;
+  return { inputTokens: input, outputTokens: output, totalTokens: input + output, estimated: false, source: 'cli' };
+}
+
 export function runProviderCli(
   provider: ProviderConfig,
   prompt: string,
@@ -340,18 +469,51 @@ export function runProviderCli(
   const args = [...provider.args];
   const cmdLower = provider.command.toLowerCase();
   const isClaudeCli = cmdLower === 'claude' || cmdLower.endsWith('\\claude') || cmdLower.endsWith('/claude') || cmdLower.endsWith('claude.cmd') || cmdLower.endsWith('claude.exe');
-  // Upgrade Claude CLI `-p --output-format text` to `--output-format json` at runtime to extract exact official tokens & cost
-  let expectClaudeJson = false;
-  if (isClaudeCli && (args.includes('-p') || args.includes('--print'))) {
-    const fmtIdx = args.findIndex((a) => a === '--output-format');
-    if (fmtIdx >= 0 && args[fmtIdx + 1] === 'text') {
+  const isCmd = (name: string) =>
+    cmdLower === name ||
+    cmdLower.endsWith(`\\${name}`) ||
+    cmdLower.endsWith(`/${name}`) ||
+    cmdLower.endsWith(`${name}.cmd`) ||
+    cmdLower.endsWith(`${name}.exe`);
+  const isGeminiCli = isCmd('gemini');
+  const isOllamaCli = isCmd('ollama') && args[0] === 'run';
+  // Upgrade `-p --output-format text` to `--output-format json` at runtime so the CLI reports its own exact
+  // token counts (Claude CLI also reports cost). Legacy `gemini` CLI supports the same flag (-o json).
+  const upgradeToJson = (): boolean => {
+    if (!(args.includes('-p') || args.includes('--print') || args.includes('--prompt'))) return false;
+    const fmtIdx = args.findIndex((a) => a === '--output-format' || a === '-o');
+    if (fmtIdx >= 0 && (args[fmtIdx + 1] === 'text' || args[fmtIdx + 1] === 'json')) {
       args[fmtIdx + 1] = 'json';
-      expectClaudeJson = true;
-    } else if (fmtIdx >= 0 && args[fmtIdx + 1] === 'json') {
-      expectClaudeJson = true;
-    } else if (fmtIdx === -1 && !args.some((a) => a.startsWith('--output-format='))) {
+      return true;
+    }
+    if (fmtIdx === -1 && !args.some((a) => a.startsWith('--output-format='))) {
       args.push('--output-format', 'json');
-      expectClaudeJson = true;
+      return true;
+    }
+    return false;
+  };
+  const jsonKind: 'claude' | 'gemini' | null =
+    isClaudeCli && upgradeToJson() ? 'claude' : isGeminiCli && upgradeToJson() ? 'gemini' : null;
+  const expectClaudeJson = jsonKind === 'claude';
+  // Claude: stream-json (needs --verbose) also carries a rate_limit_event with the subscription's
+  // official 5-hour / 7-day window utilisation, which a plain json result does not.
+  if (expectClaudeJson) {
+    const fmtIdx = args.findIndex((a) => a === '--output-format' || a === '-o');
+    if (fmtIdx >= 0) args[fmtIdx + 1] = 'stream-json';
+    if (!args.includes('--verbose')) args.push('--verbose');
+  }
+  // `ollama run --verbose` prints exact prompt / eval token counts to stderr
+  if (isOllamaCli && !args.includes('--verbose')) {
+    args.splice(1, 0, '--verbose');
+  }
+  // File edits are only unlocked inside an isolated worktree; shell commands stay gated by each CLI.
+  if (options.allowEdits) {
+    if (isClaudeCli && !args.includes('--permission-mode')) {
+      args.push('--permission-mode', 'acceptEdits');
+    } else if (isCmd('codex') && args[0] === 'exec' && !args.some((a) => a === '-s' || a === '--sandbox')) {
+      args.splice(1, 0, '--sandbox', 'workspace-write');
+    } else if (isGeminiCli && !args.includes('--approval-mode')) {
+      args.push('--approval-mode', 'auto_edit');
     }
   }
   if (provider.model && provider.modelFlag) {
@@ -402,22 +564,41 @@ export function runProviderCli(
     let stderr = '';
     let settled = false;
 
-    const timeoutMs = Math.max(30, provider.timeoutSec || 300) * 1000;
-    const timer = setTimeout(() => {
+    // Timeout = "no output for a while", not "ran too long": coding agents legitimately work for many
+    // minutes, but one that goes silent is stuck. A generous hard cap still bounds a runaway process.
+    // Gemini's json mode prints nothing until it finishes, so it gets a longer quiet window.
+    const idleSec = Math.max(30, provider.timeoutSec || 300);
+    const quietMs = (jsonKind === 'gemini' ? Math.max(idleSec, 15 * 60) : idleSec) * 1000;
+    const hardMs = Math.max(60 * 60 * 1000, quietMs * 6);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const killWith = (message: string) => {
       if (settled) return;
       settled = true;
+      clearTimers();
       child.kill();
-      reject(
-        new Error(
-          `CLI 执行超时（>${provider.timeoutSec}s）：${commandPreview}`,
-        ),
+      reject(new Error(`${message}：${commandPreview}`));
+    };
+    const armIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(
+        () => killWith(`CLI 执行超时（已连续 ${Math.round(quietMs / 1000)}s 没有任何输出，判定为卡住）`),
+        quietMs,
       );
-    }, timeoutMs);
+    };
+    const hardTimer = setTimeout(
+      () => killWith(`CLI 执行超时（运行超过 ${Math.round(hardMs / 60000)} 分钟上限）`),
+      hardMs,
+    );
+    function clearTimers() {
+      if (timer) clearTimeout(timer);
+      clearTimeout(hardTimer);
+    }
+    armIdleTimer();
 
     const onAbort = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       child.kill();
       reject(new Error('用户手动终止了当前工作流'));
     };
@@ -431,14 +612,16 @@ export function runProviderCli(
     }
 
     child.stdout.on('data', (chunk: Buffer) => {
+      armIdleTimer();
       const text = chunk.toString('utf8');
       stdout += text;
-      if (!expectClaudeJson) {
+      if (!jsonKind) {
         options.onLog?.(text);
       }
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
+      armIdleTimer();
       const text = chunk.toString('utf8');
       stderr += text;
       options.onLog?.(`[stderr] ${text}`);
@@ -447,7 +630,7 @@ export function runProviderCli(
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       options.signal?.removeEventListener('abort', onAbort);
       reject(
         new Error(
@@ -459,7 +642,7 @@ export function runProviderCli(
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       options.signal?.removeEventListener('abort', onAbort);
 
       if (code === 0) {
@@ -467,16 +650,17 @@ export function runProviderCli(
         let parsedUsage: TokenUsage | undefined;
         if (expectClaudeJson && stdout.trim()) {
           try {
-            const parsed = JSON.parse(stdout.trim()) as {
-              result?: string;
-              total_cost_usd?: number;
-              usage?: {
-                input_tokens?: number;
-                output_tokens?: number;
-                cache_read_input_tokens?: number;
-                cache_creation_input_tokens?: number;
-              };
-            };
+            const { result: parsed, rateLimit } = parseClaudeStream(stdout);
+            if (!parsed) throw new Error('no result event');
+            if (rateLimit) {
+              const quota = claudeRateLimitToQuota(rateLimit);
+              if (quota) {
+                updateMemberQuota(provider.id, quota);
+                options.onLog?.(
+                  `[Claude CLI] 订阅额度：5 小时窗口已用 ${quota.usedPercent}%${quota.secondaryUsedPercent !== undefined ? ` · 7 天窗口已用 ${quota.secondaryUsedPercent}%` : ''}\n`,
+                );
+              }
+            }
             if (typeof parsed.result === 'string' && parsed.result.trim()) {
               finalOutput = parsed.result.trim();
             }
@@ -503,6 +687,26 @@ export function runProviderCli(
             }
           } catch {
             // Fall back to plain stdout if Claude returned non-JSON text
+          }
+        }
+        if (jsonKind === 'gemini' && stdout.trim()) {
+          const parsed = parseGeminiJson(stdout);
+          if (parsed) {
+            if (parsed.response) finalOutput = parsed.response;
+            if (parsed.usage) {
+              parsedUsage = parsed.usage;
+              options.onLog?.(
+                `[Gemini CLI] 完成（精确计数：输入 ${parsed.usage.inputTokens} / 输出 ${parsed.usage.outputTokens} / 合计 ${parsed.usage.totalTokens} tokens）\n`,
+              );
+            }
+          }
+        }
+        if (isOllamaCli) {
+          const ollamaUsage = parseOllamaVerbose(stderr);
+          if (ollamaUsage) {
+            parsedUsage = ollamaUsage;
+            // keep the stats lines out of the reply when stdout was empty
+            if (!stdout.trim()) finalOutput = '（CLI 执行完成，无标准输出）';
           }
         }
         resolve({

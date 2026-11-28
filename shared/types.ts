@@ -105,6 +105,14 @@ export interface WorkflowNodeConfig {
   httpBody?: string;
   /** Delay node settings */
   delaySeconds?: number;
+  /** Model node may edit code: it runs in its own git worktree + branch, merged only when the user says so */
+  codeEdits?: boolean;
+  /** Model node: automatic retries on transient failures (timeouts, network, crashes). Default 1, max 3 */
+  retries?: number;
+  /** Model node: member to switch to when the primary is out of quota / rate-limited / cannot run */
+  fallbackProviderId?: string;
+  /** How upstream outputs reach this node's prompt: auto (default) / full / summary / none */
+  inputMode?: 'auto' | 'full' | 'summary' | 'none';
   position: { x: number; y: number };
   width?: number;
 }
@@ -156,6 +164,23 @@ export interface NodeExecutionState {
   decision?: 'approved' | 'rejected';
   humanFeedback?: string;
   branchResult?: 'true' | 'false';
+  /** Isolated git worktree this node edited code in (nodes with codeEdits) */
+  worktree?: NodeWorktree;
+}
+
+export interface NodeWorktree {
+  repoTop: string;
+  path: string;
+  /** where the agent ran (the run's sub-folder inside the worktree) */
+  cwd: string;
+  branch: string;
+  baseCommit: string;
+  status: 'ready' | 'empty' | 'merged' | 'discarded' | 'conflict';
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  files: string[];
+  error?: string;
 }
 
 export interface RunEvent {
@@ -217,6 +242,8 @@ export interface MemberQuotaConfig {
   callLimit?: number;
   periodLabel?: string;
   balanceLabel?: string;
+  /** Where the balance figures came from: official API lookup, the agent itself, or typed in by hand */
+  balanceSource?: 'api' | 'agent' | 'manual';
   balanceCheckedAt?: string;
   updatedAt?: string;
 }

@@ -8,6 +8,7 @@ import type {
   ChatSendPayload,
   CreateRunPayload,
   NodeExecutionState,
+  NodeWorktree,
   ProviderConfig,
   RunEvent,
   TaskMaterial,
@@ -18,12 +19,20 @@ import type {
 } from '../shared/types.js';
 import { isApiProvider, runProviderApi } from './apiRunner.js';
 import {
+  createNodeWorktree,
+  discardNodeWorktree,
+  finalizeNodeWorktree,
+  mergeNodeWorktree,
+  worktreeDiff,
+} from './worktrees.js';
+import {
   collectGitSummary,
   collectRepoContext,
   runProviderCli,
   runShellCommand,
 } from './cliRunner.js';
 import { agentHub } from './agentHub.js';
+import { autoRefreshBalance } from './balance.js';
 import { runMockChatReply, runMockNode } from './mockRunner.js';
 import { buildGlobalWorkbenchContext } from './workbench.js';
 import {
@@ -32,12 +41,14 @@ import {
   loadRun,
   loadWorkflow,
   loadWorkflowTemplates,
+  loadMemberUsage,
   recordMemberUsage,
   saveArtifact,
   saveRun,
   saveWorkflow,
 } from './store.js';
-import { normalizeTokenUsage } from './tokenEstimator.js';
+import { estimateTextTokens, normalizeTokenUsage } from './tokenEstimator.js';
+import { HANDOFF_INSTRUCTION, handoffView, type HandoffMode } from './handoff.js';
 
 /**
  * Room title from the first message: drop @mentions and a leading greeting, keep the first line.
@@ -56,6 +67,54 @@ export function deriveRoomTitle(content: string): string {
     .trim();
   const title = Array.from(cleaned).slice(0, 24).join('');
   return title || '新协作会话';
+}
+
+/** A member that can run a model node: a configured provider or a connected external agent. */
+interface NodeActor {
+  id: string;
+  shortName: string;
+  avatar?: string;
+  accentColor: string;
+  isConnectedAgent: boolean;
+  provider?: ProviderConfig;
+}
+
+/** Is this a quota / rate-limit problem, a problem retrying cannot fix, or worth another try? */
+export function classifyModelFailure(err: unknown): 'quota' | 'fatal' | 'transient' {
+  const m = err instanceof Error ? err.message : String(err);
+  if (/\b429\b|\b529\b|rate.?limit|usage limit|limit reached|quota|too many requests|overloaded|resource.?exhausted|insufficient.?(balance|credit|quota)|余额不足|额度/i.test(m)) {
+    return 'quota';
+  }
+  if (/ENOENT|无法启动|不是内部或外部命令|is not recognized|command not found|未登录|not logged in|please log ?in|\blogin\b|unauthori[sz]ed|\b401\b|\b403\b|invalid api key|api key|no longer supported|not a trusted|trusted directory/i.test(m)) {
+    return 'fatal';
+  }
+  return 'transient';
+}
+
+/** Official subscription window already (almost) used up, per the last live reading in the last 5 hours. */
+function subscriptionUsedUp(memberId: string): number | null {
+  const q = loadMemberUsage()[memberId]?.quota;
+  if (!q || q.balanceSource !== 'api' || typeof q.usedPercent !== 'number' || q.usedPercent < 98) return null;
+  const checked = q.balanceCheckedAt ? Date.parse(q.balanceCheckedAt) : 0;
+  return Date.now() - checked < 5 * 60 * 60 * 1000 ? q.usedPercent : null;
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('用户手动终止了当前工作流'));
+      return;
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('用户手动终止了当前工作流'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export class WorkflowEngine extends EventEmitter {
@@ -911,6 +970,7 @@ ${promptBody}`;
             msg.usage = finalUsage;
             if (!useMock) {
               recordMemberUsage(actor.id, finalUsage);
+              autoRefreshBalance(actor.id);
             }
             msg.status = 'done';
             msg.durationMs = Date.now() - startMs;
@@ -1156,12 +1216,23 @@ ${promptBody}`;
     if (!feedback) {
       throw new Error('打回重议时请填写修改意见，以便前序板块针对性调整');
     }
+    // Redo only what feeds this gate (its ancestors) plus the gate itself. Other branches may still be
+    // running in parallel and must not be reset under their feet.
     const wf = loadWorkflow();
-    const gateIndex = wf.nodes.findIndex((n) => n.id === gateId);
-    const resetIds = wf.nodes
-      .slice(0, gateIndex >= 0 ? gateIndex + 1 : wf.nodes.length)
-      .filter((n) => n.kind !== 'human_input')
-      .map((n) => n.id);
+    const byId = new Map(wf.nodes.map((n) => [n.id, n]));
+    const ancestors = new Set<string>();
+    const stack = [...(byId.get(gateId)?.dependsOn || [])];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (ancestors.has(id)) continue;
+      ancestors.add(id);
+      stack.push(...(byId.get(id)?.dependsOn || []));
+    }
+    const resetIds = [...ancestors, gateId].filter((id) => {
+      const n = byId.get(id);
+      const st = run.nodes[id];
+      return n && n.kind !== 'human_input' && st && st.status !== 'running';
+    });
     for (const nid of resetIds) {
       const prev = run.nodes[nid];
       run.nodes[nid] = {
@@ -1248,12 +1319,32 @@ ${promptBody}`;
     return run;
   }
 
+  /** Wakes a running scheduler (a node finished, a gate was approved, a node was reset for rerun). */
+  private schedulerKicks = new Map<string, () => void>();
+
+  /**
+   * Event-driven scheduler: a node starts as soon as all of its own dependencies are done, instead of
+   * waiting for a whole "wave" to finish. A human gate only holds back its own downstream; other
+   * branches keep running. A failed node stops new starts; running nodes are allowed to finish.
+   */
   private async scheduleLoop(runId: string): Promise<void> {
-    if (this.activePromises.has(runId)) return;
+    if (this.activePromises.has(runId)) {
+      this.schedulerKicks.get(runId)?.();
+      return;
+    }
     this.activePromises.add(runId);
 
     const aborter = new AbortController();
     this.registerAborter(runId, aborter);
+
+    const inFlight = new Map<string, Promise<void>>();
+    let pendingKick = false;
+    let wake: (() => void) | null = null;
+    const kick = () => {
+      pendingKick = true;
+      wake?.();
+    };
+    this.schedulerKicks.set(runId, kick);
 
     try {
       const workflow = loadWorkflow();
@@ -1265,37 +1356,68 @@ ${promptBody}`;
         }
 
         const states = Object.values(run.nodes);
-        if (states.some((s) => s.status === 'failed')) {
-          run.status = 'failed';
-          this.emitUpdate(run, {
-            type: 'run_failed',
-            message: '工作流因节点执行失败已暂停，可在右侧抽屉查看日志并单步重跑',
+        const hasFailed = states.some((s) => s.status === 'failed');
+
+        if (!hasFailed) {
+          // Idle nodes whose existing dependencies are ALL completed/skipped (and not already started)
+          const readyNodes = workflow.nodes.filter((node) => {
+            const st = run.nodes[node.id];
+            if (!st || st.status !== 'idle' || inFlight.has(node.id)) return false;
+            const validDeps = (node.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));
+            return validDeps.every((depId) => {
+              const dep = run.nodes[depId];
+              return dep && (dep.status === 'completed' || dep.status === 'skipped');
+            });
           });
-          break;
+
+          if (readyNodes.length > 0) {
+            const skipped = this.autoSkipReadyNodes(run, workflow, readyNodes);
+            if (skipped > 0) continue; // skipping can unblock more nodes; re-evaluate right away
+
+            // A gate pauses only its own branch
+            for (const gate of readyNodes.filter((n) => n.kind === 'human_gate')) {
+              const st = run.nodes[gate.id];
+              st.status = 'waiting_approval';
+              st.startedAt = new Date().toISOString();
+              st.logs.push('已暂停，等待你在界面中对比双方案并「拍板」...');
+              this.emitUpdate(run, {
+                type: 'node_waiting',
+                nodeId: gate.id,
+                message: `等待人工「${gate.title}」确认`,
+              });
+            }
+
+            for (const node of readyNodes.filter((n) => n.kind !== 'human_gate')) {
+              const p = this.executeNode(run, workflow, node, aborter.signal)
+                .catch((err) => {
+                  const st = run.nodes[node.id];
+                  if (st && st.status === 'running') {
+                    st.status = 'failed';
+                    st.error = err instanceof Error ? err.message : String(err);
+                  }
+                })
+                .finally(() => {
+                  inFlight.delete(node.id);
+                  kick();
+                });
+              inFlight.set(node.id, p);
+            }
+          }
         }
 
-        // Find all idle nodes whose existing dependencies are ALL completed/skipped
-        const readyNodes = workflow.nodes.filter((node) => {
-          const st = run.nodes[node.id];
-          if (!st || st.status !== 'idle') return false;
-          const validDeps = (node.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));
-          return validDeps.every((depId) => {
-            const dep = run.nodes[depId];
-            return dep && (dep.status === 'completed' || dep.status === 'skipped');
-          });
-        });
-
-        if (readyNodes.length === 0) {
-          const waiting = states.some((s) => s.status === 'waiting_approval');
-          if (waiting) {
+        if (inFlight.size === 0) {
+          // Nothing is running: settle the run's state and stop
+          const now = Object.values(run.nodes);
+          if (now.some((s) => s.status === 'failed')) {
+            run.status = 'failed';
+            this.emitUpdate(run, {
+              type: 'run_failed',
+              message: '工作流因节点执行失败已暂停，可在右侧抽屉查看日志并单步重跑',
+            });
+          } else if (now.some((s) => s.status === 'waiting_approval')) {
             run.status = 'waiting_approval';
             this.emitUpdate(run);
-            break;
-          }
-          const allDone = states.every(
-            (s) => s.status === 'completed' || s.status === 'skipped',
-          );
-          if (allDone) {
+          } else if (now.every((s) => s.status === 'completed' || s.status === 'skipped')) {
             run.status = 'completed';
             this.emitUpdate(run, {
               type: 'run_completed',
@@ -1305,78 +1427,65 @@ ${promptBody}`;
           break;
         }
 
-        // Handle disabled/skipped nodes OR condition-mismatched branch nodes immediately
-        const autoSkipNodes = readyNodes.filter((n) => {
-          if (n.enabled === false) return true;
-          const validDeps = (n.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));
-          if (validDeps.length === 0) return false;
-          // Check incoming edges from condition nodes
-          const incomingEdges = workflow.edges.filter((e) => e.target === n.id && validDeps.includes(e.source));
-          const condEdges = incomingEdges.filter((e) => {
-            const srcNode = workflow.nodes.find((x) => x.id === e.source);
-            return srcNode?.kind === 'condition' && (e.sourceHandle === 'true' || e.sourceHandle === 'false');
+        // Wait until a node finishes or someone kicks us (approval, rerun)
+        if (!pendingKick) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
           });
-          if (condEdges.length > 0) {
-            const anyMatched = condEdges.some((e) => run.nodes[e.source]?.branchResult === e.sourceHandle);
-            if (!anyMatched) return true;
-          }
-          // If ALL parents were skipped due to conditional branching, propagate skip downstream
-          const allParentsBranchSkipped = validDeps.every(
-            (depId) => run.nodes[depId]?.status === 'skipped' && run.nodes[depId]?.output?.includes('条件分支未命中'),
-          );
-          return allParentsBranchSkipped;
-        });
-        if (autoSkipNodes.length > 0) {
-          for (const dn of autoSkipNodes) {
-            const st = run.nodes[dn.id];
-            const isDisabled = dn.enabled === false;
-            st.status = 'skipped';
-            st.finishedAt = new Date().toISOString();
-            st.output = isDisabled ? '（已设置为跳过此板块）' : '（条件分支未命中，自动跳过）';
-            st.logs.push(
-              isDisabled
-                ? '用户已关闭此板块，自动跳过并继续下游。'
-                : '上游条件分支未命中此路径，自动跳过。',
-            );
-            this.emitUpdate(run, {
-              type: 'node_skipped',
-              nodeId: dn.id,
-              message: isDisabled ? `已跳过板块「${dn.title}」` : `条件分支未命中，跳过「${dn.title}」`,
-            });
-          }
-          continue;
         }
-
-        // Handle human gate nodes immediately (pause!)
-        const gateNodes = readyNodes.filter((n) => n.kind === 'human_gate');
-        if (gateNodes.length > 0) {
-          for (const gate of gateNodes) {
-            const st = run.nodes[gate.id];
-            st.status = 'waiting_approval';
-            st.startedAt = new Date().toISOString();
-            st.logs.push('已暂停，等待你在界面中对比双方案并「拍板」...');
-            this.emitUpdate(run, {
-              type: 'node_waiting',
-              nodeId: gate.id,
-              message: `等待人工「${gate.title}」确认`,
-            });
-          }
-          run.status = 'waiting_approval';
-          this.emitUpdate(run);
-          break;
-        }
-
-        // Execute all ready nodes in parallel (e.g., claude_proposal + gemini_proposal)
-        await Promise.all(
-          readyNodes.map((node) =>
-            this.executeNode(run, workflow, node, aborter.signal),
-          ),
-        );
+        wake = null;
+        pendingKick = false;
       }
     } finally {
+      if (inFlight.size > 0) await Promise.allSettled(Array.from(inFlight.values()));
+      this.schedulerKicks.delete(runId);
       this.activePromises.delete(runId);
       this.unregisterAborter(runId, aborter);
     }
+  }
+
+  /** Skip ready nodes that are disabled or sit on an untaken condition branch. Returns how many were skipped. */
+  private autoSkipReadyNodes(run: WorkflowRun, workflow: WorkflowDefinition, readyNodes: WorkflowNodeConfig[]): number {
+    const autoSkipNodes = readyNodes.filter((n) => {
+      if (n.enabled === false) return true;
+      const validDeps = (n.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));
+      if (validDeps.length === 0) return false;
+      // Check incoming edges from condition nodes
+      const incomingEdges = workflow.edges.filter((e) => e.target === n.id && validDeps.includes(e.source));
+      const condEdges = incomingEdges.filter((e) => {
+        const srcNode = workflow.nodes.find((x) => x.id === e.source);
+        return srcNode?.kind === 'condition' && (e.sourceHandle === 'true' || e.sourceHandle === 'false');
+      });
+      if (condEdges.length > 0) {
+        const anyMatched = condEdges.some((e) => run.nodes[e.source]?.branchResult === e.sourceHandle);
+        if (!anyMatched) return true;
+      }
+      // If ALL parents were skipped due to conditional branching, propagate skip downstream
+      const allParentsBranchSkipped = validDeps.every(
+        (depId) => run.nodes[depId]?.status === 'skipped' && run.nodes[depId]?.output?.includes('条件分支未命中'),
+      );
+      return allParentsBranchSkipped;
+    });
+    if (autoSkipNodes.length > 0) {
+      for (const dn of autoSkipNodes) {
+        const st = run.nodes[dn.id];
+        const isDisabled = dn.enabled === false;
+        st.status = 'skipped';
+        st.finishedAt = new Date().toISOString();
+        st.output = isDisabled ? '（已设置为跳过此板块）' : '（条件分支未命中，自动跳过）';
+        st.logs.push(
+          isDisabled
+            ? '用户已关闭此板块，自动跳过并继续下游。'
+            : '上游条件分支未命中此路径，自动跳过。',
+        );
+        this.emitUpdate(run, {
+          type: 'node_skipped',
+          nodeId: dn.id,
+          message: isDisabled ? `已跳过板块「${dn.title}」` : `条件分支未命中，跳过「${dn.title}」`,
+        });
+      }
+    }
+    return autoSkipNodes.length;
   }
 
   private renderTemplate(
@@ -1391,6 +1500,8 @@ ${promptBody}`;
       round?: number;
       maxRounds?: number;
       reviewFeedback?: string;
+      /** how {{outputs.x}} is rendered; callers that do not pass it keep full outputs */
+      outputMode?: HandoffMode;
     },
   ): string {
     let text = template;
@@ -1417,9 +1528,16 @@ ${promptBody}`;
       .replaceAll('{{reviewFeedback}}', vars.reviewFeedback || '');
 
     // Replace {{outputs.<nodeId>}}
-    text = text.replace(/\{\{outputs\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) => {
-      return vars.run.nodes[refId]?.output || '（前置节点暂无输出）';
-    });
+    const refOutput = (refId: string, mode: HandoffMode) => {
+      const out = vars.run.nodes[refId]?.output;
+      return out ? handoffView(out, mode) || '（该节点设置为不传前序产出）' : '（前置节点暂无输出）';
+    };
+    text = text.replace(/\{\{outputs\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) =>
+      refOutput(refId, vars.outputMode ?? 'full'),
+    );
+    // explicit forms, independent of the node's setting
+    text = text.replace(/\{\{summary\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) => refOutput(refId, 'summary'));
+    text = text.replace(/\{\{full\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) => refOutput(refId, 'full'));
 
     return text;
   }
@@ -1511,6 +1629,7 @@ ${promptBody}`;
       this.emitUpdate(run);
     };
 
+    let usedActor = actor;
     const nodeAborter = new AbortController();
     this.messageAborters.set(chatMsg.id, nodeAborter);
     const forwardAbort = () => nodeAborter.abort();
@@ -1547,7 +1666,22 @@ ${promptBody}`;
       } else if (node.kind === 'delay') {
         await this.executeDelayNode(run, node, useMock, nodeSignal);
       } else if (actor) {
-        await this.executeLlmNode(run, node, actor, useMock, nodeSignal, onNodeClaimed, onNodeDispatched);
+        usedActor = await this.runModelNodeWithRecovery(
+          run,
+          node,
+          actor,
+          providers,
+          useMock,
+          nodeSignal,
+          onNodeClaimed,
+          onNodeDispatched,
+          (next) => {
+            chatMsg.senderId = next.id;
+            chatMsg.senderName = next.shortName;
+            chatMsg.avatar = next.avatar;
+            chatMsg.accentColor = next.accentColor;
+          },
+        );
       }
 
       state.status = 'completed';
@@ -1563,15 +1697,21 @@ ${promptBody}`;
       chatMsg.commandPreview = state.commandPreview;
       chatMsg.durationMs = state.durationMs;
       this.promoteMessageToActualOrder(run, chatMsg);
-      if (actor && isModelNode && state.output) {
-        const nodeUsage = normalizeTokenUsage(
-          undefined,
-          { inputText: `${run.requirement || ''}\n${node.promptTemplate || ''}`, outputText: state.output },
-          'estimated',
-        );
+      if (usedActor && isModelNode && state.output) {
+        // exact usage reported by the CLI / API when we have it, otherwise a labelled estimate
+        const exact = this.nodeExactUsage.get(`${run.id}:${node.id}`);
+        this.nodeExactUsage.delete(`${run.id}:${node.id}`);
+        const nodeUsage =
+          exact ||
+          normalizeTokenUsage(
+            undefined,
+            { inputText: `${run.requirement || ''}\n${node.promptTemplate || ''}`, outputText: state.output },
+            'estimated',
+          );
         chatMsg.usage = nodeUsage;
         if (!useMock) {
-          recordMemberUsage(actor.id, nodeUsage);
+          recordMemberUsage(usedActor.id, nodeUsage);
+          autoRefreshBalance(usedActor.id);
         }
       }
       saveArtifact(run.id, `${node.id}.md`, state.output);
@@ -1643,12 +1783,15 @@ ${promptBody}`;
     ]);
 
     const workflow = loadWorkflow();
+    const inputMode: HandoffMode = node.inputMode ?? 'auto';
+    let upstreamChars = 0;
     const previousOutput = (node.dependsOn || [])
       .map((depId) => {
         const depNode = workflow.nodes.find((n) => n.id === depId);
-        const out = run.nodes[depId]?.output?.trim();
-        if (!out) return '';
-        return `### ${depNode?.title || depId}\n${out}`;
+        const view = handoffView(run.nodes[depId]?.output || '', inputMode);
+        if (!view) return '';
+        upstreamChars += view.length;
+        return `### ${depNode?.title || depId}\n${view}`;
       })
       .filter(Boolean)
       .join('\n\n---\n\n');
@@ -1659,10 +1802,21 @@ ${promptBody}`;
       repoContext,
       gitSummary,
       providerName: actor.shortName,
-      previousOutput,
+      previousOutput: inputMode === 'none' ? '（本节点设置为不接收前序产出）' : previousOutput,
       humanFeedback: state.humanFeedback || run.nodes.user_approve?.humanFeedback,
+      outputMode: inputMode,
     });
-    const prompt = materialsContext ? `${renderedPrompt}${materialsContext}` : renderedPrompt;
+    // nodes that feed others are asked for a short handoff, so downstream prompts can stay small
+    const feedsOthers = workflow.nodes.some((n) => n.enabled !== false && (n.dependsOn || []).includes(node.id));
+    const prompt =
+      (materialsContext ? `${renderedPrompt}${materialsContext}` : renderedPrompt) + (feedsOthers ? HANDOFF_INSTRUCTION : '');
+    this.appendNodeLog(
+      run,
+      node.id,
+      `[上下文] 提示词约 ${estimateTextTokens(prompt)} tokens（前序产出 ${
+        inputMode === 'none' ? '不传' : `约 ${estimateTextTokens(previousOutput)} tokens`
+      } · 传递方式 ${{ auto: '自动', full: '完整', summary: '仅摘要', none: '不传' }[inputMode]}）\n`,
+    );
 
     saveArtifact(run.id, `${node.id}.prompt.txt`, prompt);
 
@@ -1702,18 +1856,170 @@ ${promptBody}`;
       return;
     }
 
-    const res = isApiProvider(actor.provider)
+    const isApi = isApiProvider(actor.provider);
+    // Code-editing nodes get their own git worktree + branch; the user's checkout stays untouched.
+    let worktree: NodeWorktree | undefined;
+    if (node.codeEdits) {
+      if (isApi) {
+        this.appendNodeLog(run, node.id, '[工作区] API 模型不能直接改文件，本节点按普通文字回复运行\n');
+      } else {
+        try {
+          worktree = await createNodeWorktree(run.repoPath, run.id, node.id);
+          state.worktree = worktree;
+          this.appendNodeLog(run, node.id, `[工作区] 已创建独立工作区：${worktree.path}（分支 ${worktree.branch}）\n`);
+          this.emitUpdate(run);
+        } catch (err) {
+          this.appendNodeLog(
+            run,
+            node.id,
+            `[工作区] ${err instanceof Error ? err.message : String(err)}；本节点不改文件，只输出文字\n`,
+          );
+        }
+      }
+    }
+
+    const res = isApi
       ? await runProviderApi(actor.provider!, prompt, {
           signal,
           onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
         })
       : await runProviderCli(actor.provider!, prompt, {
-          cwd: run.repoPath,
+          cwd: worktree ? worktree.cwd : run.repoPath,
+          allowEdits: Boolean(worktree),
           signal,
           onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
         });
     state.commandPreview = res.commandPreview;
     state.output = res.output;
+    if (res.usage) this.nodeExactUsage.set(`${run.id}:${node.id}`, res.usage);
+
+    if (worktree) {
+      try {
+        const done = await finalizeNodeWorktree(worktree, `${node.title}（${actor.shortName}）`);
+        state.worktree = done;
+        // downstream nodes (review, merge…) see what changed
+        state.output += done.filesChanged
+          ? `\n\n【代码改动 · 分支 ${done.branch}】${done.filesChanged} 个文件 +${done.insertions} −${done.deletions}\n${done.files
+              .slice(0, 30)
+              .map((f) => `- ${f}`)
+              .join('\n')}`
+          : '\n\n【代码改动】本节点没有修改文件。';
+      } catch (err) {
+        this.appendNodeLog(run, node.id, `[工作区] 汇总改动失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+  }
+
+  /** Exact token usage of the last model call per `${runId}:${nodeId}` (workflow nodes). */
+  private nodeExactUsage = new Map<string, TokenUsage>();
+
+  /**
+   * Runs a model node with recovery: transient failures (timeouts, network, crashes) are retried with
+   * back-off; quota / rate-limit / "cannot run" failures switch to the node's fallback member, and a
+   * primary whose official subscription window is already used up is skipped up front.
+   * Returns the member that actually produced the output.
+   */
+  private async runModelNodeWithRecovery(
+    run: WorkflowRun,
+    node: WorkflowNodeConfig,
+    primary: NodeActor,
+    providers: ProviderConfig[],
+    useMock: boolean,
+    signal: AbortSignal,
+    onClaimed: (via?: 'wait' | 'pull' | 'progress' | 'bridge') => void,
+    onDispatched: (meta: { taskId: string; taskFilePath: string; replyMdPath: string; directPrompt: string }) => void,
+    onSwitch: (actor: NodeActor) => void,
+  ): Promise<NodeActor> {
+    // dry runs and external agents (their own app handles retries) run once, as before
+    if (useMock || primary.isConnectedAgent) {
+      await this.executeLlmNode(run, node, primary, useMock, signal, onClaimed, onDispatched);
+      return primary;
+    }
+    const state = run.nodes[node.id];
+    const log = (line: string) => this.appendNodeLog(run, node.id, `[容错] ${line}\n`);
+    const retries = Math.max(0, Math.min(3, Number(node.retries ?? 1) || 0));
+    const candidates = [primary];
+    if (node.fallbackProviderId && node.fallbackProviderId !== primary.id) {
+      const fb = this.resolveActor(providers, node.fallbackProviderId);
+      if (fb.id === node.fallbackProviderId) candidates.push(fb);
+    }
+
+    let lastErr: unknown;
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const actor = candidates[ci];
+      const next = candidates[ci + 1];
+      const usedUp = next ? subscriptionUsedUp(actor.id) : null;
+      if (usedUp !== null) {
+        log(`${actor.shortName} 的订阅额度已用 ${usedUp}%，直接改用备用模型 ${next!.shortName}`);
+        continue;
+      }
+      if (ci > 0) {
+        state.providerUsed = actor.shortName;
+        onSwitch(actor);
+        this.emitUpdate(run);
+      }
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          await this.executeLlmNode(run, node, actor, false, signal, onClaimed, onDispatched);
+          return actor;
+        } catch (err) {
+          if (signal.aborted) throw err;
+          lastErr = err;
+          // the useful reason (e.g. "429 rate limit") is often on the line after "exit code 1"
+          const msg = (err instanceof Error ? err.message : String(err))
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .join(' · ')
+            .slice(0, 200);
+          const kind = classifyModelFailure(err);
+          if (kind !== 'transient') {
+            log(`${actor.shortName} ${kind === 'quota' ? '额度不足或被限流' : '无法运行'}：${msg}`);
+            break;
+          }
+          if (attempt < retries) {
+            const waitSec = [5, 15, 30][attempt] ?? 30;
+            log(`${actor.shortName} 第 ${attempt + 1} 次失败（${msg}），${waitSec}s 后自动重试`);
+            this.emitUpdate(run);
+            await abortableSleep(waitSec * 1000, signal);
+          } else {
+            log(
+              retries > 0
+                ? `${actor.shortName} 重试 ${retries} 次后仍失败：${msg}`
+                : `${actor.shortName} 失败（这个节点没开自动重试）：${msg}`,
+            );
+          }
+        }
+      }
+      if (next) log(`改用备用模型 ${next.shortName}`);
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? '没有可用的模型'));
+  }
+
+  async nodeWorktreeDiff(runId: string, nodeId: string): Promise<string> {
+    const wt = this.getRun(runId)?.nodes[nodeId]?.worktree;
+    if (!wt) throw new Error('这个节点没有独立工作区');
+    return worktreeDiff(wt);
+  }
+
+  async resolveNodeWorktree(runId: string, nodeId: string, action: 'merge' | 'discard'): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    const state = run?.nodes[nodeId];
+    if (!run || !state?.worktree) throw new Error('这个节点没有独立工作区');
+    if (state.worktree.status === 'merged' || state.worktree.status === 'discarded') {
+      throw new Error('这个工作区已经处理过了');
+    }
+    state.worktree =
+      action === 'merge' ? await mergeNodeWorktree(state.worktree) : await discardNodeWorktree(state.worktree);
+    const label =
+      state.worktree.status === 'merged'
+        ? '已合并到当前分支'
+        : state.worktree.status === 'discarded'
+          ? '已丢弃'
+          : '合并有冲突，已撤回，你的仓库保持原样';
+    this.appendNodeLog(run, nodeId, `[工作区] ${label}（分支 ${state.worktree.branch}）\n`);
+    this.emitUpdate(run);
+    return run;
   }
 
   private async executeShellNode(
