@@ -73,6 +73,7 @@ import type {
 import { MarkdownView } from './MarkdownView';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { WorkflowImportModal } from './WorkflowImportModal';
 
 type CanvasTab = 'canvas' | 'artifacts';
 
@@ -763,6 +764,8 @@ export interface WorkflowTemplateCanvasProps {
   onApplyTemplate: (templateId: string) => Promise<void>;
   onSaveAsTemplate: (name: string, description: string) => Promise<void>;
   onCreateBlankCanvas?: () => Promise<void>;
+  /** save an imported workflow as a new template; `open` puts it on the canvas (backing up an unsaved one) */
+  onImportWorkflow?: (workflow: WorkflowDefinition, open: boolean) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onAutoAssignModels?: () => Promise<void>;
   onGenerateWorkflow?: (prompt: string, generatorId?: string) => Promise<void>;
@@ -793,6 +796,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   onApplyTemplate,
   onSaveAsTemplate,
   onCreateBlankCanvas,
+  onImportWorkflow,
   onDeleteTemplate,
   onAutoAssignModels,
   onGenerateWorkflow,
@@ -844,7 +848,23 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const [showUsageGuide, setShowUsageGuide] = useState(false);
   const [aiPromptText, setAiPromptText] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
-  const jsonImportRef = useRef<HTMLInputElement | null>(null);
+  // the import window, with text dropped / pasted on the canvas to start from
+  const [importDraft, setImportDraft] = useState<{ text: string; fileName: string } | null>(null);
+
+  // Ctrl+V a workflow JSON anywhere outside a text field opens the import window with it
+  useEffect(() => {
+    if (!onImportWorkflow) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.closest('input, textarea, select, [contenteditable="true"]') || target.isContentEditable)) return;
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (!/"nodes"\s*:/.test(text)) return;
+      e.preventDefault();
+      setImportDraft({ text, fileName: '' });
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [onImportWorkflow]);
 
   // Live 1s elapsed timer while any workflow node is running
   const hasRunningWorkflowNode = useMemo(
@@ -2114,40 +2134,15 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               <span>{tr('导出', 'Export')}</span>
             </button>
 
-            <input
-              ref={jsonImportRef}
-              type="file"
-              accept=".json"
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (!file) return;
-                try {
-                  const parsed = JSON.parse(await file.text()) as WorkflowDefinition & {
-                    workflow?: WorkflowDefinition;
-                  };
-                  const candidate = parsed.workflow?.nodes ? parsed.workflow : parsed;
-                  if (!candidate || !Array.isArray(candidate.nodes) || candidate.nodes.length === 0) {
-                    return;
-                  }
-                  const imported: WorkflowDefinition = {
-                    ...candidate,
-                    id: `wf_imp_${Date.now().toString(36)}`,
-                    name: candidate.name || file.name.replace(/\.json$/i, ''),
-                    edges: Array.isArray(candidate.edges) ? candidate.edges : [],
-                  };
-                  await onSaveWorkflow(imported, tr(`已导入模板「${imported.name}」`, `Imported "${imported.name}"`));
-                } catch {
-                  // ignore malformed json
-                }
-              }}
-            />
             <button
               type="button"
               className="cc-tool-btn"
-              title={tr('从本地 JSON 文件导入工作流模板', 'Import workflow JSON')}
-              onClick={() => jsonImportRef.current?.click()}
+              title={tr(
+                '导入工作流：粘贴 JSON、拖入或选择 .json 文件；存成新模板，不覆盖已有的',
+                'Import a workflow: paste JSON, drop or choose a .json file; saved as a new template',
+              )}
+              onClick={() => setImportDraft({ text: '', fileName: '' })}
+              disabled={!onImportWorkflow}
             >
               <Upload size={12} />
               <span>{tr('导入', 'Import')}</span>
@@ -2434,7 +2429,18 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           )}
 
           {/* ReactFlow Interactive Graph */}
-          <div className="cc-flow-wrap">
+          <div
+            className="cc-flow-wrap"
+            onDragOver={(e) => {
+              if (onImportWorkflow && e.dataTransfer.types.includes('Files')) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              const file = e.dataTransfer.files?.[0];
+              if (!onImportWorkflow || !file || !/\.json$/i.test(file.name)) return;
+              e.preventDefault();
+              void file.text().then((text) => setImportDraft({ text, fileName: file.name }));
+            }}
+          >
             {/* Hints and the run HUD float over the canvas, so the canvas never jumps when they come and go */}
             <div className="cc-flow-overlays">
               {/* Smart Topology Advisor (catches unmerged blind parallel branches OR bare starter canvas) */}
@@ -2605,6 +2611,16 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                 </div>
               )}
             </div>
+
+            {importDraft && onImportWorkflow && (
+              <WorkflowImportModal
+                members={providers.map((p) => ({ id: p.id, shortName: p.shortName, name: p.name }))}
+                initialText={importDraft.text}
+                initialFileName={importDraft.fileName}
+                onImport={onImportWorkflow}
+                onClose={() => setImportDraft(null)}
+              />
+            )}
 
             <ReactFlow
               nodes={rfNodes}

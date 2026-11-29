@@ -1769,6 +1769,31 @@ export const App: React.FC = () => {
     flash(`已保存为模板「${res.template.name}」`);
   };
 
+  /** An imported workflow becomes a new template (never replacing one); opening it backs up an unsaved canvas. */
+  const handleImportWorkflow = async (imported: WorkflowDefinition, open: boolean) => {
+    const taken = new Set(workflowTemplates.map((t) => t.name));
+    let name = imported.name;
+    for (let i = 2; taken.has(name); i++) name = `${imported.name} (${i})`;
+    let backupName = '';
+    if (open && workflow && !workflowTemplates.some((t) => t.id === workflow.id)) {
+      backupName = `${workflow.name}（导入前备份 ${new Date().toTimeString().slice(0, 5)}）`;
+      await api.saveWorkflowTemplate({ name: backupName, description: workflow.description || '', workflow });
+    }
+    const res = await api.saveWorkflowTemplate({
+      name,
+      description: imported.description || '导入的工作流',
+      workflow: { ...imported, name },
+    });
+    setWorkflowTemplates(res.templates);
+    if (open) {
+      const applied = await api.applyWorkflowTemplate(res.template.id);
+      setWorkflow(applied.workflow);
+    }
+    flash(
+      `已导入「${name}」为新模板${open ? '并打开' : ''}${backupName ? `；原画布已备份为「${backupName}」` : ''}`,
+    );
+  };
+
   const handleCreateBlankCanvas = async () => {
     const customCount = workflowTemplates.filter((t) => !t.builtin).length + 1;
     const name = `新建画布 ${customCount}`;
@@ -5144,6 +5169,7 @@ export const App: React.FC = () => {
               onApplyTemplate={handleApplyWorkflowTemplate}
               onSaveAsTemplate={handleSaveAsWorkflowTemplate}
               onCreateBlankCanvas={handleCreateBlankCanvas}
+              onImportWorkflow={handleImportWorkflow}
               onDeleteTemplate={handleDeleteWorkflowTemplate}
               onAutoAssignModels={handleAutoAssignWorkflowModels}
               onGenerateWorkflow={handleGenerateWorkflowFromPrompt}
