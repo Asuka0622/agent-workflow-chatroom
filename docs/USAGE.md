@@ -31,10 +31,20 @@
 | Google · Gemini CLI / Gemini API | 注意用法 | 借用 Gemini CLI 的登录给第三方软件用，明确禁止；官方团队表示 `-p` 非交互集成属于支持的用法；第三方 agent 推荐用 API Key；个人账号已不能再用旧版 gemini 命令行 | 首选 Gemini API Key |
 | 阿里云百炼 · Coding Plan | **风险高** | 只能在编程工具里用；**明确禁止**用于自动化脚本、自建应用后端和任何非交互的批量调用；只限本人使用；违规会暂停订阅或封禁 Key | 不要把 Coding Plan 的 Key 填进模型池；改用百炼按量计费的 API Key |
 | 智谱 · GLM Coding Plan | 注意用法 | 只限官方列出的工具，在列表外调用不走套餐额度；禁止多人共用；倒卖、中转、套利可能永久封号 | 本应用不在列表里：改用智谱按量计费的 API Key |
+| 火山方舟 · Coding Plan | **风险高** | 额度只在 AI 编程 / 智能体工具里生效，**不能用于 API 调用**；在不支持的工具或场景里用可能被认定为滥用，导致订阅停用或封号；Base URL 填错会按量计费 | 不要把 Coding Plan 的 Key 填进模型池；改用火山方舟按量计费的 API Key |
+| 腾讯云 · Coding Plan | **风险高** | 只能在编程工具里用；**明确禁止**用于自动化脚本、自建应用后端和非交互批量调用；只限订阅人本人，严禁共享账号；违规会暂停订阅或封禁 Key | 不要把 Coding Plan 的 Key 填进模型池；改用腾讯云按量计费的 API Key |
+| MiniMax · M Plan（原 Coding Plan） | 注意用法 | 可接入 Claude Code、Codex、Cursor、OpenCode 等 AI 工具；文字 5 小时额度、图片视频周额度；概览页没写自动化限制；不退款 | 点名提问可以；无人值守和大规模并行改用 MiniMax 按量计费 API |
 | Kimi Code（会员） | 注意用法 | 可以在 Claude Code、Codex 等第三方工具里用；**只限个人交互式使用**，脚本批量执行不属于正常使用；禁止转卖、反向代理；篡改客户端标识算违规 | 点名提问可以；不要放进无人值守的工作流或待命 |
 | Cursor（订阅） | 注意用法 | 编辑器外的官方渠道是 `cursor-agent` 命令行、Agent SDK、Cloud Agents API；自建代理转发订阅不被允许；禁止出租、转卖 | 如需接入，只用 `cursor-agent`，按个人交互的方式使用 |
+| GitHub Copilot CLI（订阅） | 可以放心用 | 官方文档写明可在脚本、CI/CD、自动化流程里非交互使用；需要 Pro / Pro+ / Business / Enterprise；高级请求有月度额度 | 用官方 `copilot` 命令行加本人登录接入；别提取登录令牌给别的程序 |
+| Kiro（AWS 订阅） | 注意用法 | 订阅可用于 Kiro IDE / CLI / Web 和开发自动化（如 CI 审查）；无界面模式需 Pro 及以上；**不允许**通过第三方自动化框架把请求转到 Kiro 自带界面之外 | 只调用官方 `kiro-cli` 让它自己完成任务，不转接它的模型额度 |
 | 各家按量计费 API | 可以放心用 | 本来就是给程序调用的；遵守并发上限（超出返回 429）；不要泄露或共享 Key | 高频、无人值守、大规模并行时首选 |
+| OpenRouter | 可以放心用 | 按量 API；禁止转卖 API 访问、一人多号绕过限额、用 VPN / 代理访问受限模型；违规自动终止，剩余额度不退 | 个人使用没问题；Key 别分给别人 |
+| Ollama（本机 / 云端） | 可以放心用 | 本机不限量；云端按套餐含额度，并发：免费 / Pro 3 个、Max 10 个 | 想无限跑用本机模型；云端注意「同时运行」别超并发 |
+| 硅基流动 / Mistral / xAI | 可以放心用 | 按量 API；硅基流动要实名、资源包只限本平台；Mistral、xAI 禁止共享、转卖、转让 Key 和账号 | 一人一 Key 正常使用 |
 | WorkBuddy / CodeBuddy | 条款不明 | 没找到公开的相关条款 | 正常点名使用；不需要时停止待命 |
+
+还没查到公开条款的：Windsurf、百度千帆、腾讯混元（按量 API 之外的套餐）。接入前先看它们官网的最新说明。
 
 来源：
 [Claude Code 法律与合规](https://code.claude.com/docs/en/legal-and-compliance) ·
@@ -47,7 +57,20 @@
 [智谱 GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/overview) ·
 [Kimi Code 文档](https://www.kimi.com/coding/docs/) ·
 [Cursor 条款](https://cursor.com/terms-of-service) ·
-[DeepSeek 开放平台条款](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html)
+[DeepSeek 开放平台条款](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) ·
+[火山方舟 Coding Plan 套餐概览](https://www.volcengine.com/docs/82379/1925114) ·
+[BytePlus：额度与模型名](https://www.byteplus.com/en/help/article/why-does-my-coding-plan-or-agent-stop-working-after-a-limited-number-of-requests-and-can-i-use-third-party-model-names) ·
+[腾讯云 Coding Plan](https://cloud.tencent.com/document/product/1772/128947) ·
+[MiniMax M Plan 概览](https://platform.minimaxi.com/docs/coding-plan/intro) ·
+[以编程方式运行 Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/run-cli-programmatically) ·
+[Kiro 价格与常见问题](https://kiro.dev/pricing) ·
+[Kiro CLI 无界面模式](https://kiro.dev/docs/cli/headless/) ·
+[OpenRouter 条款](https://openrouter.ai/terms) ·
+[Ollama 价格](https://ollama.com/pricing) ·
+[Ollama 云端文档](https://docs.ollama.com/cloud) ·
+[硅基流动充值协议](https://docs.siliconflow.cn/cn/legals/recharge-policy) ·
+[Mistral 条款](https://mistral.ai/en/terms) ·
+[xAI 条款](https://x.ai/legal/terms-of-service)
 
 ## 个人本地使用怎样才安全
 
@@ -63,7 +86,7 @@
 - 多人共用账号，或把聊天室开放给别人、用你的订阅替他们干活。
 - 用订阅挂通宵待命、无限轮互聊、无人值守的大工作流。
 - 把 Antigravity（`agy`）接进自动互聊、工作流或待命。
-- 把阿里云、智谱等编程套餐的专属 Key 填进模型池。
+- 把阿里云、火山方舟、腾讯云、智谱等编程套餐的专属 Key 填进模型池。
 - 修改官方命令行、伪造客户端标识、提取或转发登录凭据。
 
 ## 省额度的技巧

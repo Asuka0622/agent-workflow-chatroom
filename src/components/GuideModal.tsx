@@ -91,6 +91,36 @@ const RULES: PlatformRule[] = [
     sources: [['GLM Coding Plan 概述', 'https://docs.bigmodel.cn/cn/coding-plan/overview']],
   },
   {
+    name: '火山方舟 · Coding Plan',
+    how: 'Coding Plan 专属 Base URL + Key（在编程工具里用）',
+    allowed: '套餐额度只在 AI 编程或智能体工具里生效（Claude Code、Cursor、Cline、Codex CLI、OpenCode 等），不能用于 API 调用。',
+    watch: '在不支持的工具或场景里使用，可能被认定为滥用，导致订阅停用或封号；Base URL 填成在线推理地址会按量计费；不支持的模型名会报错。',
+    advice: '不要把 Coding Plan 的 Key 填进本应用的模型池；要在这里用豆包等模型，请用火山方舟按量计费的 API Key。',
+    risk: 'high',
+    sources: [
+      ['Coding Plan 套餐概览', 'https://www.volcengine.com/docs/82379/1925114'],
+      ['BytePlus：额度与模型名', 'https://www.byteplus.com/en/help/article/why-does-my-coding-plan-or-agent-stop-working-after-a-limited-number-of-requests-and-can-i-use-third-party-model-names'],
+    ],
+  },
+  {
+    name: '腾讯云 · Coding Plan',
+    how: 'Coding Plan 专属 Key（在编程工具里用）',
+    allowed: '只能在编程工具里使用（Claude Code、CodeBuddy Code、OpenClaw 等）。',
+    watch: '明确禁止以 API 形式用于自动化脚本、自建应用后端或任何非交互的批量调用；只限订阅人本人，严禁共享账号。违规可能暂停订阅或封禁 Key。',
+    advice: '不要把 Coding Plan 的 Key 填进本应用的模型池；要在这里用混元等模型，请用腾讯云按量计费的 API Key。',
+    risk: 'high',
+    sources: [['腾讯云 Coding Plan 说明', 'https://cloud.tencent.com/document/product/1772/128947']],
+  },
+  {
+    name: 'MiniMax · M Plan（原 Coding Plan）',
+    how: '套餐 API Key（在 AI 工具里用）',
+    allowed: '订阅后拿到 API Key，可接入 Claude Code、Codex、Cursor、OpenCode 等「你习惯用的 AI 工具」；文字按 5 小时额度，图片 / 视频按周额度。',
+    watch: '概览页没写自动化、共享、转售的限制，但它是面向个人的订阅；订阅不退款。',
+    advice: '点名提问可以；无人值守的工作流和大规模并行，改用 MiniMax 开放平台按量计费的 API Key。',
+    risk: 'care',
+    sources: [['M Plan 概览', 'https://platform.minimaxi.com/docs/coding-plan/intro']],
+  },
+  {
     name: 'Kimi Code（会员）',
     how: 'Kimi Code 会员 Key',
     allowed: '可在 Claude Code、Codex、OpenCode 等第三方工具中使用，与会员共用额度。',
@@ -109,6 +139,30 @@ const RULES: PlatformRule[] = [
     sources: [['Cursor 条款', 'https://cursor.com/terms-of-service']],
   },
   {
+    name: 'GitHub Copilot CLI（订阅）',
+    how: '订阅命令行（copilot）',
+    allowed: '官方文档写明可以在脚本、CI/CD 和自动化流程里用命令行（单条提示、非交互）；需要 Copilot Pro / Pro+ / Business / Enterprise。',
+    watch: '机构席位要管理员开启 Copilot CLI 策略；高级请求有月度额度；没查到关于第三方编排的专门条款。',
+    advice: '可以像 Claude / Codex 一样，用官方命令行加本人登录接入；不要提取它的登录令牌给别的程序用。',
+    risk: 'ok',
+    sources: [
+      ['以编程方式运行 Copilot CLI', 'https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/run-cli-programmatically'],
+      ['关于 Copilot CLI', 'https://docs.github.com/en/copilot/concepts/agents/about-copilot-cli'],
+    ],
+  },
+  {
+    name: 'Kiro（AWS 订阅）',
+    how: '订阅命令行（kiro-cli）',
+    allowed: '订阅可用于 Kiro IDE、Kiro CLI、Kiro Web，以及开发里的自动化（例如 CI/CD 里的审查）；无界面模式用 KIRO_API_KEY，仅 Pro 及以上可用。',
+    watch: '明确不允许通过第三方自动化框架（例如 OpenClaw）把请求转到 Kiro 自带界面之外；免费版有额外的滥用检测；免费和个人版的内容可能被用于改进服务（可关闭）。',
+    advice: '只调用官方 kiro-cli，让它自己完成任务；不要把它的模型额度转接给别的工具。不确定时用 Amazon Bedrock 按量计费。',
+    risk: 'care',
+    sources: [
+      ['Kiro 价格与常见问题', 'https://kiro.dev/pricing'],
+      ['Kiro CLI 无界面模式', 'https://kiro.dev/docs/cli/headless/'],
+    ],
+  },
+  {
     name: '各家按量计费 API（DeepSeek / Claude / OpenAI / Gemini / 智谱 / Moonshot 等）',
     how: '模型池成员：API Key',
     allowed: 'API 本来就是给程序调用的：自动化、工作流、并行都属于正常用法。',
@@ -116,6 +170,40 @@ const RULES: PlatformRule[] = [
     advice: '需要高频、无人值守、大规模并行时，首选这一种。',
     risk: 'ok',
     sources: [['DeepSeek 开放平台条款', 'https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html']],
+  },
+  {
+    name: 'OpenRouter',
+    how: '模型池成员：API Key（预充值额度）',
+    allowed: '按量计费的 API，程序调用、工作流都属于正常用法。',
+    watch: '禁止转卖 API 访问或做竞品服务；禁止一人多号绕过限额；禁止用 VPN / 代理访问受限模型；违规会自动终止使用，剩余额度不退。还要遵守各模型厂商自己的条款。',
+    advice: '个人在本应用里用没问题；保管好 Key，别分给别人。',
+    risk: 'ok',
+    sources: [['OpenRouter 条款', 'https://openrouter.ai/terms']],
+  },
+  {
+    name: 'Ollama（本机 / 云端）',
+    how: '本机命令行（ollama），或 Ollama 云端模型',
+    allowed: '本机跑模型完全不限量；云端模型可通过 App、命令行、本地 API 使用，按套餐含额度。',
+    watch: '云端并发有限：免费 / Pro 3 个、Max 10 个；用到 90% 会邮件提醒。',
+    advice: '想无限跑就用本机模型；云端模型在工作流里注意「同时运行」别超过套餐并发。',
+    risk: 'ok',
+    sources: [
+      ['Ollama 价格', 'https://ollama.com/pricing'],
+      ['Ollama 云端文档', 'https://docs.ollama.com/cloud'],
+    ],
+  },
+  {
+    name: '硅基流动 / Mistral / xAI（按量 API）',
+    how: '模型池成员：API Key',
+    allowed: '都是按量计费的 API，程序调用属于正常用法。',
+    watch: '硅基流动要实名认证，资源包只能在该平台使用；Mistral、xAI 禁止共享、转卖或转让 API Key 和账号；据报道 Mistral API 已只面向企业客户（未在官方页面确认）。',
+    advice: '正常填 Key 使用；一人一 Key，不要转给别人。',
+    risk: 'ok',
+    sources: [
+      ['硅基流动充值协议', 'https://docs.siliconflow.cn/cn/legals/recharge-policy'],
+      ['Mistral 条款', 'https://mistral.ai/en/terms'],
+      ['xAI 条款', 'https://x.ai/legal/terms-of-service'],
+    ],
   },
   {
     name: 'WorkBuddy / CodeBuddy',
@@ -288,6 +376,12 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
                   </article>
                 ))}
               </div>
+              <p className="guide-note">
+                {tr(
+                  '还没查到公开条款的：Windsurf、百度千帆、腾讯混元（按量 API 之外的套餐）。接入前先看它们官网的最新说明。',
+                  'No public terms found yet for: Windsurf, Baidu Qianfan, Tencent Hunyuan plans. Check their own sites before connecting.',
+                )}
+              </p>
             </>
           )}
 
@@ -311,7 +405,7 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
                 <li>{tr('多人共用账号，或把聊天室开放给别人、用你的订阅替他们干活。', 'Share accounts or open the chatroom to others on your subscription.')}</li>
                 <li>{tr('用订阅挂通宵待命、无限轮互聊、无人值守的大工作流。', 'Overnight standby, unlimited relay or unattended big workflows on subscriptions.')}</li>
                 <li>{tr('把 Antigravity（agy）接进自动互聊、工作流或待命。', 'Put Antigravity (agy) into auto-relay, workflows or standby.')}</li>
-                <li>{tr('把阿里云 / 智谱等编程套餐专属 Key 填进模型池。', "Put coding-plan-only keys (Alibaba / Zhipu) into the Model Pool.")}</li>
+                <li>{tr('把阿里云、火山方舟、腾讯云、智谱等编程套餐的专属 Key 填进模型池。', "Put coding-plan-only keys (Alibaba, Volcengine, Tencent Cloud, Zhipu) into the Model Pool.")}</li>
                 <li>{tr('修改官方命令行、伪造客户端标识、提取或转发登录凭据。', 'Modify official CLIs, fake client identity, or extract / forward login credentials.')}</li>
               </ul>
             </div>
