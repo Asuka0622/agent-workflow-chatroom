@@ -2,7 +2,7 @@ import { fakeProvider, reqNode, node, tmpRoot, waitForRun } from './helpers.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ProviderConfig } from '../shared/types.js';
-import { buildCliInvocation } from '../server/cliRunner.js';
+import { buildCliInvocation, claudeSubagentActivity } from '../server/cliRunner.js';
 import { engine } from '../server/engine.js';
 import {
   loadMemberUsage,
@@ -56,6 +56,63 @@ describe('per-node model and effort reach the CLI', () => {
     assert.ok(args.includes('llama3.3'));
     assert.ok(!args.includes('qwen2.5-coder:14b'));
     assert.ok(args.includes('--verbose'));
+  });
+});
+
+describe('Claude subagents follow the member switch', () => {
+  test('off by default: the Agent tool is disallowed, before the options so a prompt argument is not swallowed', () => {
+    const { args } = buildCliInvocation(cli('claude', ['-p', '--output-format', 'text'], { inputMode: 'arg' }), 'hello');
+    assert.deepEqual(args.slice(0, 3), ['--disallowedTools', 'Agent', '-p']);
+    assert.equal(args[args.length - 1], 'hello');
+    assert.ok(!args.includes('--forward-subagent-text'));
+  });
+
+  test('an existing --disallowedTools list gets Agent added once', () => {
+    const { args } = buildCliInvocation(cli('claude', ['-p', '--disallowedTools', 'Bash']), 'p');
+    assert.deepEqual(args.slice(1, 4), ['--disallowedTools', 'Agent', 'Bash']);
+    assert.equal(args.filter((a) => a === '--disallowedTools').length, 1);
+  });
+
+  test('on: nothing disallowed, subagent text forwarded for the live log', () => {
+    const { args } = buildCliInvocation(cli('claude', ['-p', '--output-format', 'text'], { allowSubagents: true }), 'p');
+    assert.ok(!args.includes('--disallowedTools'));
+    assert.ok(args.includes('--forward-subagent-text'));
+  });
+
+  test('other CLIs are untouched', () => {
+    const { args } = buildCliInvocation(cli('codex', ['exec', '-']), 'p');
+    assert.ok(!args.includes('--disallowedTools') && !args.includes('--forward-subagent-text'));
+  });
+
+  test('stream-json lines become start / activity / done log lines', () => {
+    const agents = new Map<string, string>();
+    const line = (o: unknown) => JSON.stringify(o);
+    const start = claudeSubagentActivity(
+      line({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_use', id: 't1', name: 'Agent', input: { description: '查登录代码', subagent_type: 'Explore' } }] },
+      }),
+      agents,
+    );
+    assert.deepEqual(start, ['[子代理] 启动（Explore）：查登录代码']);
+    const work = claudeSubagentActivity(
+      line({
+        type: 'assistant',
+        parent_tool_use_id: 't1',
+        message: { content: [{ type: 'tool_use', id: 'x', name: 'Grep' }, { type: 'text', text: '找到  两处\n调用' }] },
+      }),
+      agents,
+    );
+    assert.deepEqual(work, ['[子代理·查登录代码] 调用 Grep', '[子代理·查登录代码] 找到 两处 调用']);
+    const done = claudeSubagentActivity(
+      line({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } }),
+      agents,
+    );
+    assert.deepEqual(done, ['[子代理] 完成：查登录代码']);
+    assert.equal(agents.size, 0);
+    assert.deepEqual(claudeSubagentActivity('{"type":"result"}', agents), []);
+    assert.deepEqual(claudeSubagentActivity('not json', agents), []);
   });
 });
 

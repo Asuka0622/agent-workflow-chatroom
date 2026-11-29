@@ -425,6 +425,61 @@ export function parseClaudeStream(stdout: string): { result?: ClaudeResultEvent;
   return { result, rateLimit };
 }
 
+interface StreamBlock {
+  type?: string;
+  id?: string;
+  name?: string;
+  text?: string;
+  tool_use_id?: string;
+  input?: { description?: string; subagent_type?: string; prompt?: string };
+}
+
+const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
+
+/**
+ * Turn one Claude stream-json line into run-log lines about subagents: when one starts (the main agent's
+ * Agent tool call), what it does (messages carrying parent_tool_use_id) and when it returns. `agents`
+ * maps the Agent tool call id to a short label and lives for one CLI run. Everything else yields nothing.
+ */
+export function claudeSubagentActivity(line: string, agents: Map<string, string>): string[] {
+  const l = line.trim();
+  if (!l.startsWith('{')) return [];
+  let ev: { type?: string; parent_tool_use_id?: string | null; message?: { content?: unknown } };
+  try {
+    ev = JSON.parse(l);
+  } catch {
+    return [];
+  }
+  if (ev.type !== 'assistant' && ev.type !== 'user') return [];
+  const content = Array.isArray(ev.message?.content) ? (ev.message!.content as StreamBlock[]) : [];
+  const out: string[] = [];
+  const clip = (s: string, n = 120) => {
+    const one = s.replace(/\s+/g, ' ').trim();
+    return one.length > n ? `${one.slice(0, n)}…` : one;
+  };
+  const parent = ev.parent_tool_use_id || null;
+  if (parent) {
+    const label = agents.get(parent) || '子代理';
+    for (const b of content) {
+      if (ev.type === 'assistant' && b.type === 'tool_use' && b.name) out.push(`[子代理·${label}] 调用 ${b.name}`);
+      else if (ev.type === 'assistant' && b.type === 'text' && b.text?.trim()) out.push(`[子代理·${label}] ${clip(b.text)}`);
+    }
+    return out;
+  }
+  for (const b of content) {
+    if (ev.type === 'assistant' && b.type === 'tool_use' && b.id && b.name && SUBAGENT_TOOLS.has(b.name)) {
+      const kind = b.input?.subagent_type || 'general-purpose';
+      const label = clip(b.input?.description || kind, 40);
+      agents.set(b.id, label);
+      out.push(`[子代理] 启动（${kind}）：${label}`);
+    } else if (ev.type === 'user' && b.type === 'tool_result' && b.tool_use_id && agents.has(b.tool_use_id)) {
+      out.push(`[子代理] 完成：${agents.get(b.tool_use_id)}`);
+      agents.delete(b.tool_use_id);
+    }
+  }
+  return out;
+}
+
 function formatResetAt(epochSec?: number): string | undefined {
   if (!epochSec || !Number.isFinite(epochSec)) return undefined;
   const d = new Date(epochSec * 1000);
@@ -513,6 +568,22 @@ export function buildCliInvocation(
     const fmtIdx = args.findIndex((a) => a === '--output-format' || a === '-o');
     if (fmtIdx >= 0) args[fmtIdx + 1] = 'stream-json';
     if (!args.includes('--verbose')) args.push('--verbose');
+  }
+  // Subagents (Claude's Agent tool): blocked unless the member allows them, since they share the quota.
+  // When allowed, forward their text so the run log can show what they are doing (stream-json only).
+  if (isClaudeCli) {
+    if (provider.allowSubagents) {
+      if (expectClaudeJson && !args.includes('--forward-subagent-text')) args.push('--forward-subagent-text');
+    } else {
+      const denyIdx = args.findIndex((a) => a === '--disallowedTools' || a === '--disallowed-tools');
+      if (denyIdx >= 0) {
+        if (!args.slice(denyIdx + 1).some((a) => a === 'Agent')) args.splice(denyIdx + 1, 0, 'Agent');
+      } else {
+        // the flag takes a list, so put it before another option: a trailing prompt argument must not be read as a tool name
+        const firstOpt = args.findIndex((a) => a.startsWith('-'));
+        args.splice(firstOpt >= 0 ? firstOpt : args.length, 0, '--disallowedTools', 'Agent');
+      }
+    }
   }
   // `ollama run --verbose` prints exact prompt / eval token counts to stderr
   if (isOllamaCli && !args.includes('--verbose')) {
@@ -640,12 +711,22 @@ export function runProviderCli(
       options.signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    // Claude stream-json arrives line by line: pick out subagent activity for the live log as it happens
+    const subagents = new Map<string, string>();
+    let lineBuf = '';
     child.stdout.on('data', (chunk: Buffer) => {
       armIdleTimer();
       const text = chunk.toString('utf8');
       stdout += text;
       if (!jsonKind) {
         options.onLog?.(text);
+      } else if (expectClaudeJson && provider.allowSubagents) {
+        lineBuf += text;
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? '';
+        for (const line of lines) {
+          for (const msg of claudeSubagentActivity(line, subagents)) options.onLog?.(`${msg}\n`);
+        }
       }
     });
 

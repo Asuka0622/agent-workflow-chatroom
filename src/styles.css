@@ -10211,3 +10211,8 @@ button.jr-contents-head span {
   display: inline;
   margin-left: 8px;
 }
+
+/* Claude member: allow-subagents switch in the Model Pool */
+.subagent-toggle {
+  margin: 0 0 8px;
+}

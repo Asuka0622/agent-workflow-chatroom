@@ -67,6 +67,11 @@ export interface ProviderConfig {
   docsHint: string;
   timeoutSec: number;
   forceMock?: boolean;
+  /**
+   * Claude CLI only: let the model start subagents (its built-in Agent tool). Off by default, because
+   * subagents spend the same subscription quota; when on, their progress is streamed into the run log.
+   */
+  allowSubagents?: boolean;
 }
 
 export interface ProviderHealth {

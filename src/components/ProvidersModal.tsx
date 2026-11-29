@@ -1093,6 +1093,25 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                       </div>
                     </div>
 
+                    {/claude(\.cmd|\.exe)?$/i.test(p.command.trim()) && (
+                      <label
+                        className="copy-terminal-toggle subagent-toggle"
+                        title={tr(
+                          '开启后，Claude 可以自己开子代理分头查资料、读代码；子代理和它共用同一个订阅额度，过程会显示在运行日志里。关闭时禁用它的子代理工具。',
+                          'When on, Claude may start subagents to search and read in parallel; they share the same subscription quota and their progress shows in the run log. When off, its subagent tool is disabled.',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.allowSubagents)}
+                          onChange={(e) => updateField(idx, { allowSubagents: e.target.checked })}
+                        />
+                        <span>
+                          {tr('允许开子代理（共用订阅额度，默认关闭）', 'Allow subagents (share the subscription quota; off by default)')}
+                        </span>
+                      </label>
+                    )}
+
                     <div className="provider-guide-box">
                       <div className="provider-guide-head">
                         <strong>
