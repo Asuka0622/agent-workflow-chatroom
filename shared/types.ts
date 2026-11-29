@@ -300,6 +300,12 @@ export interface ChatMessage {
   status: 'streaming' | 'done' | 'error';
   durationMs?: number;
   createdAt: string;
+  /** Edit mode, subscription CLI member: the reply's own git worktree + branch, merged only when the user says so */
+  worktree?: NodeWorktree;
+  /** Files in the room's workspace that changed while this member worked (members that write directly) */
+  workspaceChanges?: string[];
+  /** Another directly-writing member was working at the same time, so workspaceChanges may include theirs */
+  workspaceChangesShared?: boolean;
 }
 
 export interface TaskMaterial {
@@ -353,6 +359,11 @@ export interface ChatSendPayload {
   repoPath?: string;
   /** Max AI-to-AI @mention auto-relay rounds: 0 = off, >0 = N rounds, -1 = unlimited */
   autoRelayMaxRounds?: number;
+  /**
+   * Edit mode: members may change files. Subscription CLIs work in their own git worktree per reply;
+   * external agents write the workspace directly. Off = members are asked not to change files.
+   */
+  editMode?: boolean;
 }
 
 export type AgentTrigger =

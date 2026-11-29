@@ -12,6 +12,7 @@ import {
   Clock,
   Copy,
   FileCode2,
+  FilePen,
   FileText,
   FolderOpen,
   GitBranch,
@@ -86,7 +87,7 @@ import {
   WorkbenchModal,
   type WorkbenchModalTab,
 } from './components/WorkbenchModal';
-import { WorkflowTemplateCanvas } from './components/WorkflowTemplateCanvas';
+import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
 import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
@@ -352,6 +353,9 @@ export const App: React.FC = () => {
     return 4;
   });
   const [showRelayMenu, setShowRelayMenu] = useState(false);
+  // Edit mode: members may change files (CLI members in their own worktree per reply). Not remembered
+  // across restarts on purpose, so it is never left on by accident.
+  const [editMode, setEditMode] = useState(false);
   const [customRelayInput, setCustomRelayInput] = useState('8');
   const [toast, setToast] = useState('');
 
@@ -1552,6 +1556,7 @@ export const App: React.FC = () => {
         executionMode: runExecMode,
         repoPath,
         autoRelayMaxRounds: mode === 'chat' ? autoRelayRounds : 0,
+        editMode: mode === 'chat' ? editMode : undefined,
       });
       setActiveRun(run);
       if (paidConfirmed && paid.length > 0) {
@@ -3266,6 +3271,51 @@ export const App: React.FC = () => {
 
                         <MarkdownView content={msg.content} />
 
+                        {activeRun && msg.worktree && msg.worktree.status !== 'empty' && msg.status !== 'streaming' && (
+                          <div className="chat-wt-wrap">
+                            <WorktreePanel
+                              wt={msg.worktree}
+                              title={tr('这条回复的改动', 'Changes in this reply')}
+                              emptyText={tr('这条回复没有改文件。', 'This reply changed no files.')}
+                              loadDiff={() => api.getMessageWorktreeDiff(activeRun.id, msg.id)}
+                              resolveAction={async (action) => {
+                                const { run } = await api.resolveMessageWorktree(activeRun.id, msg.id, action);
+                                setActiveRun(run);
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        {msg.workspaceChanges && msg.workspaceChanges.length > 0 && (
+                          <div className="chat-direct-writes">
+                            <div className="chat-direct-writes-head">
+                              <FilePen size={12} />
+                              <strong>
+                                {tr(
+                                  `直接改了工作区 ${msg.workspaceChanges.length} 个文件`,
+                                  `Wrote ${msg.workspaceChanges.length} files in the workspace directly`,
+                                )}
+                              </strong>
+                            </div>
+                            <ul>
+                              {msg.workspaceChanges.slice(0, 12).map((f) => (
+                                <li key={f}>{f}</li>
+                              ))}
+                              {msg.workspaceChanges.length > 12 && (
+                                <li>… {tr(`还有 ${msg.workspaceChanges.length - 12} 个`, `${msg.workspaceChanges.length - 12} more`)}</li>
+                              )}
+                            </ul>
+                            <div className="chat-direct-writes-note">
+                              {msg.workspaceChangesShared
+                                ? tr(
+                                    '同一时间还有其他成员在改，这里可能包含他们的改动。没有独立分支，要撤销请用 git。',
+                                    'Another member was writing at the same time, so this may include their changes. No separate branch: undo with git.',
+                                  )
+                                : tr('没有独立分支，要撤销请用 git。', 'No separate branch: undo with git.')}
+                            </div>
+                          </div>
+                        )}
+
                         {msg.status === 'error' && (() => {
                           const diag = diagnoseMessageError(msg.content);
                           const isExternalAgent = connectedAgents.some((a) => a.id === msg.senderId);
@@ -4971,6 +5021,19 @@ export const App: React.FC = () => {
                           : `互聊 ${autoRelayRounds}轮`
                         : tr('互聊 关', 'Relay Off')}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  className={`workflow-pill-btn edit-mode-pill ${editMode ? 'is-enabled' : ''}`}
+                  aria-pressed={editMode}
+                  onClick={() => setEditMode((v) => !v)}
+                  title={tr(
+                    '改文件模式：开启后，被点名的成员可以改工作区里的文件。订阅命令行成员在各自的独立 git 分支里改，回复下面会出现改动，由你决定合并还是丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。关闭时，成员会被要求不要改文件。',
+                    'Edit mode: when on, mentioned members may change files. Subscription CLI members work on their own git branch per reply and you merge or discard below the reply; external agents write the workspace directly and the files they touched are listed. When off, members are asked not to change files.',
+                  )}
+                >
+                  <FilePen size={13} />
+                  <span>{editMode ? tr('改文件 开', 'Edit On') : tr('改文件 关', 'Edit Off')}</span>
                 </button>
                 {isRunning ? (
                   <button

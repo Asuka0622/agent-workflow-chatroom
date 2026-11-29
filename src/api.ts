@@ -176,6 +176,14 @@ export const api = {
       method: 'POST',
     }),
 
+  getMessageWorktreeDiff: (id: string, msgId: string) =>
+    request<{ diff: string }>(`/api/runs/${id}/messages/${encodeURIComponent(msgId)}/worktree/diff`),
+
+  resolveMessageWorktree: (id: string, msgId: string, action: 'merge' | 'discard') =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}/messages/${encodeURIComponent(msgId)}/worktree/${action}`, {
+      method: 'POST',
+    }),
+
   abortRun: (id: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/abort`, {
       method: 'POST',

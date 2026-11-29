@@ -57,6 +57,15 @@ function worktreeRoot(repoTop: string): string {
   return path.join(path.dirname(repoTop), '.rinne-worktrees', path.basename(repoTop));
 }
 
+/** The real long path: 8.3 short names (ADMINI~1) expanded, so it matches how agents resolve files. */
+function longPath(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
 const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 40) || 'node';
 
 export async function createNodeWorktree(repoPath: string, runId: string, nodeId: string): Promise<NodeWorktree> {
@@ -74,10 +83,13 @@ export async function createNodeWorktree(repoPath: string, runId: string, nodeId
   // keep the same sub-folder the run points at (repoPath may be below the repo root). Ask git for the
   // prefix instead of comparing paths: 8.3 short names, casing and symlinks would break path.relative.
   const prefix = (await git(repoPath, ['rev-parse', '--show-prefix'])).trim().replace(/\/$/, '');
-  const cwd = prefix ? path.join(wtPath, ...prefix.split('/')) : wtPath;
+  // Agents check that the files they edit are inside their working folder; with a short-name cwd every
+  // edit looks like it is outside, and gets refused. So hand them the long path.
+  const realWt = longPath(wtPath);
+  const cwd = prefix ? path.join(realWt, ...prefix.split('/')) : realWt;
   return {
     repoTop,
-    path: wtPath,
+    path: realWt,
     cwd,
     branch,
     baseCommit,
@@ -135,6 +147,47 @@ export async function mergeNodeWorktree(wt: NodeWorktree): Promise<NodeWorktree>
   }
   await removeWorktreeQuietly(wt.repoTop, wt.path, wt.branch);
   return { ...wt, status: 'merged', error: undefined };
+}
+
+/**
+ * Fingerprint of the files git sees as changed or untracked in the repo holding `dir`: path → status +
+ * size + mtime. Comparing two snapshots shows what someone wrote in between, including a second edit to a
+ * file that was already dirty. Null when `dir` is not in a git repo.
+ */
+export async function snapshotWorkspace(dir: string): Promise<Map<string, string> | null> {
+  const top = await gitTopLevel(dir);
+  if (!top) return null;
+  let out: string;
+  try {
+    out = await git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  } catch {
+    return null;
+  }
+  const snap = new Map<string, string>();
+  const entries = out.split('\0').filter(Boolean);
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const code = e.slice(0, 2);
+    const file = e.slice(3);
+    if (code.startsWith('R') || code.startsWith('C')) i++; // the next entry is the rename source
+    let sig = code;
+    try {
+      const st = fs.statSync(path.join(top, file));
+      sig += `:${st.size}:${Math.round(st.mtimeMs)}`;
+    } catch {
+      sig += ':gone';
+    }
+    snap.set(file, sig);
+  }
+  return snap;
+}
+
+/** Files whose snapshot entry appeared, disappeared or changed between `before` and `after`. */
+export function diffSnapshots(before: Map<string, string>, after: Map<string, string>): string[] {
+  const changed = new Set<string>();
+  for (const [file, sig] of after) if (before.get(file) !== sig) changed.add(file);
+  for (const file of before.keys()) if (!after.has(file)) changed.add(file);
+  return [...changed].sort();
 }
 
 export async function discardNodeWorktree(wt: NodeWorktree): Promise<NodeWorktree> {

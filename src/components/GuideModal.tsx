@@ -284,6 +284,13 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
                 )}
               </li>
               <li>
+                <strong>{tr('改文件', 'Edit mode')}</strong>：
+                {tr(
+                  '默认成员只读、不改文件。点开输入框下的「改文件」后：订阅命令行成员（Claude、Codex 等）在各自的独立 git 分支里改，回复下面可以查看差异、合并或丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。工作区必须是 git 仓库；接力的下一位看不到上一位还没合并的改动。',
+                  'Members are read-only by default. With "Edit" on, subscription CLI members (Claude, Codex…) work on their own git branch per reply; view the diff, merge or discard below the reply. External agents write the workspace directly, and the files they touched are listed. The workspace must be a git repo; the next member in a relay does not see unmerged changes.',
+                )}
+              </li>
+              <li>
                 <strong>{tr('工作流画布', 'Workflow canvas')}</strong>：
                 {tr(
                   '右上「画布」编排多步工作流：每个节点可以选成员、模型、思考强度、备用模型、同订阅降级，还能在独立 git 工作区里改代码。先用「演练」免费跑一遍，再正式运行。',

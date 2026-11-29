@@ -1071,6 +1071,28 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  // ===== Edit mode in chat: a reply's own worktree =====
+  app.get('/api/runs/:id/messages/:msgId/worktree/diff', async (req, res) => {
+    try {
+      res.json({ diff: await engine.messageWorktreeDiff(req.params.id, req.params.msgId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/runs/:id/messages/:msgId/worktree/:action', async (req, res) => {
+    const action = req.params.action;
+    if (action !== 'merge' && action !== 'discard') {
+      res.status(400).json({ error: '未知操作' });
+      return;
+    }
+    try {
+      res.json({ run: await engine.resolveMessageWorktree(req.params.id, req.params.msgId, action) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/runs/:id/abort', (req, res) => {
     const run = engine.abortRun(req.params.id);
     if (!run) {

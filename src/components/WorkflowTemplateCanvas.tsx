@@ -620,7 +620,13 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
 };
 
 /** Review an isolated worktree: change summary, the diff, and merge / discard. */
-const NodeWorktreePanel: React.FC<{ runId: string; nodeId: string; wt: NodeWorktree }> = ({ runId, nodeId, wt }) => {
+export const WorktreePanel: React.FC<{
+  wt: NodeWorktree;
+  loadDiff: () => Promise<{ diff: string }>;
+  resolveAction: (action: 'merge' | 'discard') => Promise<unknown>;
+  title?: string;
+  emptyText?: string;
+}> = ({ wt, loadDiff, resolveAction, title, emptyText }) => {
   const { tr } = useI18n();
   const [diff, setDiff] = useState<string | null>(null);
   const [busy, setBusy] = useState<'diff' | 'merge' | 'discard' | null>(null);
@@ -635,7 +641,7 @@ const NodeWorktreePanel: React.FC<{ runId: string; nodeId: string; wt: NodeWorkt
     setBusy('diff');
     setError('');
     try {
-      setDiff((await api.getNodeWorktreeDiff(runId, nodeId)).diff || tr('（没有差异）', '(no diff)'));
+      setDiff((await loadDiff()).diff || tr('（没有差异）', '(no diff)'));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -650,7 +656,7 @@ const NodeWorktreePanel: React.FC<{ runId: string; nodeId: string; wt: NodeWorkt
     setBusy(action);
     setError('');
     try {
-      await api.resolveNodeWorktree(runId, nodeId, action);
+      await resolveAction(action);
       setDiff(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -663,12 +669,12 @@ const NodeWorktreePanel: React.FC<{ runId: string; nodeId: string; wt: NodeWorkt
     <div className={`cc-wt-panel is-${wt.status}`}>
       <div className="cc-wt-head">
         <GitBranch size={13} />
-        <strong>{tr('独立工作区', 'Isolated worktree')}</strong>
+        <strong>{title || tr('独立工作区', 'Isolated worktree')}</strong>
         <code title={wt.path}>{wt.branch}</code>
       </div>
       <div className="cc-wt-sum">
         {wt.status === 'empty'
-          ? tr('这个节点没有修改任何文件。', 'This node changed no files.')
+          ? emptyText || tr('这个节点没有修改任何文件。', 'This node changed no files.')
           : wt.status === 'merged'
             ? tr(`已合并到你当前的分支（${wt.filesChanged} 个文件）。`, `Merged into your current branch (${wt.filesChanged} files).`)
             : wt.status === 'discarded'
@@ -2729,7 +2735,11 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                   )}
 
                   {run && selectedNodeState?.worktree && (
-                    <NodeWorktreePanel runId={run.id} nodeId={selectedNode.id} wt={selectedNodeState.worktree} />
+                    <WorktreePanel
+                      wt={selectedNodeState.worktree}
+                      loadDiff={() => api.getNodeWorktreeDiff(run.id, selectedNode.id)}
+                      resolveAction={(action) => api.resolveNodeWorktree(run.id, selectedNode.id, action)}
+                    />
                   )}
 
                   {selectedNode.kind === 'llm' && (

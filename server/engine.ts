@@ -20,9 +20,11 @@ import type {
 import { isApiProvider, runProviderApi } from './apiRunner.js';
 import {
   createNodeWorktree,
+  diffSnapshots,
   discardNodeWorktree,
   finalizeNodeWorktree,
   mergeNodeWorktree,
+  snapshotWorkspace,
   worktreeDiff,
 } from './worktrees.js';
 import {
@@ -142,6 +144,26 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
     };
     signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/** One line for the chat history when a reply changed files, so the next member knows where they are. */
+function chatChangeNote(m: ChatMessage): string {
+  const wt = m.worktree;
+  if (wt && wt.filesChanged > 0) {
+    const where =
+      wt.status === 'merged'
+        ? '已合并进工作区'
+        : wt.status === 'discarded'
+          ? '已被用户丢弃'
+          : wt.status === 'conflict'
+            ? '合并有冲突，还在分支上'
+            : `还在分支 ${wt.branch} 上，没有合并进工作区，路径 ${wt.cwd}`;
+    return `\n（这条回复改了 ${wt.filesChanged} 个文件：${wt.files.slice(0, 10).join('、')}；${where}）`;
+  }
+  if (m.workspaceChanges?.length) {
+    return `\n（这条回复期间工作区里有 ${m.workspaceChanges.length} 个文件被直接改动：${m.workspaceChanges.slice(0, 10).join('、')}）`;
+  }
+  return '';
 }
 
 export class WorkflowEngine extends EventEmitter {
@@ -343,7 +365,7 @@ export class WorkflowEngine extends EventEmitter {
     return msgs
       .map((m) => {
         const tag = m.stageTitle ? `${m.senderName} · ${m.stageTitle}` : m.senderName;
-        return `【${tag}】\n${m.content.slice(0, 1500)}`;
+        return `【${tag}】\n${m.content.slice(0, 1500)}${chatChangeNote(m)}`;
       })
       .join('\n\n---\n\n');
   }
@@ -745,7 +767,9 @@ export class WorkflowEngine extends EventEmitter {
       (a, idx) => actors.findIndex((x) => x.id === a.id) === idx,
     );
 
-    const mentionPrefix = uniqueActors.map((t) => `@${t.shortName}`).join(' ');
+    const editMode = Boolean(payload.editMode);
+    const mentionPrefix =
+      uniqueActors.map((t) => `@${t.shortName}`).join(' ') + (editMode && uniqueActors.length ? ' · 改文件模式' : '');
     this.pushMessage(run, {
       role: 'user',
       senderId: 'human',
@@ -825,6 +849,9 @@ export class WorkflowEngine extends EventEmitter {
           return `\n\n【群聊互聊接力说明】${limitLabel}。群里其他在线成员：${uniquePeers.join('、')}。如果你想继续向某位成员发言或追问，请在正文中直接 @对方完整名字，系统会自动接力给他；若话题已自然收尾无需继续，则不要 @任何人。`;
         };
 
+        const directWriters = new Set<string>();
+        const overlapped = new Set<string>();
+
         const dispatchOneActor = async (
           actor: ReturnType<WorkflowEngine['resolveActor']>,
           promptBody: string,
@@ -900,6 +927,48 @@ export class WorkflowEngine extends EventEmitter {
           };
 
           let capturedUsage: TokenUsage | undefined;
+          // Edit mode: a subscription CLI member works in its own worktree; anyone else writing files writes
+          // the workspace directly, so take a snapshot to show afterwards what changed.
+          const isCliMember = !actor.isConnectedAgent && !isApi && !useMock;
+          let chatWt: NodeWorktree | undefined;
+          if (editMode && isCliMember) {
+            try {
+              chatWt = await createNodeWorktree(run.repoPath, run.id, `chat-${msg.id}`);
+              msg.worktree = chatWt;
+              onLog(`[改文件] 已创建独立工作区：${chatWt.path}（分支 ${chatWt.branch}）`);
+            } catch (err) {
+              onLog(`[改文件] ${err instanceof Error ? err.message : String(err)}；这条回复不改文件，只回复文字`);
+            }
+          } else if (editMode && isApi && !useMock) {
+            onLog('[改文件] API 成员不能直接改文件，这条回复只有文字');
+          }
+          const editHint = chatWt
+            ? `\n\n【改文件模式】你在独立的 git 工作区里（${chatWt.cwd}），可以直接修改里面的文件。改动会放在单独的分支上，等用户确认后才合并进工作区。只改完成任务需要的文件，并在回复里说明改了什么。`
+            : editMode && actor.isConnectedAgent
+              ? `\n\n【改文件模式】用户允许你修改工作区 ${run.repoPath} 里的文件。你的改动会直接写进工作区（不经过独立分支），请只改需要改的文件，并在回复里列出改了哪些文件。`
+              : editMode
+                ? ''
+                : '\n\n【只读】用户没有开启「改文件」模式：请不要修改工作区里的任何文件。需要改代码时，给出改法，或提醒用户打开「改文件」模式。';
+          const watchWrites = !chatWt && !isApi && !useMock;
+          const before = watchWrites ? await snapshotWorkspace(run.repoPath).catch(() => null) : null;
+          if (before) {
+            for (const id of directWriters) overlapped.add(id);
+            if (directWriters.size > 0) overlapped.add(msg.id);
+            directWriters.add(msg.id);
+          }
+          const recordDirectWrites = async () => {
+            if (!before) return;
+            directWriters.delete(msg.id);
+            const after = await snapshotWorkspace(run.repoPath).catch(() => null);
+            if (!after) return;
+            const changed = diffSnapshots(before, after);
+            if (changed.length === 0) return;
+            msg.workspaceChanges = changed.slice(0, 200);
+            msg.workspaceChangesShared = overlapped.has(msg.id) || undefined;
+            onLog(
+              `[工作区] ${editMode ? '' : '只读模式下仍然'}直接改动了 ${changed.length} 个文件：${changed.slice(0, 8).join('、')}${changed.length > 8 ? ' 等' : ''}${msg.workspaceChangesShared ? '（同一时间还有其他成员在改，可能包含他们的改动）' : ''}`,
+            );
+          };
           let promptTextForUsage = `${recentHistory}\n${promptBody}${materialsContext}${relayHint}`;
           const msgAborter = new AbortController();
           this.messageAborters.set(msg.id, msgAborter);
@@ -913,7 +982,7 @@ export class WorkflowEngine extends EventEmitter {
           try {
             if (actor.isConnectedAgent) {
               msg.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
-              const fullAgentPrompt = `${promptBody}${materialsContext}${relayHint}`;
+              const fullAgentPrompt = `${promptBody}${materialsContext}${relayHint}${editHint}`;
               promptTextForUsage = `${recentHistory}\n${fullAgentPrompt}`;
               msg.content = await agentHub.dispatchTask(
                 actor.id,
@@ -955,7 +1024,7 @@ export class WorkflowEngine extends EventEmitter {
               const prompt = `你正在一个多模型本地协作公共聊天室中，当前你的身份是「${actor.shortName}」。你可以看到用户和群里其他模型刚才的发言，请直接、简洁、有针对性地回复（支持 Markdown）。${relayHint}
 
 【目标本地代码目录】
-${run.repoPath}
+${chatWt ? chatWt.cwd : run.repoPath}
 
 【目录快照】
 ${repoContext}
@@ -967,7 +1036,7 @@ ${gitSummary}${materialsContext}
 ${recentHistory}
 
 【当前需要你回复的消息】
-${promptBody}`;
+${promptBody}${editHint}`;
               promptTextForUsage = prompt;
               const res = isApi
                 ? await runProviderApi(actor.provider!, prompt, {
@@ -975,7 +1044,8 @@ ${promptBody}`;
                     onLog,
                   })
                 : await runProviderCli(actor.provider!, prompt, {
-                    cwd: run.repoPath,
+                    cwd: chatWt ? chatWt.cwd : run.repoPath,
+                    allowEdits: Boolean(chatWt),
                     signal: msgAborter.signal,
                     onLog,
                   });
@@ -983,6 +1053,17 @@ ${promptBody}`;
               msg.content = res.output;
               if (res.usage) capturedUsage = res.usage;
             }
+            if (chatWt) {
+              const done = await finalizeNodeWorktree(chatWt, `聊天改动（${actor.shortName}）`);
+              // nothing changed: drop the worktree and its branch right away
+              msg.worktree = done.filesChanged ? done : { ...(await discardNodeWorktree(done)), status: 'empty' };
+              onLog(
+                done.filesChanged
+                  ? `[改文件] 改了 ${done.filesChanged} 个文件 +${done.insertions} −${done.deletions}，在分支 ${done.branch} 上等你合并`
+                  : '[改文件] 这条回复没有改文件',
+              );
+            }
+            await recordDirectWrites();
             msg.wakePrompt = undefined;
             msg.bridgeTaskId = undefined;
             msg.bridgeDirectPrompt = undefined;
@@ -1014,11 +1095,16 @@ ${promptBody}`;
             msg.content = msgAborter.signal.aborted
               ? '已取消等待（跳过本条回复）'
               : `回复失败：${err instanceof Error ? err.message : String(err)}`;
+            if (chatWt) {
+              msg.worktree = await discardNodeWorktree(chatWt).catch(() => ({ ...chatWt!, status: 'discarded' as const }));
+            }
+            await recordDirectWrites();
             this.emitUpdate(run);
             return { actorId: actor.id, actorName: actor.shortName, content: '', ok: false };
           } finally {
             aborter.signal.removeEventListener('abort', forwardAbort);
             this.messageAborters.delete(msg.id);
+            directWriters.delete(msg.id);
           }
         };
 
@@ -2066,6 +2152,30 @@ ${promptBody}`;
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? '没有可用的模型'));
+  }
+
+  async messageWorktreeDiff(runId: string, msgId: string): Promise<string> {
+    const wt = this.getRun(runId)?.messages.find((m) => m.id === msgId)?.worktree;
+    if (!wt || wt.status === 'empty') throw new Error('这条回复没有改动');
+    return worktreeDiff(wt);
+  }
+
+  async resolveMessageWorktree(runId: string, msgId: string, action: 'merge' | 'discard'): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    const msg = run?.messages.find((m) => m.id === msgId);
+    if (!run || !msg?.worktree || msg.worktree.status === 'empty') throw new Error('这条回复没有改动');
+    if (msg.worktree.status === 'merged' || msg.worktree.status === 'discarded') throw new Error('这些改动已经处理过了');
+    msg.worktree =
+      action === 'merge' ? await mergeNodeWorktree(msg.worktree) : await discardNodeWorktree(msg.worktree);
+    msg.logs.push(
+      msg.worktree.status === 'merged'
+        ? `[改文件] 已合并到当前分支（${msg.worktree.branch}）`
+        : msg.worktree.status === 'discarded'
+          ? '[改文件] 已丢弃'
+          : '[改文件] 合并有冲突，已撤回，工作区保持原样',
+    );
+    this.emitUpdate(run);
+    return run;
   }
 
   async nodeWorktreeDiff(runId: string, nodeId: string): Promise<string> {
