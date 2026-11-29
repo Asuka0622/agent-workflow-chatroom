@@ -1,8 +1,9 @@
 import { fakeProvider, reqNode, node, tmpRoot, waitForRun } from './helpers.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { ProviderConfig } from '../shared/types.js';
+import type { CodexCliModel, ProviderConfig } from '../shared/types.js';
 import { buildCliInvocation, claudeSubagentActivity } from '../server/cliRunner.js';
+import { addCodexModelMembers, joinedCodexModels } from '../server/codexModels.js';
 import { engine } from '../server/engine.js';
 import {
   loadMemberUsage,
@@ -28,6 +29,42 @@ const cli = (command: string, args: string[], extra: Partial<ProviderConfig> = {
   docsHint: '',
   timeoutSec: 300,
   ...extra,
+});
+
+describe('joining Codex models', () => {
+  const catalog: CodexCliModel[] = [
+    { model: 'gpt-first', displayName: 'GPT First', description: '', isDefault: true },
+    { model: 'gpt-second', displayName: 'GPT Second', description: '', isDefault: false },
+    { model: 'gpt-third', displayName: 'GPT Third', description: '', isDefault: false },
+  ];
+
+  test('only selected models join and each invocation pins its own model', () => {
+    const legacy = cli('codex', ['exec', '-']);
+    const unrelated = cli('claude', ['-p']);
+    const { providers, memberIds } = addCodexModelMembers(
+      [legacy, unrelated], catalog, ['gpt-second', 'gpt-first', 'gpt-second'], 'codex',
+    );
+    assert.equal(providers.find((p) => p.id === 'codex')?.offline, true);
+    assert.deepEqual(providers.find((p) => p.id === 'claude'), unrelated);
+    assert.deepEqual([...joinedCodexModels(providers)], ['gpt-second', 'gpt-first']);
+    const members = memberIds.map((id) => providers.find((p) => p.id === id)!);
+    assert.deepEqual(members.map((p) => p.shortName), ['GPT Second', 'GPT First']);
+    for (const member of members) {
+      assert.deepEqual(buildCliInvocation(member, 'test').args.slice(-2), ['-m', member.model]);
+      assert.equal(subscriptionKeyOf(member), 'cli:codex');
+    }
+    const repeated = addCodexModelMembers(providers, catalog, ['gpt-first'], 'codex');
+    assert.deepEqual(repeated.providers, providers);
+    assert.deepEqual(repeated.memberIds, [members[1].id]);
+  });
+
+  test('reuses an offline model and rejects a model missing from the CLI catalog', () => {
+    const existing = cli('codex', ['exec', '-'], { id: 'custom-label', model: 'gpt-third', offline: true });
+    const { providers, memberIds } = addCodexModelMembers([existing], catalog, ['gpt-third'], 'codex');
+    assert.deepEqual(memberIds, ['custom-label']);
+    assert.deepEqual(providers, [{ ...existing, offline: false }]);
+    assert.throws(() => addCodexModelMembers(providers, catalog, ['missing'], 'codex'), /不在当前 Codex 模型目录/);
+  });
 });
 
 describe('per-node model and effort reach the CLI', () => {

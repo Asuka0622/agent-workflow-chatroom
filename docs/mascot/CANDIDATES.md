@@ -1,5 +1,7 @@
 # 看板娘形象备选方案
 
+> 对照页（可复制 GPT 出图的中英提示词，透明背景，各有两种画风）：[看板娘选角表](https://claude.ai/artifact/RvJ3WJjPbt1cj292p7UBPW)。出好的图放进 `docs/mascot/candidates/`，文件名用 `b.png` `c.png` `d.png` `e.png`。
+
 现在的看板娘是「环音 / Rinne」（设定见 [RINNE.md](RINNE.md)）。这里另外给 4 个方向，加上现方案一共 5 个，供挑选或混搭。每个方向都按同一套要求来写：
 
 - 能撑起这个应用的身份：把任务在多个模型之间「接线、传递、等你拍板」。

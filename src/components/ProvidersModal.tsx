@@ -29,6 +29,7 @@ interface ProvidersModalProps {
   providers: ProviderConfig[];
   onClose: () => void;
   onOpenInvite?: () => void;
+  onOpenCodexModels?: () => void;
   /** open the user guide at the platform-rules tab */
   onOpenRules?: () => void;
   onSaved: (updated: ProviderConfig[]) => void;
@@ -160,7 +161,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
           '点「安装」行的「终端运行」安装 Codex 命令行（需要本机有 Node.js / npm）。',
           '点「登录」行的「终端运行」，用 ChatGPT 账号（Plus / Pro / Team 等）授权；在终端输入 codex login status，看到 Logged in 就是登录好了。',
           '回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
-          '完成：输入框下面会出现 Codex，直接 @Codex 就能用。不用再走「邀请入群」（那是给没有命令行的桌面应用用的）。',
+          '登录后点「选择 Codex 模型」，勾选你需要的模型。保存后可在输入框里按模型名 @。',
         ],
       };
     }
@@ -435,6 +436,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   providers,
   onClose,
   onOpenInvite,
+  onOpenCodexModels,
   onOpenRules,
   onSaved,
 }) => {
@@ -667,7 +669,12 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
               )}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {onOpenCodexModels && (
+              <button type="button" className="btn btn-sm" onClick={onOpenCodexModels}>
+                <UserPlus size={13} /> {tr('选择 Codex 模型', 'Choose Codex models')}
+              </button>
+            )}
             <button className="btn btn-sm" onClick={runHealthCheck} disabled={checking}>
               <RefreshCw size={13} className={checking ? 'spin' : ''} />
               {checking ? tr('检测中...', 'Checking...') : tr('检测环境', 'Check Env')}

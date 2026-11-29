@@ -30,7 +30,7 @@ function getExtraCliBinDirs(): string[] {
   ].filter((d) => fs.existsSync(d));
 }
 
-function buildAugmentedEnv(): NodeJS.ProcessEnv {
+export function buildAugmentedEnv(): NodeJS.ProcessEnv {
   const sep = IS_WIN ? ';' : ':';
   const curPath = process.env.PATH || process.env.Path || '';
   const curParts = new Set(curPath.split(sep).map((s) => s.toLowerCase()));
@@ -331,6 +331,7 @@ export async function checkSingleCommand(
 export async function checkAllEnvironment(
   providers: ProviderConfig[],
 ): Promise<ProviderHealth[]> {
+  const cliChecks = new Map<string, Promise<ProviderHealth>>();
   const checks = providers.map(async (p): Promise<ProviderHealth> => {
     if (p.connectionType && p.connectionType !== 'cli') {
       const configured = Boolean(p.apiKey?.trim() && p.model?.trim());
@@ -342,7 +343,12 @@ export async function checkAllEnvironment(
         checkedAt: new Date().toISOString(),
       };
     }
-    return checkSingleCommand(p.id, p.command);
+    let check = cliChecks.get(p.command);
+    if (!check) {
+      check = checkSingleCommand(p.id, p.command);
+      cliChecks.set(p.command, check);
+    }
+    return { ...(await check), id: p.id };
   });
   checks.push(checkSingleCommand('git', 'git'));
   checks.push(checkSingleCommand('gh', 'gh'));
@@ -709,7 +715,7 @@ export function runProviderCli(
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
   // message in the console code page (garbled GBK on Chinese Windows), which would look like a flaky failure.
   return ensureCommandExists(provider.command).then(() => new Promise<RunCliResult>((resolve, reject) => {
-    const child = spawn(provider.command, args, {
+    const child = spawn(shellArg(provider.command, process.platform), args, {
       cwd,
       shell: IS_WIN,
       windowsHide: true,

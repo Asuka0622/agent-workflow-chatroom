@@ -10639,9 +10639,10 @@ button.jr-contents-head span {
   font-size: 11.5px;
 }
 
-/* ===== Joining: CLI members need no invite ===== */
+/* ===== Joining subscription CLI members ===== */
 .invite-cli-note {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 10px;
   margin-bottom: 12px;
@@ -10661,6 +10662,50 @@ button.jr-contents-head span {
 
 .invite-cli-note-text span {
   color: var(--text-secondary);
+}
+
+.invite-cli-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.codex-models-list {
+  display: grid;
+  gap: 6px;
+}
+
+.codex-models-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.codex-models-row:focus-within {
+  border-color: var(--ef-blue);
+}
+
+.codex-models-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codex-models-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.codex-models-error {
+  margin: 0 0 10px;
+  color: var(--danger, #d33b4d);
 }
 
 .invite-cli-chips {

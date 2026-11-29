@@ -28,6 +28,7 @@ interface InviteAgentModalProps {
   agents: ConnectedAgent[];
   onClose: () => void;
   onOpenProviders?: () => void;
+  onOpenCodexModels?: () => void;
   /** subscription CLI members (Claude, Codex…): they join by themselves once installed and signed in */
   cliMembers?: Array<{ id: string; name: string; ready: boolean }>;
   onRenameAgent: (
@@ -49,6 +50,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   agents,
   onClose,
   onOpenProviders,
+  onOpenCodexModels,
   cliMembers,
   onRenameAgent,
   onDeleteAgent,
@@ -264,29 +266,36 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {cliMembers && cliMembers.length > 0 && (
+          {(Boolean(cliMembers?.length) || onOpenCodexModels) && (
             <div className="invite-cli-note">
               <div className="invite-cli-note-text">
-                <strong>{tr('Claude、Codex 这类有官方命令行的，不用在这里邀请。', 'Claude, Codex and other official CLIs need no invite.')}</strong>
+                <strong>{tr('接入订阅命令行成员', 'Add members from subscription CLIs')}</strong>
                 <span>
                   {tr(
-                    '在「模型池」装好、登录后，它们会自动出现在输入框下面的成员里，直接 @ 就能用。这个窗口是给没有命令行的桌面应用（WorkBuddy、Cursor 等）用的。',
-                    'Install and sign in under Model Pool and they appear under the composer; just @ them. This window is for desktop apps without a CLI.',
+                    '在模型池安装并登录 CLI。Codex 登录后可勾选具体模型，让每个模型单独入群。',
+                    'Install and sign in under Model Pool. After signing in to Codex, choose models to add as separate members.',
                   )}
                 </span>
                 <div className="invite-cli-chips">
-                  {cliMembers.map((m) => (
+                  {cliMembers?.map((m) => (
                     <span key={m.id} className={`invite-cli-chip ${m.ready ? 'is-ready' : ''}`}>
                       {m.ready ? '●' : '○'} {m.name} {m.ready ? tr('已就绪', 'ready') : tr('未检测到', 'not found')}
                     </span>
                   ))}
                 </div>
               </div>
-              {onOpenProviders && (
-                <button type="button" className="btn btn-sm" onClick={onOpenProviders}>
-                  {tr('去模型池', 'Model Pool')}
-                </button>
-              )}
+              <div className="invite-cli-actions">
+                {onOpenCodexModels && (
+                  <button type="button" className="btn btn-ink btn-sm" onClick={onOpenCodexModels}>
+                    {tr('选择 Codex 模型', 'Choose Codex models')}
+                  </button>
+                )}
+                {onOpenProviders && (
+                  <button type="button" className="btn btn-sm" onClick={onOpenProviders}>
+                    {tr('去模型池', 'Model Pool')}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

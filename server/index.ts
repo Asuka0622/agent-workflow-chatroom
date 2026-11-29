@@ -21,6 +21,7 @@ import type {
 import { fetchProviderBalance } from './balance.js';
 import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
+import { addCodexModelMembers, codexCliCommand, isCodexModelId, joinedCodexModels, listCodexCliModels } from './codexModels.js';
 import { preflightWorkflow } from './preflight.js';
 import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
@@ -650,6 +651,35 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   // ===== Providers =====
   app.get('/api/providers', (_req, res) => {
     res.json({ providers: loadProviders() });
+  });
+
+  app.get('/api/providers/codex/models', async (_req, res) => {
+    try {
+      const models = await listCodexCliModels(codexCliCommand(loadProviders()));
+      const joined = joinedCodexModels(loadProviders());
+      res.json({ models: models.map((model) => ({ ...model, joined: joined.has(model.model) })) });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/providers/codex/models', async (req, res) => {
+    const modelIds: unknown = req.body?.modelIds;
+    if (!Array.isArray(modelIds) || modelIds.length === 0 || !modelIds.every(isCodexModelId)) {
+      res.status(400).json({ error: '请选择至少一个有效的 Codex 模型。' });
+      return;
+    }
+    try {
+      const command = codexCliCommand(loadProviders());
+      const models = await listCodexCliModels(command);
+      const existing = loadProviders();
+      if (codexCliCommand(existing) !== command) throw new Error('Codex CLI 配置已更改，请刷新模型列表。');
+      const result = addCodexModelMembers(existing, models, modelIds, command);
+      saveProviders(result.providers);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.put('/api/providers', (req, res) => {

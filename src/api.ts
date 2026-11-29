@@ -2,6 +2,7 @@ import type {
   ApprovalPayload,
   ChatAttachment,
   ChatSendPayload,
+  CodexCliModel,
   ConnectedAgent,
   CreateRunPayload,
   MemberQuotaConfig,
@@ -33,6 +34,15 @@ export const api = {
     request<{ ok: boolean; host: string; port: number; cwd: string }>('/api/health'),
 
   getProviders: () => request<{ providers: ProviderConfig[] }>('/api/providers'),
+
+  getCodexModels: (signal?: AbortSignal) =>
+    request<{ models: Array<CodexCliModel & { joined: boolean }> }>('/api/providers/codex/models', { signal }),
+
+  joinCodexModels: (modelIds: string[]) =>
+    request<{ providers: ProviderConfig[]; memberIds: string[] }>('/api/providers/codex/models', {
+      method: 'POST',
+      body: JSON.stringify({ modelIds }),
+    }),
 
   saveProviders: (providers: ProviderConfig[]) =>
     request<{ providers: ProviderConfig[] }>('/api/providers', {

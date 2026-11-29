@@ -83,6 +83,13 @@ export interface ProviderHealth {
   checkedAt: string;
 }
 
+export interface CodexCliModel {
+  model: string;
+  displayName: string;
+  description: string;
+  isDefault: boolean;
+}
+
 export interface WorkflowNodeConfig {
   id: string;
   title: string;

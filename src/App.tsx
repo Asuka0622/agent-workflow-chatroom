@@ -79,6 +79,7 @@ import {
   type MemberPresence,
 } from './components/MemberProfileModal';
 import { ProvidersModal } from './components/ProvidersModal';
+import { CodexModelsModal } from './components/CodexModelsModal';
 import { GuideModal, type GuideTab } from './components/GuideModal';
 import {
   TaskWorkspaceDrawer,
@@ -315,6 +316,7 @@ export const App: React.FC = () => {
   const [showInvite, setShowInvite] = useState(false);
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
+  const [showCodexModels, setShowCodexModels] = useState(false);
   const [showApproval, setShowApproval] = useState(false);
   const [showThinkingMenu, setShowThinkingMenu] = useState(false);
   const [showQuickExtMenu, setShowQuickExtMenu] = useState(false);
@@ -5440,6 +5442,10 @@ export const App: React.FC = () => {
             setShowInvite(false);
             setShowProviders(true);
           }}
+          onOpenCodexModels={() => {
+            setShowInvite(false);
+            setShowCodexModels(true);
+          }}
           cliMembers={providers
             .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
             .map((p) => ({ id: p.id, name: p.shortName, ready: Boolean(providerHealth[p.id]?.installed) }))}
@@ -5473,11 +5479,27 @@ export const App: React.FC = () => {
             setShowProviders(false);
             setShowInvite(true);
           }}
+          onOpenCodexModels={() => {
+            setShowProviders(false);
+            setShowCodexModels(true);
+          }}
           onOpenRules={() => setGuideTab('rules')}
           onSaved={(updated) => {
             setProviders(updated);
             void refreshProviderHealth();
             flash('已保存模型池');
+          }}
+        />
+      )}
+
+      {showCodexModels && (
+        <CodexModelsModal
+          onClose={() => setShowCodexModels(false)}
+          onJoined={(updated, memberIds) => {
+            setProviders(updated);
+            setShowCodexModels(false);
+            void refreshProviderHealth();
+            flash(tr(`已将 ${memberIds.length} 个 Codex 模型加入群聊`, `Added ${memberIds.length} Codex models`));
           }}
         />
       )}
