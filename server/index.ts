@@ -1133,6 +1133,28 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  // ===== The room's collaboration branch =====
+  app.get('/api/runs/:id/collab/diff', async (req, res) => {
+    try {
+      res.json({ diff: await engine.collabBranchDiff(req.params.id) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/runs/:id/collab/:action', async (req, res) => {
+    const action = req.params.action;
+    if (action !== 'apply' && action !== 'discard') {
+      res.status(400).json({ error: '未知操作' });
+      return;
+    }
+    try {
+      res.json({ run: await engine.resolveCollabBranch(req.params.id, action) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/runs/:id/messages/:msgId/worktree/:action', async (req, res) => {
     const action = req.params.action;
     if (action !== 'merge' && action !== 'discard') {

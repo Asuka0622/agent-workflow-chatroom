@@ -10779,3 +10779,28 @@ button.jr-contents-head span {
 .mcp-error { display: flex; align-items: center; gap: 5px; color: #b91c1c; font-size: 12px; }
 .mcp-custom { display: grid; gap: 8px; }
 .mcp-who-note { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--ef-blue); background: var(--bg-subtle); color: var(--text-secondary); font-size: 12px; }
+
+/* ===== The room's collaboration branch, above the composer ===== */
+.collab-bar {
+  margin: 0 auto 8px;
+  width: 100%;
+  max-width: var(--composer-max, 860px);
+  padding: 8px 12px;
+  border: 1px solid rgba(42, 77, 230, 0.3);
+  border-left: 4px solid var(--ef-blue);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg));
+  font-size: 12.5px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+.collab-bar-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+/* the compact mascot sits on the composer's top-right corner, right where this bar ends */
+@container (max-width: 978px) { .collab-bar { padding-right: 74px; } }
+.collab-bar-row > svg { color: var(--ef-blue); flex-shrink: 0; }
+.collab-bar-text { flex: 1; min-width: 200px; color: var(--text-secondary); }
+.collab-bar-text strong { color: var(--text); }
+.collab-bar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.collab-bar-actions .btn { display: inline-flex; align-items: center; gap: 4px; }
+.collab-bar-error { margin-top: 6px; color: #b91c1c; }
+.collab-bar-files { margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
+.collab-bar-diff { margin-top: 6px; max-height: 320px; }

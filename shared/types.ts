@@ -197,7 +197,13 @@ export interface NodeWorktree {
   cwd: string;
   branch: string;
   baseCommit: string;
-  status: 'ready' | 'empty' | 'merged' | 'discarded' | 'conflict';
+  /**
+   * ready: on its own branch, waiting · collab: joined the run's collaboration branch · reverted: taken back out
+   * of it · collab_conflict: clashed with the collaboration branch, kept on its own branch
+   */
+  status: 'ready' | 'empty' | 'merged' | 'discarded' | 'conflict' | 'collab' | 'reverted' | 'collab_conflict';
+  /** the commit holding this piece's changes (after finalize) */
+  headCommit?: string;
   filesChanged: number;
   insertions: number;
   deletions: number;
@@ -340,6 +346,8 @@ export interface WorkflowRun {
   nodes: Record<string, NodeExecutionState>;
   /** Workflow used by this run. Older saved runs may not have a snapshot. */
   workflow?: WorkflowDefinition;
+  /** Shared branch where every member's file changes in this room / run add up (see server/collab.ts) */
+  collab?: CollabBranch;
   messages: ChatMessage[];
   materials?: TaskMaterial[];
   events: RunEvent[];
@@ -550,4 +558,31 @@ export interface PreflightReport {
   workflowProblems: Array<{ level: PreflightLevel; text: string }>;
   nodes: PreflightNode[];
   members: PreflightMember[];
+}
+
+/**
+ * A room's / run's collaboration branch: every member's file changes add up here, so the next member
+ * starts from everyone's work so far. The user's workspace changes only when they apply it.
+ */
+export interface CollabBranch {
+  repoTop: string;
+  branch: string;
+  /** the user's HEAD when it started */
+  head: string;
+  /** latest snapshot of the user's workspace (HEAD + uncommitted changes) folded into the branch */
+  workspaceCommit: string;
+  tip: string;
+  /** read-only checkout of the tip: what members without their own worktree read */
+  viewPath: string;
+  viewCwd: string;
+  status: 'active' | 'applied' | 'discarded';
+  /** members' changes on top of the workspace */
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  files: string[];
+  pieces: number;
+  /** files the last "apply to workspace" could not merge cleanly */
+  conflicts?: string[];
+  updatedAt: string;
 }

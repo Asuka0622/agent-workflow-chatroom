@@ -90,6 +90,7 @@ import {
   type WorkbenchModalTab,
 } from './components/WorkbenchModal';
 import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
+import { CollabBar } from './components/CollabBar';
 import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
@@ -4043,6 +4044,9 @@ export const App: React.FC = () => {
 
         {/* Floating Pill Composer (Claude / Codex / Antigravity signature!) */}
         <footer className="studio-composer-dock">
+          {activeRun?.collab?.status === 'active' && activeRun.collab.filesChanged > 0 && (
+            <CollabBar runId={activeRun.id} collab={activeRun.collab} onRun={setActiveRun} />
+          )}
           <div className="studio-composer-card">
             {showRinne && !isFreshRoom && <RinneMascot variant="dock" state={rinneState} line={rinneLine} />}
             <input

@@ -9,6 +9,8 @@ import { getRunDir, loadWorkflow, saveProviders, saveWorkflow, updateMemberQuota
 
 saveProviders([
   fakeProvider('ok', 'ok', 'backup'),
+  fakeProvider('app-a', 'append', 'A'),
+  fakeProvider('app-b', 'append', 'B'),
   fakeProvider('flaky', 'flaky', path.join(tmpRoot, 'flaky.count')),
   fakeProvider('limited', 'e429'),
   fakeProvider('usedup', 'ok', 'usedup'),
@@ -66,20 +68,40 @@ describe('model node recovery', () => {
 });
 
 describe('code edits in an isolated worktree', () => {
-  test('the node edits only its worktree; merging brings the change into the repo', async () => {
+  test('the node edits only its worktree; its change joins the run’s collaboration branch, applied in one go', async () => {
     const repo = makeRepo('engine-wt');
     const { id, get } = start([reqNode(), llm('dev', 'writer', { codeEdits: true })], repo);
     const run = await waitForRun(get, finished);
     const wt = run.nodes.dev.worktree!;
     assert.equal(run.nodes.dev.status, 'completed');
-    assert.equal(wt.status, 'ready');
+    assert.equal(wt.status, 'collab');
     assert.deepEqual(wt.files, ['agent-notes.txt']);
-    assert.ok(!fs.existsSync(path.join(repo, 'agent-notes.txt')), 'repo untouched until merge');
-    assert.match(run.nodes.dev.output, /【代码改动 · 分支 rinne\//);
+    assert.ok(!fs.existsSync(path.join(repo, 'agent-notes.txt')), 'repo untouched until applied');
+    assert.match(run.nodes.dev.output, /已并入协作分支/);
+    assert.match(run.nodes.dev.output, /\+\+\+ b\/agent-notes\.txt/, 'downstream steps get the diff');
+    await assert.rejects(engine.resolveNodeWorktree(id, 'dev', 'merge'), /应用到工作区/);
 
-    const merged = await engine.resolveNodeWorktree(id, 'dev', 'merge');
-    assert.equal(merged.nodes.dev.worktree?.status, 'merged');
+    const applied = await engine.resolveCollabBranch(id, 'apply');
+    assert.equal(applied.collab?.status, 'applied');
+    assert.equal(applied.nodes.dev.worktree?.status, 'merged');
     assert.ok(fs.existsSync(path.join(repo, 'agent-notes.txt')));
+  });
+
+  test('a code step after another one starts from its changes', async () => {
+    const repo = makeRepo('engine-wt-chain');
+    const { get } = start(
+      [
+        reqNode(),
+        llm('first', 'app-a', { codeEdits: true }),
+        node('second', 'llm', ['first'], { providerId: 'app-b', codeEdits: true }),
+      ],
+      repo,
+    );
+    const run = await waitForRun(get, finished);
+    assert.equal(run.nodes.second.status, 'completed', run.nodes.second.error);
+    const notes = fs.readFileSync(path.join(run.collab!.viewPath, 'notes.txt'), 'utf8').replace(/\r/g, '');
+    assert.equal(notes, 'A\nB\n', 'the second step appended to the first step’s file');
+    assert.ok(!fs.existsSync(path.join(repo, 'notes.txt')));
   });
 });
 

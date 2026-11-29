@@ -61,6 +61,12 @@ switch (mode) {
     console.log(`OK on ${model}`);
     break;
   }
+  case 'append': {
+    // adds one line to notes.txt in the working folder: shows whether it saw earlier members' lines
+    fs.appendFileSync(path.join(process.cwd(), 'notes.txt'), `${arg}\n`);
+    console.log(`appended ${arg}`);
+    break;
+  }
   case 'write': {
     // edits a file in the working folder: the first line of its prompt
     fs.writeFileSync(path.join(process.cwd(), 'agent-notes.txt'), `${prompt.split('\n')[0]}\n`);

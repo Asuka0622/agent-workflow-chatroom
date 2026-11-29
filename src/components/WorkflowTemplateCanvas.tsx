@@ -646,7 +646,8 @@ export const WorktreePanel: React.FC<{
   const [diff, setDiff] = useState<string | null>(null);
   const [busy, setBusy] = useState<'diff' | 'merge' | 'discard' | null>(null);
   const [error, setError] = useState('');
-  const open = wt.status === 'ready' || wt.status === 'conflict';
+  const open = wt.status === 'ready' || wt.status === 'conflict' || wt.status === 'collab' || wt.status === 'collab_conflict';
+  const onBranch = wt.status === 'collab';
 
   const toggleDiff = async () => {
     if (diff !== null) {
@@ -665,7 +666,10 @@ export const WorktreePanel: React.FC<{
   };
 
   const resolve = async (action: 'merge' | 'discard') => {
-    if (action === 'discard' && !window.confirm(tr('丢弃这些改动？工作区和分支会被删除，无法恢复。', 'Discard these changes? The worktree and branch are deleted for good.'))) {
+    const ask = onBranch
+      ? tr('把这条改动从协作分支撤回？后面其他成员的改动会保留。', 'Take these changes back out of the collaboration branch? Later members’ changes stay.')
+      : tr('丢弃这些改动？工作区和分支会被删除，无法恢复。', 'Discard these changes? The worktree and branch are deleted for good.');
+    if (action === 'discard' && !window.confirm(ask)) {
       return;
     }
     setBusy(action);
@@ -690,8 +694,15 @@ export const WorktreePanel: React.FC<{
       <div className="cc-wt-sum">
         {wt.status === 'empty'
           ? emptyText || tr('这个节点没有修改任何文件。', 'This node changed no files.')
+          : wt.status === 'collab'
+            ? tr(
+                `${wt.filesChanged} 个文件 · +${wt.insertions} −${wt.deletions}，已并入本会话的协作分支，后面的成员会在这个基础上继续。会话上方的「应用到工作区」会把所有成员的改动一次写进工作区。`,
+                `${wt.filesChanged} files · +${wt.insertions} −${wt.deletions}, on this room’s collaboration branch; later members build on it. "Apply to workspace" above writes everyone’s changes at once.`,
+              )
+          : wt.status === 'reverted'
+            ? tr('已从协作分支撤回。', 'Taken back out of the collaboration branch.')
           : wt.status === 'merged'
-            ? tr(`已合并到你当前的分支（${wt.filesChanged} 个文件）。`, `Merged into your current branch (${wt.filesChanged} files).`)
+            ? tr(`已写进工作区（${wt.filesChanged} 个文件）。`, `In your workspace (${wt.filesChanged} files).`)
             : wt.status === 'discarded'
               ? tr('改动已丢弃。', 'Changes discarded.')
               : tr(
@@ -699,6 +710,13 @@ export const WorktreePanel: React.FC<{
                   `${wt.filesChanged} files · +${wt.insertions} −${wt.deletions}, not in your repo yet.`,
                 )}
       </div>
+      {wt.status === 'collab_conflict' && (
+        <div className="cc-wt-err">
+          {wt.error || tr('和协作分支冲突。', 'Clashed with the collaboration branch.')}
+          <br />
+          {tr('可以在终端里手动合并：', 'Merge it by hand:')} <code>git merge {wt.branch}</code>
+        </div>
+      )}
       {wt.status === 'conflict' && (
         <div className="cc-wt-err">
           {tr('合并有冲突，已撤回，你的仓库保持原样。可以在终端里手动合并分支：', 'Merge conflicted and was rolled back; your repo is unchanged. Merge the branch by hand:')}
@@ -719,11 +737,13 @@ export const WorktreePanel: React.FC<{
           <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void toggleDiff()}>
             {busy === 'diff' ? tr('读取中…', 'Loading…') : diff !== null ? tr('收起差异', 'Hide diff') : tr('查看差异', 'View diff')}
           </button>
-          <button type="button" className="btn btn-sm btn-ink" disabled={busy !== null} onClick={() => void resolve('merge')}>
-            {busy === 'merge' ? tr('合并中…', 'Merging…') : tr('合并到当前分支', 'Merge into current branch')}
-          </button>
+          {(wt.status === 'ready' || wt.status === 'conflict') && (
+            <button type="button" className="btn btn-sm btn-ink" disabled={busy !== null} onClick={() => void resolve('merge')}>
+              {busy === 'merge' ? tr('合并中…', 'Merging…') : tr('合并到当前分支', 'Merge into current branch')}
+            </button>
+          )}
           <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void resolve('discard')}>
-            {tr('丢弃', 'Discard')}
+            {busy === 'discard' ? tr('处理中…', 'Working…') : onBranch ? tr('撤回这一条', 'Take back out') : tr('丢弃', 'Discard')}
           </button>
         </div>
       )}

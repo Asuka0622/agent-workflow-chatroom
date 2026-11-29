@@ -27,6 +27,7 @@ import {
   snapshotWorkspace,
   worktreeDiff,
 } from './worktrees.js';
+import { applyCollab, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
 import {
   collectGitSummary,
   collectRepoContext,
@@ -179,13 +180,19 @@ function chatChangeNote(m: ChatMessage): string {
   const wt = m.worktree;
   if (wt && wt.filesChanged > 0) {
     const where =
-      wt.status === 'merged'
-        ? '已合并进工作区'
-        : wt.status === 'discarded'
-          ? '已被用户丢弃'
-          : wt.status === 'conflict'
-            ? '合并有冲突，还在分支上'
-            : `还在分支 ${wt.branch} 上，没有合并进工作区，路径 ${wt.cwd}`;
+      wt.status === 'collab'
+        ? '已并入本会话的协作分支，后面的成员都在这个基础上继续'
+        : wt.status === 'reverted'
+          ? '已被用户从协作分支撤回'
+          : wt.status === 'collab_conflict'
+            ? `和协作分支上别人的改动冲突，单独留在分支 ${wt.branch} 上`
+            : wt.status === 'merged'
+              ? '已合并进工作区'
+              : wt.status === 'discarded'
+                ? '已被用户丢弃'
+                : wt.status === 'conflict'
+                  ? '合并有冲突，还在分支上'
+                  : `还在分支 ${wt.branch} 上，没有合并进工作区，路径 ${wt.cwd}`;
     return `\n（这条回复改了 ${wt.filesChanged} 个文件：${wt.files.slice(0, 10).join('、')}；${where}）`;
   }
   if (m.workspaceChanges?.length) {
@@ -932,22 +939,33 @@ export class WorkflowEngine extends EventEmitter {
           let chatWt: NodeWorktree | undefined;
           if (editMode && isCliMember) {
             try {
-              chatWt = await createNodeWorktree(run.repoPath, run.id, `chat-${msg.id}`);
+              chatWt = await startPiece(run, `chat-${msg.id}`);
               msg.worktree = chatWt;
-              onLog(`[改文件] 已创建独立工作区：${chatWt.path}（分支 ${chatWt.branch}）`);
+              this.emitUpdate(run);
+              onLog(`[改文件] 已创建独立工作区：${chatWt.path}，从本会话协作分支的最新进度开始（含其他成员的改动）`);
             } catch (err) {
               onLog(`[改文件] ${err instanceof Error ? err.message : String(err)}；这条回复不改文件，只回复文字`);
             }
           } else if (editMode && isApi && !useMock) {
             onLog('[改文件] API 成员不能直接改文件，这条回复只有文字');
           }
-          const editHint = chatWt
-            ? `\n\n【改文件模式】你在独立的 git 工作区里（${chatWt.cwd}），可以直接修改里面的文件。改动会放在单独的分支上，等用户确认后才合并进工作区。只改完成任务需要的文件，并在回复里说明改了什么。`
+          // Members without a worktree of their own read the collaboration branch's progress, if any
+          const readCwd = chatWt || isApi || useMock || actor.isConnectedAgent ? run.repoPath : await readPathFor(run).catch(() => run.repoPath);
+          const collabActive = run.collab?.status === 'active' && (run.collab.filesChanged > 0 || run.collab.pieces > 0);
+          const collabHint = !collabActive
+            ? ''
+            : chatWt
+              ? ''
+              : actor.isConnectedAgent
+                ? `\n\n【协作进度】本会话其他成员改过的文件在协作分支上，还没写进工作区。最新的完整代码在这个目录（只读查看，不要在这里改）：${run.collab!.viewCwd}`
+                : `\n\n【协作进度】你看到的目录（${readCwd}）已经包含本会话其他成员的改动；工作区里还没有这些改动。`;
+          const editHint = (chatWt
+            ? `\n\n【改文件模式】你在独立的 git 工作区里（${chatWt.cwd}），它从本会话协作分支的最新进度开始，已经包含其他成员的改动。可以直接修改里面的文件；改完会并入协作分支，用户确认后才写进工作区。只改完成任务需要的文件，并在回复里说明改了什么。`
             : editMode && actor.isConnectedAgent
               ? `\n\n【改文件模式】用户允许你修改工作区 ${run.repoPath} 里的文件。你的改动会直接写进工作区（不经过独立分支），请只改需要改的文件，并在回复里列出改了哪些文件。`
               : editMode
                 ? ''
-                : '\n\n【只读】用户没有开启「改文件」模式：请不要修改工作区里的任何文件。需要改代码时，给出改法，或提醒用户打开「改文件」模式。';
+                : '\n\n【只读】用户没有开启「改文件」模式：请不要修改工作区里的任何文件。需要改代码时，给出改法，或提醒用户打开「改文件」模式。') + collabHint;
           const watchWrites = !chatWt && !isApi && !useMock;
           const before = watchWrites ? await snapshotWorkspace(run.repoPath).catch(() => null) : null;
           if (before) {
@@ -1023,7 +1041,7 @@ export class WorkflowEngine extends EventEmitter {
               const prompt = `你正在一个多模型本地协作公共聊天室中，当前你的身份是「${actor.shortName}」。你可以看到用户和群里其他模型刚才的发言，请直接、简洁、有针对性地回复（支持 Markdown）。${relayHint}
 
 【目标本地代码目录】
-${chatWt ? chatWt.cwd : run.repoPath}
+${chatWt ? chatWt.cwd : readCwd}
 
 【目录快照】
 ${repoContext}
@@ -1043,7 +1061,7 @@ ${promptBody}${editHint}`;
                     onLog,
                   })
                 : await runProviderCli(actor.provider!, prompt, {
-                    cwd: chatWt ? chatWt.cwd : run.repoPath,
+                    cwd: chatWt ? chatWt.cwd : readCwd,
                     allowEdits: Boolean(chatWt),
                     signal: msgAborter.signal,
                     onLog,
@@ -1054,12 +1072,14 @@ ${promptBody}${editHint}`;
             }
             if (chatWt) {
               const done = await finalizeNodeWorktree(chatWt, `聊天改动（${actor.shortName}）`);
-              // nothing changed: drop the worktree and its branch right away
-              msg.worktree = done.filesChanged ? done : { ...(await discardNodeWorktree(done)), status: 'empty' };
+              // join the collaboration branch (an empty piece is just removed)
+              msg.worktree = await joinPiece(run, done);
               onLog(
-                done.filesChanged
-                  ? `[改文件] 改了 ${done.filesChanged} 个文件 +${done.insertions} −${done.deletions}，在分支 ${done.branch} 上等你合并`
-                  : '[改文件] 这条回复没有改文件',
+                msg.worktree.status === 'collab'
+                  ? `[改文件] 改了 ${done.filesChanged} 个文件 +${done.insertions} −${done.deletions}，已并入本会话的协作分支，后面的成员会在此基础上继续`
+                  : msg.worktree.status === 'collab_conflict'
+                    ? `[改文件] ${msg.worktree.error}`
+                    : '[改文件] 这条回复没有改文件',
               );
             }
             await recordDirectWrites();
@@ -2004,9 +2024,9 @@ ${promptBody}${editHint}`;
         this.appendNodeLog(run, node.id, '[工作区] API 模型不能直接改文件，本节点按普通文字回复运行\n');
       } else {
         try {
-          worktree = await createNodeWorktree(run.repoPath, run.id, node.id);
+          worktree = await startPiece(run, node.id);
           state.worktree = worktree;
-          this.appendNodeLog(run, node.id, `[工作区] 已创建独立工作区：${worktree.path}（分支 ${worktree.branch}）\n`);
+          this.appendNodeLog(run, node.id, `[工作区] 已创建独立工作区：${worktree.path}，从本次运行协作分支的最新进度开始（含前面步骤的改动）\n`);
           this.emitUpdate(run);
         } catch (err) {
           this.appendNodeLog(
@@ -2024,7 +2044,8 @@ ${promptBody}${editHint}`;
           onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
         })
       : await runProviderCli(actor.provider!, prompt, {
-          cwd: worktree ? worktree.cwd : run.repoPath,
+          // steps that do not edit read the collaboration branch's progress
+          cwd: worktree ? worktree.cwd : await readPathFor(run).catch(() => run.repoPath),
           allowEdits: Boolean(worktree),
           signal,
           onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
@@ -2036,14 +2057,22 @@ ${promptBody}${editHint}`;
     if (worktree) {
       try {
         const done = await finalizeNodeWorktree(worktree, `${node.title}（${actor.shortName}）`);
-        state.worktree = done;
-        // downstream nodes (review, merge…) see what changed
-        state.output += done.filesChanged
-          ? `\n\n【代码改动 · 分支 ${done.branch}】${done.filesChanged} 个文件 +${done.insertions} −${done.deletions}\n${done.files
+        const joined = await joinPiece(run, done);
+        state.worktree = joined;
+        // downstream nodes (review, fix…) see what changed, including the diff itself
+        const diff = joined.filesChanged ? await pieceDiff(joined, 6000) : '';
+        const fence = '```';
+        state.output += joined.status === 'collab'
+          ? `\n\n【代码改动 · 已并入协作分支，后面的步骤都在这个基础上继续】${joined.filesChanged} 个文件 +${joined.insertions} −${joined.deletions}\n${joined.files
               .slice(0, 30)
               .map((f) => `- ${f}`)
-              .join('\n')}`
-          : '\n\n【代码改动】本节点没有修改文件。';
+              .join('\n')}${diff ? `\n\n${fence}diff\n${diff}\n${fence}` : ''}`
+          : joined.status === 'collab_conflict'
+            ? `\n\n【代码改动 · 冲突】${joined.error}`
+            : '\n\n【代码改动】本节点没有修改文件。';
+        if (joined.status === 'collab') this.appendNodeLog(run, node.id, '[工作区] 已并入协作分支\n');
+        else if (joined.status === 'collab_conflict') this.appendNodeLog(run, node.id, `[工作区] ${joined.error}\n`);
+        this.emitUpdate(run);
       } catch (err) {
         this.appendNodeLog(run, node.id, `[工作区] 汇总改动失败：${err instanceof Error ? err.message : String(err)}\n`);
       }
@@ -2173,7 +2202,17 @@ ${promptBody}${editHint}`;
     const run = this.getRun(runId);
     const msg = run?.messages.find((m) => m.id === msgId);
     if (!run || !msg?.worktree || msg.worktree.status === 'empty') throw new Error('这条回复没有改动');
-    if (msg.worktree.status === 'merged' || msg.worktree.status === 'discarded') throw new Error('这些改动已经处理过了');
+    if (msg.worktree.status === 'merged' || msg.worktree.status === 'discarded' || msg.worktree.status === 'reverted') {
+      throw new Error('这些改动已经处理过了');
+    }
+    if (msg.worktree.status === 'collab') {
+      // already on the collaboration branch: the only action is taking it back out
+      if (action === 'merge') throw new Error('这条改动已在协作分支上：用会话上方的「应用到工作区」一次写进工作区');
+      msg.worktree = await revertPiece(run, msg.worktree, `${msg.senderName} 的回复`);
+      msg.logs.push('[改文件] 已从协作分支撤回这条回复的改动');
+      this.emitUpdate(run);
+      return run;
+    }
     msg.worktree =
       action === 'merge' ? await mergeNodeWorktree(msg.worktree) : await discardNodeWorktree(msg.worktree);
     msg.logs.push(
@@ -2183,6 +2222,39 @@ ${promptBody}${editHint}`;
           ? '[改文件] 已丢弃'
           : '[改文件] 合并有冲突，已撤回，工作区保持原样',
     );
+    this.emitUpdate(run);
+    return run;
+  }
+
+  /** The room's collaboration branch: all members' changes on top of the workspace. */
+  async collabBranchDiff(runId: string): Promise<string> {
+    const c = this.getRun(runId)?.collab;
+    if (!c || c.status !== 'active') throw new Error('这个会话没有进行中的协作分支');
+    return collabDiff(c);
+  }
+
+  async resolveCollabBranch(runId: string, action: 'apply' | 'discard'): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    if (!run) throw new Error('找不到对应的聊天室');
+    const c = action === 'apply' ? await applyCollab(run) : await discardCollab(run);
+    // pieces still marked as on the branch are settled with it
+    const settle = (wt?: NodeWorktree) => (wt && wt.status === 'collab' ? { ...wt, status: action === 'apply' ? ('merged' as const) : ('discarded' as const) } : wt);
+    for (const m of run.messages) m.worktree = settle(m.worktree);
+    for (const st of Object.values(run.nodes)) st.worktree = settle(st.worktree);
+    this.pushMessage(run, {
+      role: 'system',
+      senderId: 'system',
+      senderName: '系统',
+      accentColor: '#64748b',
+      content:
+        action === 'discard'
+          ? '已丢弃本会话的协作分支，工作区没有变化。'
+          : c.conflicts?.length
+            ? `已把协作分支的改动写进工作区（未提交）。这些文件和你的改动冲突，里面留了冲突标记，请手动处理：${c.conflicts.join('、')}`
+            : `已把协作分支的改动写进工作区（${c.filesChanged} 个文件，未提交），可以在工作区面板里检查后提交。`,
+      logs: [],
+      status: 'done',
+    });
     this.emitUpdate(run);
     return run;
   }
@@ -2197,8 +2269,15 @@ ${promptBody}${editHint}`;
     const run = this.getRun(runId);
     const state = run?.nodes[nodeId];
     if (!run || !state?.worktree) throw new Error('这个节点没有独立工作区');
-    if (state.worktree.status === 'merged' || state.worktree.status === 'discarded') {
+    if (state.worktree.status === 'merged' || state.worktree.status === 'discarded' || state.worktree.status === 'reverted') {
       throw new Error('这个工作区已经处理过了');
+    }
+    if (state.worktree.status === 'collab') {
+      if (action === 'merge') throw new Error('这一步的改动已在协作分支上：用会话上方的「应用到工作区」一次写进工作区');
+      state.worktree = await revertPiece(run, state.worktree, nodeId);
+      this.appendNodeLog(run, nodeId, '[工作区] 已从协作分支撤回这一步的改动\n');
+      this.emitUpdate(run);
+      return run;
     }
     state.worktree =
       action === 'merge' ? await mergeNodeWorktree(state.worktree) : await discardNodeWorktree(state.worktree);
@@ -2344,7 +2423,7 @@ ${promptBody}${editHint}`;
               onLog: (c) => this.appendNodeLog(run, node.id, c),
             })
           : await runProviderCli(reviewer.provider!, prompt, {
-              cwd: run.repoPath,
+              cwd: await readPathFor(run).catch(() => run.repoPath),
               signal,
               onLog: (c) => this.appendNodeLog(run, node.id, c),
             });
@@ -2419,7 +2498,7 @@ ${promptBody}${editHint}`;
               onLog: (c) => this.appendNodeLog(run, node.id, c),
             })
           : await runProviderCli(fixer.provider!, fixPrompt, {
-              cwd: run.repoPath,
+              cwd: await readPathFor(run).catch(() => run.repoPath),
               signal,
               onLog: (c) => this.appendNodeLog(run, node.id, c),
             });
@@ -2484,7 +2563,7 @@ ${promptBody}${editHint}`;
           onLog: (c) => this.appendNodeLog(run, node.id, c),
         })
       : await runProviderCli(actor.provider!, prompt, {
-          cwd: run.repoPath,
+          cwd: await readPathFor(run).catch(() => run.repoPath),
           signal,
           onLog: (c) => this.appendNodeLog(run, node.id, c),
         });

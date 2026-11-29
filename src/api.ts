@@ -203,6 +203,11 @@ export const api = {
       }>;
     }>('/api/workbench/mcp/discover'),
 
+  getCollabDiff: (id: string) => request<{ diff: string }>(`/api/runs/${id}/collab/diff`),
+
+  resolveCollab: (id: string, action: 'apply' | 'discard') =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}/collab/${action}`, { method: 'POST' }),
+
   getMessageWorktreeDiff: (id: string, msgId: string) =>
     request<{ diff: string }>(`/api/runs/${id}/messages/${encodeURIComponent(msgId)}/worktree/diff`),
 

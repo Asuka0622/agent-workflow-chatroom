@@ -9,19 +9,19 @@ import { promisify } from 'node:util';
 import type { NodeWorktree } from '../shared/types.js';
 
 const execFileAsync = promisify(execFile);
-const GIT_IDENTITY = ['-c', 'user.name=RINNE RELAY', '-c', 'user.email=rinne-relay@localhost'];
+export const GIT_IDENTITY = ['-c', 'user.name=RINNE RELAY', '-c', 'user.email=rinne-relay@localhost'];
 const MAX_DIFF_CHARS = 400_000;
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
     windowsHide: true,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
   });
   return stdout;
 }
 
-function gitError(err: unknown): string {
+export function gitError(err: unknown): string {
   const e = err as { stdout?: string; stderr?: string; message?: string };
   const lines = `${e.stdout || ''}\n${e.stderr || ''}`
     .split('\n')
@@ -48,7 +48,7 @@ function isInside(child: string, parent: string): boolean {
 }
 
 /** Worktrees live under the app's data folder, or next to the repo when the data folder is inside it. */
-function worktreeRoot(repoTop: string): string {
+export function worktreeRoot(repoTop: string): string {
   const dataDir = process.env.AGENT_WORKFLOW_DATA_DIR
     ? path.resolve(process.env.AGENT_WORKFLOW_DATA_DIR)
     : path.resolve(process.cwd(), 'data');
@@ -58,7 +58,7 @@ function worktreeRoot(repoTop: string): string {
 }
 
 /** The real long path: 8.3 short names (ADMINI~1) expanded, so it matches how agents resolve files. */
-function longPath(p: string): string {
+export function longPath(p: string): string {
   try {
     return fs.realpathSync.native(p);
   } catch {
@@ -66,12 +66,18 @@ function longPath(p: string): string {
   }
 }
 
-const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 40) || 'node';
+export const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 40) || 'node';
 
-export async function createNodeWorktree(repoPath: string, runId: string, nodeId: string): Promise<NodeWorktree> {
+/** `base`: the commit to start from (default HEAD), e.g. the tip of the run's collaboration branch. */
+export async function createNodeWorktree(
+  repoPath: string,
+  runId: string,
+  nodeId: string,
+  opts: { base?: string } = {},
+): Promise<NodeWorktree> {
   const repoTop = await gitTopLevel(repoPath);
   if (!repoTop) throw new Error(`「${repoPath}」不是 git 仓库，无法创建独立工作区`);
-  const baseCommit = (await git(repoTop, ['rev-parse', 'HEAD'])).trim();
+  const baseCommit = (await git(repoTop, ['rev-parse', opts.base || 'HEAD'])).trim();
   const branch = `rinne/${safe(runId)}/${safe(nodeId)}`;
   const wtPath = path.join(worktreeRoot(repoTop), safe(runId), safe(nodeId));
 
@@ -114,11 +120,14 @@ export async function finalizeNodeWorktree(wt: NodeWorktree, message: string): P
     insertions += Number(ins) || 0;
     deletions += Number(del) || 0;
   }
+  let headCommit: string | undefined;
   if (files.length > 0) {
     await git(wt.path, [...GIT_IDENTITY, 'commit', '--no-verify', '-q', '-m', message]);
+    headCommit = (await git(wt.path, ['rev-parse', 'HEAD'])).trim();
   }
   return {
     ...wt,
+    headCommit,
     status: files.length > 0 ? 'ready' : 'empty',
     filesChanged: files.length,
     insertions,
@@ -128,7 +137,8 @@ export async function finalizeNodeWorktree(wt: NodeWorktree, message: string): P
 }
 
 export async function worktreeDiff(wt: NodeWorktree): Promise<string> {
-  const diff = await git(wt.repoTop, ['diff', `${wt.baseCommit}..${wt.branch}`]);
+  // after joining the collaboration branch the piece's own branch is gone; its commit is not
+  const diff = await git(wt.repoTop, ['diff', `${wt.baseCommit}..${wt.headCommit || wt.branch}`]);
   return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n…（差异过长，已截断）` : diff;
 }
 
@@ -195,7 +205,7 @@ export async function discardNodeWorktree(wt: NodeWorktree): Promise<NodeWorktre
   return { ...wt, status: 'discarded', error: undefined };
 }
 
-async function removeWorktreeQuietly(repoTop: string, wtPath: string, branch: string): Promise<void> {
+export async function removeWorktreeQuietly(repoTop: string, wtPath: string, branch: string): Promise<void> {
   try {
     await git(repoTop, ['worktree', 'remove', '--force', wtPath]);
   } catch {
