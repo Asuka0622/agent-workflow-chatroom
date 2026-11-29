@@ -82,7 +82,11 @@ interface NodeActor {
   provider?: ProviderConfig;
 }
 
-const DEFAULT_MAX_PARALLEL_MODELS = 3;
+/** No cap unless the workflow sets one (maxParallelModels > 0). */
+function modelCapOf(workflow: WorkflowDefinition): number {
+  const n = Number(workflow.maxParallelModels);
+  return Number.isFinite(n) && n > 0 ? Math.min(10, Math.round(n)) : Number.POSITIVE_INFINITY;
+}
 
 /** The same member running a specific model / effort (copies the provider; agents are left as they are). */
 function withModel(actor: NodeActor, model?: string, effort?: ProviderConfig['thinkingLevel']): NodeActor {
@@ -1412,7 +1416,7 @@ ${promptBody}`;
               });
             }
 
-            const cap = Math.max(1, Math.min(10, Number(workflow.maxParallelModels ?? DEFAULT_MAX_PARALLEL_MODELS) || DEFAULT_MAX_PARALLEL_MODELS));
+            const cap = modelCapOf(workflow);
             let runningModels = Array.from(inFlight.keys()).filter((id) => isModelKind(workflow.nodes.find((n) => n.id === id)?.kind)).length;
             for (const node of readyNodes.filter((n) => n.kind !== 'human_gate')) {
               if (isModelKind(node.kind)) {

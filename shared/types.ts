@@ -139,7 +139,7 @@ export interface WorkflowDefinition {
   description: string;
   nodes: WorkflowNodeConfig[];
   edges: WorkflowEdgeConfig[];
-  /** At most this many model nodes run at once (default 3); the rest wait as "queued" */
+  /** Optional cap on model nodes running at once; unset / 0 = no limit (default). Over the cap they wait as "queued" */
   maxParallelModels?: number;
 }
 

@@ -2030,20 +2030,24 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
             <label
               className="cc-tool-btn cc-parallel-pick"
               title={tr(
-                '同时最多运行几个模型节点；超出的会显示「排队中」，前面的完成后自动开始。并行太多容易被限流。',
+                '同时最多运行几个模型节点，默认不限。设了上限时，超出的显示「排队中」，前面的完成后自动开始。',
                 'How many model nodes may run at once; the rest show "Queued" and start as slots free up.',
               )}
             >
               <span>{tr('同时运行', 'Parallel')}</span>
               <select
-                value={String(workflow.maxParallelModels ?? 3)}
-                onChange={(e) =>
+                value={String(workflow.maxParallelModels || 0)}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
                   void onSaveWorkflow(
-                    { ...workflowRef.current, maxParallelModels: Number(e.target.value) },
-                    tr(`同时最多运行 ${e.target.value} 个模型节点`, `Up to ${e.target.value} model nodes at once`),
-                  )
-                }
+                    { ...workflowRef.current, maxParallelModels: n > 0 ? n : undefined },
+                    n > 0
+                      ? tr(`同时最多运行 ${n} 个模型节点`, `Up to ${n} model nodes at once`)
+                      : tr('不限制同时运行的模型节点数', 'No limit on parallel model nodes'),
+                  );
+                }}
               >
+                <option value="0">{tr('不限', 'No limit')}</option>
                 {[1, 2, 3, 4, 6, 8].map((n) => (
                   <option key={n} value={n}>
                     {n}

@@ -185,3 +185,24 @@ describe('parallel-model cap and targeted approvals', () => {
     assert.equal(run.status, 'completed');
   });
 });
+
+describe('no parallel-model cap by default', () => {
+  test('without a setting, all ready model nodes start together', async () => {
+    const models = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id) =>
+      node(id, 'llm', ['user_requirement'], { providerId: 'claude', promptTemplate: '{{requirement}}' }),
+    );
+    const { get } = start([reqNode(), ...models]);
+    let maxRunning = 0;
+    let sawQueued = false;
+    const sampler = setInterval(() => {
+      const nodes = Object.entries(get()?.nodes || {}).filter(([id]) => id.startsWith('n'));
+      maxRunning = Math.max(maxRunning, nodes.filter(([, s]) => s.status === 'running').length);
+      sawQueued ||= nodes.some(([, s]) => s.status === 'queued');
+    }, 5);
+    const run = await waitForRun(get, finished, 30_000);
+    clearInterval(sampler);
+    assert.equal(run.status, 'completed');
+    assert.equal(maxRunning, 5, `all five ran at once (saw ${maxRunning})`);
+    assert.ok(!sawQueued, 'nothing waited in a queue');
+  });
+});
