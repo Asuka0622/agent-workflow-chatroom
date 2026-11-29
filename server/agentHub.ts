@@ -83,6 +83,13 @@ const AGENT_COLORS = [
 export class AgentHub extends EventEmitter {
   private agents = new Map<string, InternalAgent>();
   private waiters = new Map<string, Set<(reason: 'task' | 'stop') => void>>();
+  /** Standby with no task for this long is ended at the next wait (CHATROOM_STANDBY_IDLE_HOURS, default 4h). */
+  private standbyIdleLimitMs =
+    Math.max(0.05, Number(process.env.CHATROOM_STANDBY_IDLE_HOURS) || 4) * 60 * 60 * 1000;
+
+  setStandbyIdleLimitMs(ms: number): void {
+    this.standbyIdleLimitMs = Math.max(1000, ms);
+  }
   private colorCursor = 0;
   private hydrated = false;
   private bridgePollTimer: NodeJS.Timeout | null = null;
@@ -830,7 +837,7 @@ export class AgentHub extends EventEmitter {
     agentId: string,
     timeoutSec = 240,
     signal?: AbortSignal,
-  ): Promise<{ task: AgentTask | null; timeout: boolean; stopped?: boolean }> {
+  ): Promise<{ task: AgentTask | null; timeout: boolean; stopped?: boolean; reason?: string }> {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) {
@@ -841,13 +848,31 @@ export class AgentHub extends EventEmitter {
     entry.info.online = true;
     entry.info.lastSeenAt = nowIso;
     entry.info.lastListenAt = nowIso;
+    entry.info.standbySince ??= nowIso;
 
     const immediate = entry.activeTask?.task || entry.queue[0] || null;
     if (immediate) {
       const dispatch = entry.pendingDispatches.get(immediate.taskId) || entry.activeTask;
       this.markClaimed(dispatch, 'wait');
+      entry.info.lastTaskAt = nowIso;
       this.notify();
       return { task: immediate, timeout: false, stopped: false };
+    }
+
+    // Every empty return makes the agent's model spend a turn calling wait again; after hours with no
+    // work, stop the standby instead of letting it burn quota overnight.
+    const idleSince = Date.parse(entry.info.lastTaskAt || entry.info.standbySince);
+    if (Number.isFinite(idleSince) && Date.now() - idleSince > this.standbyIdleLimitMs) {
+      entry.info.standbySince = undefined;
+      entry.info.listening = false;
+      entry.info.standbyAutoStoppedAt = nowIso;
+      this.notify();
+      return {
+        task: null,
+        timeout: false,
+        stopped: true,
+        reason: `${Math.round(this.standbyIdleLimitMs / 3600000)} 小时没有新任务，已自动结束待命以免空耗额度；需要时可以再次进入待命。`,
+      };
     }
 
     const waitMs = Math.min(3600, Math.max(5, Math.round(timeoutSec))) * 1000;
@@ -886,6 +911,7 @@ export class AgentHub extends EventEmitter {
           entry.info.lastListenAt = ts;
           const dispatch = entry.pendingDispatches.get(nextTask.taskId) || entry.activeTask;
           this.markClaimed(dispatch, 'wait');
+          entry.info.lastTaskAt = ts;
           finish(nextTask, false, false);
         }
       };
@@ -895,6 +921,7 @@ export class AgentHub extends EventEmitter {
         const ts = new Date().toISOString();
         entry.info.lastSeenAt = ts;
         entry.info.lastListenAt = ts;
+        entry.info.idleWakeups = (entry.info.idleWakeups || 0) + 1;
         finish(null, true, false);
       }, waitMs);
 

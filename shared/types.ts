@@ -370,6 +370,12 @@ export interface ConnectedAgent {
   busy: boolean;
   listening?: boolean;
   lastListenAt?: string;
+  /** Standby bookkeeping: each empty return costs the agent one model turn to call wait again */
+  standbySince?: string;
+  idleWakeups?: number;
+  lastTaskAt?: string;
+  /** set when standby was ended automatically after a long stretch without tasks */
+  standbyAutoStoppedAt?: string;
   lastBridgeAt?: string;
   roomId?: string;
   joinedAt: string;

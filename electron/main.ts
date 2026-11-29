@@ -51,6 +51,8 @@ function createWindow(port: number): BrowserWindow {
     backgroundColor: '#f5f7fb',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
+    // shown explicitly once the page is ready (see bringToFront), so it never sits minimized or behind
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -79,6 +81,15 @@ function createWindow(port: number): BrowserWindow {
     }
   });
 
+  // Windows can start an app minimized / without focus (launched from another process, a shortcut
+  // set to "minimized", focus-stealing rules). Bring the window up as soon as it can paint, and
+  // again if the page fails to load, so a launch never looks like "nothing happened".
+  win.once('ready-to-show', () => bringToFront(win));
+  win.webContents.once('did-fail-load', () => bringToFront(win));
+  setTimeout(() => {
+    if (!win.isDestroyed() && (!win.isVisible() || win.isMinimized())) bringToFront(win);
+  }, 8000);
+
   const devUrl = process.env.ELECTRON_DEV_URL;
   void win.loadURL(devUrl || `http://127.0.0.1:${port}`);
 
@@ -89,14 +100,28 @@ function createWindow(port: number): BrowserWindow {
   return win;
 }
 
+function bringToFront(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  // Windows only lets a background process take focus briefly: flash on top, then let it go
+  win.setAlwaysOnTop(true);
+  win.focus();
+  win.setAlwaysOnTop(false);
+}
+
+/** A second launch while the first is still starting: remember it and bring the window up once it exists. */
+let focusWhenReady = false;
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      bringToFront(mainWindow);
+    } else {
+      focusWhenReady = true;
     }
   });
 
@@ -128,6 +153,10 @@ if (!gotLock) {
     try {
       startedServer = await bootBackend();
       mainWindow = createWindow(startedServer.port);
+      if (focusWhenReady) {
+        const win = mainWindow;
+        win.once('ready-to-show', () => bringToFront(win));
+      }
     } catch (err) {
       dialog.showErrorBox(
         '启动失败',

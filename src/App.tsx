@@ -2751,6 +2751,37 @@ export const App: React.FC = () => {
                                     />
                                   </div>
                                 )}
+                                {(() => {
+                                  // standby cost: every empty return makes the agent's model spend a turn calling wait again
+                                  const ag = connectedAgents.find((a) => a.id === m.id);
+                                  if (!ag || (!ag.listening && !ag.idleWakeups && !ag.standbyAutoStoppedAt)) return null;
+                                  const hours = ag.standbySince
+                                    ? (Date.now() - Date.parse(ag.standbySince)) / 3600000
+                                    : 0;
+                                  return (
+                                    <div className="mqc-stat-row">
+                                      <span className="mqc-label">
+                                        {tr('待命', 'Standby')}
+                                        <span
+                                          className="mqc-src is-est"
+                                          title={tr(
+                                            '每次空等返回，外部 agent 的模型都要再花一轮去重新等待；空返回越多，待命越费额度。超过 4 小时没有任务会自动结束待命。',
+                                            'Each empty return costs the agent one model turn to wait again. Standby ends by itself after 4 idle hours.',
+                                          )}
+                                        >
+                                          {tr('空返回', 'idle')} {ag.idleWakeups || 0}
+                                        </span>
+                                      </span>
+                                      <span className="mqc-val">
+                                        {ag.standbyAutoStoppedAt && !ag.listening
+                                          ? tr('已自动结束', 'auto-stopped')
+                                          : ag.listening
+                                            ? tr(`待命中 ${hours < 1 ? `${Math.round(hours * 60)} 分钟` : `${hours.toFixed(1)} 小时`}`, `on standby ${hours.toFixed(1)}h`)
+                                            : tr('未在待命', 'not on standby')}
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
                               </div>
 
                               {recentMemberMsgs.length > 0 && (

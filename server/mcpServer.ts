@@ -93,7 +93,8 @@ export const MCP_TOOLS = [
         agentId: { type: 'string', description: 'The registered agentId.' },
         timeoutSec: {
           type: 'number',
-          description: 'Seconds to wait before returning continue_wait (default 120, max 600).',
+          description:
+            'Seconds to wait before returning continue_wait (default 600, max 3600). Every empty return costs you a model turn to call again, so use the longest your MCP client allows.',
         },
       },
       required: ['agentId'],
@@ -221,8 +222,8 @@ async function executeMcpTool(
       const rawTimeout = Number(args.timeoutSec);
       const timeoutSec =
         Number.isFinite(rawTimeout) && rawTimeout > 0
-          ? Math.min(600, Math.max(5, Math.round(rawTimeout)))
-          : 120;
+          ? Math.min(3600, Math.max(5, Math.round(rawTimeout)))
+          : 600;
       const result = await agentHub.waitForTask(agentId, timeoutSec, signal);
       const action = result.stopped
         ? 'stop'
