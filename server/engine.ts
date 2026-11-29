@@ -108,6 +108,34 @@ function isModelKind(kind?: string): boolean {
   return kind === 'llm' || kind === 'consensus' || kind === 'debate' || kind === 'review_loop';
 }
 
+function initializeWorkflowNodes(
+  workflow: WorkflowDefinition,
+  requirement: string,
+  now: string,
+  shouldStart: boolean,
+): { nodes: WorkflowRun['nodes']; inputNodeId?: string } {
+  const inputNodeId = shouldStart
+    ? workflow.nodes.find((node) => node.kind === 'human_input' && node.enabled !== false)?.id
+    : undefined;
+  const nodes = Object.fromEntries(workflow.nodes.map((node): [string, NodeExecutionState] => [
+    node.id,
+    { nodeId: node.id, status: 'idle', output: '', logs: [] },
+  ]));
+  if (inputNodeId) {
+    nodes[inputNodeId] = {
+      nodeId: inputNodeId,
+      status: 'completed',
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 0,
+      output: requirement,
+      logs: [`需求已提交：${requirement.slice(0, 120)}`],
+      providerUsed: '我',
+    };
+  }
+  return { nodes, inputNodeId };
+}
+
 /** Is this a quota / rate-limit problem, a problem retrying cannot fix, or worth another try? */
 export function classifyModelFailure(err: unknown): 'quota' | 'fatal' | 'transient' {
   const m = err instanceof Error ? err.message : String(err);
@@ -170,7 +198,7 @@ export class WorkflowEngine extends EventEmitter {
   private runs = new Map<string, WorkflowRun>();
   private aborters = new Map<string, Set<AbortController>>();
   private messageAborters = new Map<string, AbortController>();
-  private activePromises = new Set<string>();
+  private activePromises = new Map<string, Promise<void>>();
 
   private registerAborter(runId: string, aborter: AbortController): void {
     let set = this.aborters.get(runId);
@@ -306,7 +334,7 @@ export class WorkflowEngine extends EventEmitter {
   exportMarkdown(runId: string): string {
     const run = this.getRun(runId);
     if (!run) throw new Error('找不到对应的聊天室');
-    const workflow = loadWorkflow();
+    const workflow = run.workflow ?? loadWorkflow();
     const lines: string[] = [
       `# ${run.title}`,
       '',
@@ -427,31 +455,9 @@ export class WorkflowEngine extends EventEmitter {
     const id = `room_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
     const now = new Date().toISOString();
 
-    const nodes: Record<string, NodeExecutionState> = {};
-    for (const node of workflow.nodes) {
-      nodes[node.id] = {
-        nodeId: node.id,
-        status: 'idle',
-        output: '',
-        logs: [],
-      };
-    }
-
     const reqText = (payload.requirement || '').trim();
     const shouldStart = payload.startWorkflow !== false && Boolean(reqText);
-
-    if (shouldStart) {
-      nodes.user_requirement = {
-        nodeId: 'user_requirement',
-        status: 'completed',
-        startedAt: now,
-        finishedAt: now,
-        durationMs: 0,
-        output: reqText,
-        logs: [`需求已提交：${reqText.slice(0, 120)}`],
-        providerUsed: '我',
-      };
-    }
+    const { nodes, inputNodeId } = initializeWorkflowNodes(workflow, reqText, now, shouldStart);
 
     const run: WorkflowRun = {
       id,
@@ -472,6 +478,7 @@ export class WorkflowEngine extends EventEmitter {
       createdAt: now,
       updatedAt: now,
       nodes,
+      workflow: shouldStart ? workflow : undefined,
       messages: [],
       events: [],
     };
@@ -484,7 +491,7 @@ export class WorkflowEngine extends EventEmitter {
         senderId: 'human',
         senderName: '我',
         accentColor: '#0284c7',
-        stageId: 'user_requirement',
+        stageId: inputNodeId ?? 'user_requirement',
         stageTitle: '发起协作流程',
         content: reqText,
         logs: [],
@@ -693,6 +700,17 @@ export class WorkflowEngine extends EventEmitter {
       ? `${effectiveContent}${attachmentsPromptBlock}`
       : effectiveContent;
 
+    if (payload.mode === 'workflow') {
+      if (payload.workflow && (!Array.isArray(payload.workflow.nodes) || payload.workflow.nodes.length === 0 || !Array.isArray(payload.workflow.edges))) {
+        throw new Error('工作流需要有效的节点和连线列表');
+      }
+      // Let the previous scheduler finish cancelling before replacing its shared run state.
+      while (this.activePromises.has(runId)) {
+        this.abortAllForRun(runId);
+        await this.activePromises.get(runId);
+      }
+    }
+
     if (payload.executionMode) run.executionMode = payload.executionMode;
     if (payload.repoPath?.trim()) run.repoPath = payload.repoPath.trim();
 
@@ -702,43 +720,24 @@ export class WorkflowEngine extends EventEmitter {
 
     // Mode 1: Launch full modular workflow right inside this chatroom
     if (payload.mode === 'workflow') {
-      if (payload.workflowTemplateId) {
+      if (!payload.workflow && payload.workflowTemplateId) {
         const matchedTpl = loadWorkflowTemplates().find((t) => t.id === payload.workflowTemplateId);
         if (matchedTpl) {
           saveWorkflow(structuredClone(matchedTpl.workflow));
         }
       }
-      const workflow = loadWorkflow();
+      const workflow = payload.workflow ? structuredClone(payload.workflow) : loadWorkflow();
       const now = new Date().toISOString();
+      const { nodes, inputNodeId } = initializeWorkflowNodes(workflow, contentWithAttachments, now, true);
       run.requirement = contentWithAttachments;
-      run.nodes = {};
-      for (const node of workflow.nodes) {
-        run.nodes[node.id] = {
-          nodeId: node.id,
-          status: 'idle',
-          output: '',
-          logs: [],
-        };
-      }
-      const inputNode = workflow.nodes.find((n) => n.kind === 'human_input') || workflow.nodes[0];
-      if (inputNode) {
-        run.nodes[inputNode.id] = {
-          nodeId: inputNode.id,
-          status: 'completed',
-          startedAt: now,
-          finishedAt: now,
-          durationMs: 0,
-          output: contentWithAttachments,
-          logs: [`需求已提交：${effectiveContent.slice(0, 120)}`],
-          providerUsed: '我',
-        };
-      }
+      run.workflow = workflow;
+      run.nodes = nodes;
       this.pushMessage(run, {
         role: 'user',
         senderId: 'human',
         senderName: '我',
         accentColor: '#0284c7',
-        stageId: inputNode?.id || 'user_requirement',
+        stageId: inputNodeId ?? 'user_requirement',
         stageTitle: `启动工作流 · ${workflow.name}`,
         content: effectiveContent,
         attachments: displayAttachments.length > 0 ? displayAttachments : undefined,
@@ -1333,7 +1332,7 @@ ${promptBody}${editHint}`;
     }
     // Redo only what feeds this gate (its ancestors) plus the gate itself. Other branches may still be
     // running in parallel and must not be reset under their feet.
-    const wf = loadWorkflow();
+    const wf = run.workflow ?? loadWorkflow();
     const byId = new Map(wf.nodes.map((n) => [n.id, n]));
     const ancestors = new Set<string>();
     const stack = [...(byId.get(gateId)?.dependsOn || [])];
@@ -1383,22 +1382,24 @@ ${promptBody}${editHint}`;
     return run;
   }
 
-  rerunFromNode(runId: string, startNodeId: string): WorkflowRun {
+  async rerunFromNode(runId: string, startNodeId: string): Promise<WorkflowRun> {
     const run = this.getRun(runId);
     if (!run) {
       throw new Error('找不到对应的运行记录');
     }
-    const workflow = loadWorkflow();
+    const workflow = run.workflow ?? loadWorkflow();
     const target = workflow.nodes.find((n) => n.id === startNodeId);
     if (!target) {
       throw new Error(`不存在节点：${startNodeId}`);
     }
-    if (startNodeId === 'user_requirement') {
+    if (target.kind === 'human_input') {
       throw new Error('「说出需求」为起点节点，请新建任务或从「主控」节点重跑');
     }
 
-    // Abort any running step first
-    this.abortAllForRun(runId);
+    while (this.activePromises.has(runId)) {
+      this.abortAllForRun(runId);
+      await this.activePromises.get(runId);
+    }
 
     // Find startNodeId + all downstream dependents via BFS
     const toReset = new Set<string>([startNodeId]);
@@ -1442,16 +1443,18 @@ ${promptBody}${editHint}`;
    * waiting for a whole "wave" to finish. A human gate only holds back its own downstream; other
    * branches keep running. A failed node stops new starts; running nodes are allowed to finish.
    */
-  private async scheduleLoop(runId: string): Promise<void> {
+  private scheduleLoop(runId: string): void {
     if (this.activePromises.has(runId)) {
       this.schedulerKicks.get(runId)?.();
       return;
     }
-    this.activePromises.add(runId);
-
     const aborter = new AbortController();
     this.registerAborter(runId, aborter);
+    const task = Promise.resolve().then(() => this.runScheduler(runId, aborter));
+    this.activePromises.set(runId, task);
+  }
 
+  private async runScheduler(runId: string, aborter: AbortController): Promise<void> {
     const inFlight = new Map<string, Promise<void>>();
     let pendingKick = false;
     let wake: (() => void) | null = null;
@@ -1462,7 +1465,7 @@ ${promptBody}${editHint}`;
     this.schedulerKicks.set(runId, kick);
 
     try {
-      const workflow = loadWorkflow();
+      const workflow = this.getRun(runId)?.workflow ?? loadWorkflow();
 
       while (true) {
         const run = this.getRun(runId);
@@ -1518,7 +1521,7 @@ ${promptBody}${editHint}`;
                 }
                 runningModels += 1;
               }
-              const p = this.executeNode(run, workflow, node, aborter.signal)
+              const p = this.executeNode(run, node, aborter.signal)
                 .catch((err) => {
                   const st = run.nodes[node.id];
                   if (st && st.status === 'running') {
@@ -1552,6 +1555,13 @@ ${promptBody}${editHint}`;
             this.emitUpdate(run, {
               type: 'run_completed',
               message: '全流程执行完成！所有节点产物已保存在本地 data/runs 目录。',
+            });
+          } else {
+            const blocked = now.filter((s) => s.status === 'idle' || s.status === 'queued').map((s) => s.nodeId);
+            run.status = 'failed';
+            this.emitUpdate(run, {
+              type: 'run_failed',
+              message: `没有可继续执行的节点，请检查依赖关系：${blocked.join('、')}`,
             });
           }
           break;
@@ -1681,7 +1691,6 @@ ${promptBody}${editHint}`;
 
   private async executeNode(
     run: WorkflowRun,
-    _workflow: WorkflowDefinition,
     node: WorkflowNodeConfig,
     signal: AbortSignal,
   ): Promise<void> {
@@ -1913,7 +1922,7 @@ ${promptBody}${editHint}`;
       collectGitSummary(run.repoPath),
     ]);
 
-    const workflow = loadWorkflow();
+    const workflow = run.workflow ?? loadWorkflow();
     const inputMode: HandoffMode = node.inputMode ?? 'auto';
     let upstreamChars = 0;
     const previousOutput = (node.dependsOn || [])
@@ -2424,7 +2433,7 @@ ${promptBody}${editHint}`;
   }
 
   private getUpstreamOutput(run: WorkflowRun, node: WorkflowNodeConfig): string {
-    const workflow = loadWorkflow();
+    const workflow = run.workflow ?? loadWorkflow();
     return (node.dependsOn || [])
       .map((depId) => {
         const depNode = workflow.nodes.find((n) => n.id === depId);

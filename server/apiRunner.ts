@@ -1,5 +1,6 @@
 import type { ProviderConfig, TokenUsage } from '../shared/types.js';
 import type { RunCliResult } from './cliRunner.js';
+import { runProviderCli } from './cliRunner.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
 
 export interface RunApiOptions {
@@ -422,6 +423,24 @@ export async function testProviderConnection(
   provider: ProviderConfig,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const start = Date.now();
+  if (!isApiProvider(provider)) {
+    // subscription CLI: one real call proves it is installed, signed in and answering
+    try {
+      const res = await runProviderCli({ ...provider, timeoutSec: 90 }, '这是连通测试。请只回复两个字母：OK', { cwd: process.cwd() });
+      const secs = ((Date.now() - start) / 1000).toFixed(1);
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: `能用：${secs} 秒后回复「${res.output.trim().slice(0, 40)}」。回到聊天直接 @${provider.shortName} 就行。`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const hint = /login|log in|auth|401|unauthori|not logged|登录/i.test(msg)
+        ? `看起来没有登录：点上面「登录」行的「终端运行」重新授权。`
+        : '';
+      return { ok: false, latencyMs: Date.now() - start, message: `${hint}${msg.slice(0, 300)}` };
+    }
+  }
   try {
     const res = await runProviderApi(
       { ...provider, timeoutSec: 25 },

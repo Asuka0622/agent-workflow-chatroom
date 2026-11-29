@@ -27,6 +27,7 @@ import type {
 } from '../../shared/types';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { McpAddPanel } from './McpAddPanel';
 
 export type WorkbenchModalTab = 'skills' | 'plugins' | 'knowledge' | 'automation';
 
@@ -55,50 +56,6 @@ const PLUGIN_SHORT_KIND: Record<PluginKind, string> = {
   cli_tool: '工具',
   webhook: 'Webhook',
 };
-
-const MCP_QUICK_PRESETS: Array<{
-  name: string;
-  kind: PluginKind;
-  description: string;
-  command?: string;
-  args?: string[];
-}> = [
-  {
-    name: 'Filesystem MCP',
-    kind: 'mcp_stdio',
-    description: '读写与检索本地工作区文件',
-    command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
-  },
-  {
-    name: 'Fetch 网页抓取',
-    kind: 'mcp_stdio',
-    description: '抓取网页与文档转 Markdown',
-    command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-fetch'],
-  },
-  {
-    name: 'Sequential Thinking',
-    kind: 'mcp_stdio',
-    description: '结构化分步推理与拆解',
-    command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-sequential-thinking'],
-  },
-  {
-    name: 'Git 变更检查',
-    kind: 'cli_tool',
-    description: '查看仓库暂存与未提交改动',
-    command: 'git',
-    args: ['diff', '--stat'],
-  },
-  {
-    name: 'TypeScript 校验',
-    kind: 'cli_tool',
-    description: '检查当前项目类型错误',
-    command: 'npm',
-    args: ['run', 'typecheck'],
-  },
-];
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -233,7 +190,6 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
 
   // Add-form toggles (only 1 open at a time, super clean!)
   const [showAddForm, setShowAddForm] = useState(false);
-  const [pluginAddMode, setPluginAddMode] = useState<'preset' | 'json' | 'custom'>('preset');
 
   // Skill fields
   const [skillName, setSkillName] = useState('');
@@ -268,13 +224,6 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const skillFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Plugin fields
-  const [mcpJsonText, setMcpJsonText] = useState('');
-  const [mcpImportErr, setMcpImportErr] = useState('');
-  const [pluginName, setPluginName] = useState('');
-  const [pluginKind, setPluginKind] = useState<PluginKind>('mcp_stdio');
-  const [pluginCmd, setPluginCmd] = useState('');
-  const [pluginArgs, setPluginArgs] = useState('');
-  const [pluginUrl, setPluginUrl] = useState('');
 
   // Knowledge fields
   const [docTitle, setDocTitle] = useState('');
@@ -450,112 +399,6 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     setSkillPrompt('');
     setSkillAutoInject(false);
     setSkillTargetIds([]);
-    setShowAddForm(false);
-  };
-
-  const handleQuickAddPreset = async (preset: (typeof MCP_QUICK_PRESETS)[number]) => {
-    const existing = workbench.plugins.find((p) => p.name === preset.name);
-    if (existing) {
-      const plugins = workbench.plugins.map((p) =>
-        p.id === existing.id ? { ...p, enabled: true } : p,
-      );
-      await onSaveWorkbench({ ...workbench, plugins }, `已启用「${preset.name}」`);
-      setShowAddForm(false);
-      return;
-    }
-    const item: WorkbenchPlugin = {
-      id: makeId('plugin'),
-      name: preset.name,
-      kind: preset.kind,
-      description: preset.description,
-      enabled: true,
-      command: preset.command,
-      args: preset.args,
-      updatedAt: new Date().toISOString(),
-    };
-    await onSaveWorkbench(
-      { ...workbench, plugins: [item, ...workbench.plugins] },
-      `已添加「${preset.name}」`,
-    );
-    setShowAddForm(false);
-  };
-
-  const handleImportMcpJson = async () => {
-    setMcpImportErr('');
-    try {
-      const raw = JSON.parse(mcpJsonText.trim()) as Record<string, unknown>;
-      const serversObj =
-        raw.mcpServers && typeof raw.mcpServers === 'object'
-          ? (raw.mcpServers as Record<string, Record<string, unknown>>)
-          : (raw as Record<string, Record<string, unknown>>);
-      const added: WorkbenchPlugin[] = [];
-      for (const [name, cfg] of Object.entries(serversObj)) {
-        if (!cfg || typeof cfg !== 'object') continue;
-        const command = typeof cfg.command === 'string' ? cfg.command.trim() : '';
-        const url =
-          typeof cfg.url === 'string'
-            ? cfg.url.trim()
-            : typeof cfg.serverUrl === 'string'
-              ? cfg.serverUrl.trim()
-              : '';
-        if (!command && !url) continue;
-        added.push({
-          id: makeId('plugin'),
-          name,
-          kind: command ? 'mcp_stdio' : 'mcp_http',
-          description: '从 JSON 导入',
-          enabled: true,
-          command: command || undefined,
-          args: Array.isArray(cfg.args) ? cfg.args.map((x) => String(x)) : undefined,
-          url: url || undefined,
-          updatedAt: new Date().toISOString(),
-        });
-      }
-      if (added.length === 0) {
-        setMcpImportErr('未识别到有效的 command 或 url');
-        return;
-      }
-      await onSaveWorkbench(
-        { ...workbench, plugins: [...added, ...workbench.plugins] },
-        `已导入 ${added.length} 个插件`,
-      );
-      setMcpJsonText('');
-      setShowAddForm(false);
-    } catch {
-      setMcpImportErr('JSON 格式不正确');
-    }
-  };
-
-  const handleAddPlugin = async () => {
-    if (!pluginName.trim()) return;
-    const item: WorkbenchPlugin = {
-      id: makeId('plugin'),
-      name: pluginName.trim(),
-      kind: pluginKind,
-      description: PLUGIN_SHORT_KIND[pluginKind],
-      enabled: true,
-      command:
-        pluginKind === 'mcp_stdio' || pluginKind === 'cli_tool'
-          ? pluginCmd.trim()
-          : undefined,
-      args:
-        pluginKind === 'mcp_stdio' || pluginKind === 'cli_tool'
-          ? pluginArgs.split(/\s+/).filter(Boolean)
-          : undefined,
-      url:
-        pluginKind === 'mcp_http' || pluginKind === 'webhook'
-          ? pluginUrl.trim()
-          : undefined,
-      updatedAt: new Date().toISOString(),
-    };
-    await onSaveWorkbench(
-      { ...workbench, plugins: [item, ...workbench.plugins] },
-      `已添加「${item.name}」`,
-    );
-    setPluginName('');
-    setPluginCmd('');
-    setPluginArgs('');
-    setPluginUrl('');
     setShowAddForm(false);
   };
 
@@ -1129,134 +972,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
           )}
 
           {showAddForm && tab === 'plugins' && (
-            <div className="wb-inline-drawer">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                <div className="studio-segmented">
-                  <button
-                    type="button"
-                    className={pluginAddMode === 'preset' ? 'active' : ''}
-                    onClick={() => setPluginAddMode('preset')}
-                  >
-                    常用预设
-                  </button>
-                  <button
-                    type="button"
-                    className={pluginAddMode === 'json' ? 'active' : ''}
-                    onClick={() => setPluginAddMode('json')}
-                  >
-                    粘贴 mcp.json
-                  </button>
-                  <button
-                    type="button"
-                    className={pluginAddMode === 'custom' ? 'active' : ''}
-                    onClick={() => setPluginAddMode('custom')}
-                  >
-                    自定义
-                  </button>
-                </div>
-                <button type="button" className="mini-icon-btn" onClick={() => setShowAddForm(false)}>
-                  <X size={14} />
-                </button>
-              </div>
-
-              {pluginAddMode === 'preset' && (
-                <div className="wb-preset-grid">
-                  {MCP_QUICK_PRESETS.map((preset) => (
-                    <button
-                      key={preset.name}
-                      type="button"
-                      className="wb-preset-item"
-                      onClick={() => void handleQuickAddPreset(preset)}
-                    >
-                      <div className="wb-preset-item-name">
-                        <span>{preset.name}</span>
-                        <span className="wb-mini-tag">{PLUGIN_SHORT_KIND[preset.kind]}</span>
-                      </div>
-                      <div className="wb-preset-item-desc">{preset.description}</div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {pluginAddMode === 'json' && (
-                <div>
-                  <textarea
-                    className="textarea"
-                    rows={4}
-                    placeholder={'直接粘贴 mcpServers JSON，例如：\n{"mcpServers": {"github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}'}
-                    value={mcpJsonText}
-                    onChange={(e) => setMcpJsonText(e.target.value)}
-                  />
-                  {mcpImportErr && <div style={{ color: '#ef4444', fontSize: 12, marginTop: 6 }}>{mcpImportErr}</div>}
-                  <div className="wb-create-foot" style={{ justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-ink btn-sm"
-                      disabled={!mcpJsonText.trim()}
-                      onClick={() => void handleImportMcpJson()}
-                    >
-                      一键导入
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {pluginAddMode === 'custom' && (
-                <div>
-                  <div className="grid-2" style={{ marginBottom: 8 }}>
-                    <input
-                      className="input"
-                      placeholder="名称"
-                      value={pluginName}
-                      onChange={(e) => setPluginName(e.target.value)}
-                    />
-                    <select
-                      className="select"
-                      value={pluginKind}
-                      onChange={(e) => setPluginKind(e.target.value as PluginKind)}
-                    >
-                      <option value="mcp_stdio">MCP（本地命令）</option>
-                      <option value="mcp_http">MCP（HTTP 地址）</option>
-                      <option value="cli_tool">本地 CLI 工具</option>
-                      <option value="webhook">Webhook</option>
-                    </select>
-                  </div>
-                  {pluginKind === 'mcp_stdio' || pluginKind === 'cli_tool' ? (
-                    <div className="grid-2">
-                      <input
-                        className="input"
-                        placeholder="命令，如 npx / git"
-                        value={pluginCmd}
-                        onChange={(e) => setPluginCmd(e.target.value)}
-                      />
-                      <input
-                        className="input"
-                        placeholder="参数（空格分隔）"
-                        value={pluginArgs}
-                        onChange={(e) => setPluginArgs(e.target.value)}
-                      />
-                    </div>
-                  ) : (
-                    <input
-                      className="input"
-                      placeholder="http://127.0.0.1:..."
-                      value={pluginUrl}
-                      onChange={(e) => setPluginUrl(e.target.value)}
-                    />
-                  )}
-                  <div className="wb-create-foot" style={{ justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-ink btn-sm"
-                      disabled={!pluginName.trim()}
-                      onClick={() => void handleAddPlugin()}
-                    >
-                      保存
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <McpAddPanel workbench={workbench} onSaveWorkbench={onSaveWorkbench} onClose={() => setShowAddForm(false)} />
           )}
 
           {showAddForm && tab === 'knowledge' && (
@@ -1506,6 +1222,12 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
 
           {tab === 'plugins' && (
             <div className="wb-clean-list">
+              <p className="mcp-who-note">
+                {tr(
+                  '启用的 MCP 会接给 Claude、Codex 成员：它们每次回复都会启动这些服务器，并且可以直接调用里面的工具（不再逐个确认）。启用太多会让回复变慢。按量 API 成员和外部 agent 用不了这里的 MCP（外部 agent 用它自己的配置）。',
+                  'Enabled MCP servers are given to Claude and Codex members, which start them on every reply and may call their tools without asking. Too many slows replies down. API members and external agents do not get them.',
+                )}
+              </p>
               {workbench.plugins.map((p) => {
                 const open = expandedId === p.id;
                 const isTesting = testingId === p.id;
@@ -1567,6 +1289,13 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                     {open && (
                       <div className="wb-row-detail">
                         {cmdPreview && <div className="wb-cmd-line">{cmdPreview}</div>}
+                        {(p.env || p.headers) && (
+                          <div className="wb-row-sub">
+                            {p.env && tr(`环境变量：${Object.keys(p.env).join('、')}（值已隐藏）`, `Env: ${Object.keys(p.env).join(', ')} (hidden)`)}
+                            {p.env && p.headers && ' · '}
+                            {p.headers && tr(`请求头：${Object.keys(p.headers).join('、')}（值已隐藏）`, `Headers: ${Object.keys(p.headers).join(', ')} (hidden)`)}
+                          </div>
+                        )}
                         {p.lastTestMessage && (
                           <div className={`wb-test-output ${p.lastTestOk ? 'ok' : 'fail'}`}>
                             {p.lastTestMessage}

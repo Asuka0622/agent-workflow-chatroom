@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
-import { syncSubscriptionQuota } from './store.js';
+import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
+import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -50,6 +51,19 @@ export interface RunCliOptions {
   onLog?: (chunk: string) => void;
   /** Let the CLI edit files without asking. Only passed when cwd is an isolated worktree. */
   allowEdits?: boolean;
+  /** Attach the MCP servers enabled on the plugin page (Claude / Codex). Default true. */
+  mcp?: boolean;
+}
+
+/** MCP servers handed to one CLI run: the specs, and for Claude the config file already written. */
+export interface CliMcp {
+  specs: McpServerSpec[];
+  claudeConfigPath?: string;
+}
+
+/** Quote an argument for the Windows shell when it holds spaces (spawn with shell:true joins args). */
+function shellArg(arg: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' && /\s/.test(arg) && !arg.startsWith('"') ? `"${arg}"` : arg;
 }
 
 export interface RunCliResult {
@@ -522,6 +536,10 @@ export interface CliInvocation {
   expectClaudeJson: boolean;
   isOllamaCli: boolean;
   commandPreview: string;
+  /** environment for the child process on top of the usual one (MCP secrets) */
+  extraEnv: Record<string, string>;
+  /** MCP servers this run could not take, with why */
+  mcpSkipped: string[];
 }
 
 /**
@@ -531,9 +549,12 @@ export interface CliInvocation {
 export function buildCliInvocation(
   provider: ProviderConfig,
   prompt: string,
-  options: Pick<RunCliOptions, 'allowEdits'> = {},
+  options: Pick<RunCliOptions, 'allowEdits'> & { mcp?: CliMcp; platform?: NodeJS.Platform } = {},
 ): CliInvocation {
   const args = [...provider.args];
+  const platform = options.platform || process.platform;
+  const extraEnv: Record<string, string> = {};
+  const mcpSkipped: string[] = [];
   const cmdLower = provider.command.toLowerCase();
   const isClaudeCli = cmdLower === 'claude' || cmdLower.endsWith('\\claude') || cmdLower.endsWith('/claude') || cmdLower.endsWith('claude.cmd') || cmdLower.endsWith('claude.exe');
   const isCmd = (name: string) =>
@@ -584,6 +605,25 @@ export function buildCliInvocation(
         args.splice(firstOpt >= 0 ? firstOpt : args.length, 0, '--disallowedTools', 'Agent');
       }
     }
+  }
+  // MCP servers from the plugin page. Claude: config file + permission for their tools (-p cannot ask).
+  // Both flags take lists, so they go before another option. Codex: -c overrides for this run only.
+  const mcpSpecs = options.mcp?.specs || [];
+  if (mcpSpecs.length && isClaudeCli && options.mcp?.claudeConfigPath) {
+    const firstOpt = args.findIndex((a) => a.startsWith('-'));
+    args.splice(
+      firstOpt >= 0 ? firstOpt : args.length,
+      0,
+      '--mcp-config',
+      shellArg(options.mcp.claudeConfigPath, platform),
+      '--allowedTools',
+      ...mcpSpecs.map((s) => `mcp__${s.key}`),
+    );
+  } else if (mcpSpecs.length && isCmd('codex') && args[0] === 'exec') {
+    const codex = codexMcpOverrides(mcpSpecs, platform);
+    args.splice(1, 0, ...codex.args.map((a) => shellArg(a, platform)));
+    Object.assign(extraEnv, codex.env);
+    mcpSkipped.push(...codex.skipped);
   }
   // `ollama run --verbose` prints exact prompt / eval token counts to stderr
   if (isOllamaCli && !args.includes('--verbose')) {
@@ -638,7 +678,7 @@ export function buildCliInvocation(
       : `${provider.command} ${args.slice(0, -1).join(' ')} "<prompt>"`;
 
 
-  return { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview };
+  return { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped };
 }
 
 export function runProviderCli(
@@ -646,7 +686,24 @@ export function runProviderCli(
   prompt: string,
   options: RunCliOptions,
 ): Promise<RunCliResult> {
-  const { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview } = buildCliInvocation(provider, prompt, options);
+  // MCP servers enabled on the plugin page, for the CLIs that can take them
+  let mcp: CliMcp | undefined;
+  if (options.mcp !== false && /(^|[\\/])(claude|codex)(\.cmd|\.exe)?$/i.test(provider.command.trim())) {
+    const specs = enabledMcpSpecs(loadWorkbench().plugins);
+    if (specs.length) {
+      const isClaude = /(^|[\\/])claude(\.cmd|\.exe)?$/i.test(provider.command.trim());
+      mcp = { specs, claudeConfigPath: isClaude ? writeClaudeMcpConfig(dataDirPath(), specs) : undefined };
+    }
+  }
+  const { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped } = buildCliInvocation(
+    provider,
+    prompt,
+    { allowEdits: options.allowEdits, mcp },
+  );
+  if (mcp) {
+    const used = mcp.specs.filter((s) => !mcpSkipped.some((x) => x.startsWith(s.name))).map((s) => s.name);
+    options.onLog?.(`[MCP] 接入 ${used.join('、') || '无'}${mcpSkipped.length ? `；跳过 ${mcpSkipped.join('、')}` : ''}\n`);
+  }
   const cwd = fs.existsSync(options.cwd) ? options.cwd : process.cwd();
 
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
@@ -656,7 +713,7 @@ export function runProviderCli(
       cwd,
       shell: IS_WIN,
       windowsHide: true,
-      env: buildAugmentedEnv(),
+      env: { ...buildAugmentedEnv(), ...extraEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 

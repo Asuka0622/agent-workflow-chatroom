@@ -4,6 +4,7 @@
  * them to their own. Pure functions, shared by the canvas and the tests.
  */
 import type { NodeKind, WorkflowDefinition, WorkflowNodeConfig } from './types.js';
+import { hasWorkflowCycle } from './workflowGraph.js';
 
 const KINDS: NodeKind[] = [
   'human_input',
@@ -164,16 +165,16 @@ export function parseWorkflowImport(raw: string, fallbackName = '导入的工作
   const candidate = (
     Array.isArray(obj?.nodes)
       ? obj
-      : (obj?.workflow as Record<string, unknown> | undefined)?.nodes
+      : Array.isArray((obj?.workflow as Record<string, unknown> | undefined)?.nodes)
         ? obj.workflow
         : Array.isArray(obj?.templates) && (obj.templates as Array<{ workflow?: unknown }>)[0]?.workflow
           ? (obj.templates as Array<{ workflow: unknown }>)[0].workflow
           : null
   ) as (Partial<WorkflowDefinition> & Record<string, unknown>) | null;
-  if (!candidate) {
+  if (!candidate || !Array.isArray(candidate.nodes)) {
     return { ok: false, error: '这不是工作流文件：里面没有 nodes（节点列表）。请导入从本应用「导出」得到的 JSON。' };
   }
-  const rawNodes = candidate.nodes as unknown[];
+  const rawNodes = candidate.nodes;
   if (rawNodes.length === 0) return { ok: false, error: '这个工作流里没有任何节点。' };
 
   const warnings: string[] = [];
@@ -214,8 +215,11 @@ export function parseWorkflowImport(raw: string, fallbackName = '导入的工作
       warnings.push(`节点「${node.title}」连向不存在的节点（${missing.join('、')}），这些连线已去掉。`);
     }
   }
-  if (!nodes.some((n) => n.kind === 'human_input')) {
-    warnings.push('没有「需求输入」节点：运行时你输入的需求不会进入这个流程。');
+  if (hasWorkflowCycle(nodes)) {
+    return { ok: false, error: '节点的依赖关系形成了循环。请断开循环中的连线后再导入。' };
+  }
+  if (!nodes.some((n) => n.kind === 'human_input' && n.enabled !== false)) {
+    warnings.push('没有启用的「需求输入」节点：流程仍可运行，但无法通过此节点向下游传递需求。');
   }
   const edges = Array.isArray(candidate.edges)
     ? (candidate.edges as WorkflowDefinition['edges']).filter(

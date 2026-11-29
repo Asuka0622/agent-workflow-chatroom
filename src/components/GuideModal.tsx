@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { BookOpen, ShieldCheck, Plug, Coins, Rocket, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { BookOpen, ShieldCheck, Plug, Coins, Rocket, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 /**
@@ -216,6 +216,42 @@ const RULES: PlatformRule[] = [
   },
 ];
 
+/**
+ * Other names people search by: model names, brands, Chinese and English spellings. A model
+ * (豆包, 千问, GLM…) finds the platform whose plan / API it is sold through.
+ */
+const RULE_KEYWORDS: Record<string, string> = {
+  'Anthropic · Claude Code（订阅）': 'claude opus sonnet haiku anthropic 克劳德 claude code cc pro max',
+  'OpenAI · Codex（ChatGPT 订阅）': 'openai gpt chatgpt codex o3 o4 gpt-5 plus pro',
+  'Google · Antigravity（agy）': 'google gemini agy antigravity 反重力 谷歌',
+  'Google · Gemini CLI / Gemini API': 'google gemini 谷歌 双子座 ai studio vertex gemini cli',
+  '阿里云百炼 · Coding Plan': '阿里 阿里云 百炼 通义 千问 qwen qwen-code bailian dashscope modelstudio',
+  '智谱 · GLM Coding Plan': '智谱 zhipu glm chatglm bigmodel 清言 z.ai',
+  '火山方舟 · Coding Plan': '字节 字节跳动 火山 火山引擎 豆包 doubao seed volcengine ark byteplus',
+  '腾讯云 · Coding Plan': '腾讯 腾讯云 混元 hunyuan tencent',
+  'MiniMax · M Plan（原 Coding Plan）': 'minimax 海螺 稀宇 abab m2 m plan',
+  'Kimi Code（会员）': 'kimi moonshot 月之暗面 k2 kimi code',
+  'Cursor（订阅）': 'cursor cursor-agent 编辑器',
+  'GitHub Copilot CLI（订阅）': 'github copilot 微软 microsoft gh',
+  'Kiro（AWS 订阅）': 'kiro aws amazon 亚马逊 bedrock q developer',
+  '各家按量计费 API（DeepSeek / Claude / OpenAI / Gemini / 智谱 / Moonshot 等）':
+    'deepseek 深度求索 api key 按量 付费 openai anthropic claude gpt gemini 智谱 glm moonshot kimi 豆包 千问 qwen',
+  OpenRouter: 'openrouter 中转 聚合 路由',
+  'Ollama（本机 / 云端）': 'ollama 本地 本机 离线 开源 llama qwen deepseek',
+  '硅基流动 / Mistral / xAI（按量 API）': 'siliconflow 硅基 硅基流动 mistral xai grok 马斯克',
+  'WorkBuddy / CodeBuddy': 'workbuddy codebuddy 腾讯 外部 agent',
+};
+
+const QUICK_SEARCHES = ['Claude', 'GPT', 'Gemini', 'DeepSeek', '豆包', '千问', 'Kimi', 'GLM', 'Grok'];
+
+/** Every word of the query must appear somewhere in the rule (name, text or other names). */
+function ruleMatches(r: PlatformRule, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = [r.name, r.how, r.allowed, r.watch, r.advice, RULE_KEYWORDS[r.name] || ''].join(' ').toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
 const RISK_LABEL: Record<Risk, [string, string]> = {
   ok: ['可以放心用', 'OK'],
   care: ['注意用法', 'Careful'],
@@ -226,6 +262,8 @@ const RISK_LABEL: Record<Risk, [string, string]> = {
 export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) => {
   const { tr } = useI18n();
   const [tab, setTab] = useState<GuideTab>(initialTab);
+  const [ruleQuery, setRuleQuery] = useState('');
+  const shownRules = useMemo(() => RULES.filter((r) => ruleMatches(r, ruleQuery)), [ruleQuery]);
 
   const tabs: Array<{ id: GuideTab; icon: React.ReactNode; label: string }> = [
     { id: 'start', icon: <Rocket size={13} />, label: tr('快速上手', 'Getting started') },
@@ -324,6 +362,12 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
                     'The app launches the official CLI with your own login, only when there is work. Good for interactive use.',
                   )}
                 </p>
+                <ol className="guide-steps guide-join-steps">
+                  <li>{tr('左下角「模型池」→ 找到 Claude 或 Codex 卡片。', 'Model Pool (bottom left) → the Claude or Codex card.')}</li>
+                  <li>{tr('按卡片上的 ① 安装、② 登录（会弹出终端，按提示授权）。', 'Run ① install and ② sign in from the card (a terminal opens).')}</li>
+                  <li>{tr('点「刷新状态」看到绿色「CLI 已就绪」，再点「测一下」确认能回复，然后保存。', 'Refresh until it says ready, click "Try it", then save.')}</li>
+                  <li>{tr('回到聊天：输入框下面出现它的名字，直接 @Codex / @Claude 就能用。不需要「邀请入群」。', 'Back in the chat it appears under the composer: just @Codex / @Claude. No invite needed.')}</li>
+                </ol>
               </section>
               <section>
                 <h3>{tr('② 按量计费 API Key（推荐自动化）', '2. Pay-as-you-go API key (automation)')}</h3>
@@ -354,8 +398,56 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
                   `Summarised from each vendor's own pages, checked ${RULES_CHECKED}. Rules change; the linked originals win. Not legal advice.`,
                 )}
               </p>
+              <div className="guide-rule-search">
+                <label className="guide-search-box">
+                  <Search size={13} />
+                  <input
+                    type="search"
+                    value={ruleQuery}
+                    autoFocus
+                    placeholder={tr('搜模型或平台：如 豆包、千问、Kimi、GPT、Grok…', 'Search a model or platform: e.g. Claude, GPT, Gemini, Grok…')}
+                    onChange={(e) => setRuleQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && ruleQuery) {
+                        e.stopPropagation();
+                        setRuleQuery('');
+                      }
+                    }}
+                  />
+                  {ruleQuery && (
+                    <button type="button" className="mini-icon-btn" onClick={() => setRuleQuery('')} aria-label={tr('清除', 'Clear')}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </label>
+                <div className="guide-quick-search">
+                  {QUICK_SEARCHES.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className={ruleQuery.trim().toLowerCase() === q.toLowerCase() ? 'active' : ''}
+                      onClick={() => setRuleQuery(ruleQuery.trim().toLowerCase() === q.toLowerCase() ? '' : q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                  {ruleQuery.trim() && (
+                    <span className="guide-search-count">
+                      {tr(`找到 ${shownRules.length} 条`, `${shownRules.length} found`)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {shownRules.length === 0 && (
+                <p className="guide-note">
+                  {tr(
+                    `没找到「${ruleQuery.trim()}」：可能还没收录。一般来说，按量计费的 API Key 都可以放心接入；订阅、会员、Coding Plan 类套餐接入前先看它官网对第三方工具的说明。`,
+                    `Nothing for "${ruleQuery.trim()}" yet. Pay-as-you-go API keys are generally fine; for subscriptions and coding plans, check the vendor's rules on third-party tools first.`,
+                  )}
+                </p>
+              )}
               <div className="guide-rules">
-                {RULES.map((r) => (
+                {shownRules.map((r) => (
                   <article key={r.name} className={`guide-rule is-${r.risk}`}>
                     <header>
                       <strong>{r.name}</strong>

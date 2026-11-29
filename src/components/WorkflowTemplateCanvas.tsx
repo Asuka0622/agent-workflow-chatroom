@@ -53,6 +53,7 @@ import {
   SkipForward,
   Sparkles,
   Square,
+  Stethoscope,
   Terminal,
   Trash2,
   Upload,
@@ -62,6 +63,8 @@ import {
 import type {
   NodeWorktree,
   NodeExecutionState,
+  PreflightLevel,
+  PreflightReport,
   NodeKind,
   ProviderConfig,
   WorkflowDefinition,
@@ -74,6 +77,7 @@ import { MarkdownView } from './MarkdownView';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { WorkflowImportModal } from './WorkflowImportModal';
+import { PreflightPanel } from './PreflightPanel';
 
 type CanvasTab = 'canvas' | 'artifacts';
 
@@ -89,6 +93,8 @@ interface CanvasNodeData extends Record<string, unknown> {
   onQuickAddChild: (parentId: string) => void;
   onOpenArtifact: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
+  /** result of the last pre-run check for this step */
+  preflight?: { level: PreflightLevel; text: string };
 }
 
 const NODE_WIDTH = 252;
@@ -355,6 +361,7 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     onQuickAddChild,
     onOpenArtifact,
     onSelectNode,
+    preflight,
   } = data;
 
   const disabled = config.enabled === false;
@@ -493,6 +500,13 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
       {flowHint && (
         <div className={`cc-node-flow-hint tone-${flowHint.tone}`} title={flowHint.label}>
           {flowHint.label}
+        </div>
+      )}
+
+      {preflight && preflight.level !== 'ok' && (
+        <div className={`cc-node-preflight is-${preflight.level}`} title={preflight.text}>
+          {preflight.level === 'error' ? tr('检查：会失败', 'Check: will fail') : tr('检查：需注意', 'Check: attention')}
+          <span>{preflight.text}</span>
         </div>
       )}
 
@@ -774,6 +788,15 @@ export interface WorkflowTemplateCanvasProps {
   aiGeneratorId?: string;
   onChangeAiGeneratorId?: (id: string) => void;
   onRunWorkflow: (promptText?: string, dryRun?: boolean) => void;
+  preflight: PreflightReport | null;
+  showPreflight: boolean;
+  preflightBusy: 'quick' | 'live' | null;
+  preflightError: string;
+  runPending: boolean;
+  onPreflight: (live: boolean) => void;
+  onClosePreflight: () => void;
+  onContinueWorkflow: () => void;
+  onSetFallback: (nodeId: string, memberId: string) => void;
   onAbortWorkflow?: () => void;
   onRerunFromNode: (nodeId: string) => void;
   onOpenApproval: () => void;
@@ -805,6 +828,15 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   aiGeneratorId = 'auto',
   onChangeAiGeneratorId,
   onRunWorkflow,
+  preflight,
+  showPreflight,
+  preflightBusy,
+  preflightError,
+  runPending,
+  onPreflight,
+  onClosePreflight,
+  onContinueWorkflow,
+  onSetFallback,
   onAbortWorkflow,
   onRerunFromNode,
   onOpenApproval,
@@ -848,6 +880,12 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const [showUsageGuide, setShowUsageGuide] = useState(false);
   const [aiPromptText, setAiPromptText] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
+  const preflightByNode = useMemo(() => {
+    const map = new Map<string, { level: PreflightLevel; text: string }>();
+    for (const n of preflight?.nodes || []) map.set(n.nodeId, { level: n.level, text: n.problems.join('\n') });
+    return map;
+  }, [preflight]);
+
   // the import window, with text dropped / pasted on the canvas to start from
   const [importDraft, setImportDraft] = useState<{ text: string; fileName: string } | null>(null);
 
@@ -1197,10 +1235,12 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           onQuickAddChild: handleQuickAddChild,
           onOpenArtifact: handleOpenArtifact,
           onSelectNode: handleSelectNode,
+          preflight: preflightByNode.get(cfg.id),
         },
       };
     });
   }, [
+    preflightByNode,
     workflow.nodes,
     resolvedPositions,
     run,
@@ -2084,6 +2124,20 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
             <button
               type="button"
+              className={`cc-tool-btn ${showPreflight ? 'active' : ''} ${preflight && preflight.level !== 'ok' ? `has-${preflight.level}` : ''}`}
+              title={tr(
+                '运行前检查：每个步骤的成员能不能连上、命令和配置是否齐全（免费，不调用模型）',
+                'Pre-run check: can each step reach its member, are commands and settings complete (free, no model call)',
+              )}
+              disabled={preflightBusy !== null}
+              onClick={() => showPreflight ? onClosePreflight() : onPreflight(false)}
+            >
+              <Stethoscope size={12} />
+              <span>{tr('检查', 'Check')}</span>
+            </button>
+
+            <button
+              type="button"
               className={`cc-tool-btn ${showUsageGuide ? 'active' : ''}`}
               title={tr('30 秒看懂串行 / 并行盲跑 / 双模型对抗三种画布用法', '30s guide: Serial / Blind Parallel / Dual Debate')}
               onClick={() => setShowUsageGuide((v) => !v)}
@@ -2175,6 +2229,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               <button
                 type="button"
                 className="btn btn-ink btn-sm"
+                disabled={preflightBusy !== null}
                 onClick={() => {
                   if (hasComposerInput) {
                     onRunWorkflow();
@@ -2310,7 +2365,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                 autoFocus
                 onChange={(e) => setQuickRunText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && quickRunText.trim()) {
+                  if (e.key === 'Enter' && quickRunText.trim() && preflightBusy === null) {
                     onRunWorkflow(quickRunText.trim());
                     setQuickRunText('');
                     setShowQuickRunPrompt(false);
@@ -2322,7 +2377,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               <button
                 type="button"
                 className="btn btn-ink btn-sm"
-                disabled={!quickRunText.trim()}
+                disabled={!quickRunText.trim() || preflightBusy !== null}
                 onClick={() => {
                   onRunWorkflow(quickRunText.trim(), false);
                   setQuickRunText('');
@@ -2334,7 +2389,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={!quickRunText.trim()}
+                disabled={!quickRunText.trim() || preflightBusy !== null}
                 title={tr('仅演练画布节点流转，不调用真实模型、不消耗额度', 'Dry-run node transitions without calling real models')}
                 onClick={() => {
                   onRunWorkflow(quickRunText.trim(), true);
@@ -2429,6 +2484,34 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           )}
 
           {/* ReactFlow Interactive Graph */}
+          {showPreflight && (
+            <PreflightPanel
+              report={preflight}
+              busy={preflightBusy}
+              error={preflightError}
+              nodes={workflow.nodes}
+              providers={providers}
+              runPending={runPending}
+              onRecheck={() => onPreflight(false)}
+              onLive={() => {
+                if (
+                  window.confirm(
+                    tr(
+                      '真实连通测试会给每个订阅命令行 / API 成员发一句「回复 OK」，会消耗少量额度（订阅额度或 API 费用）。外部 agent 不会被调用。继续？',
+                      'The live test sends each subscription CLI / API member a "reply OK" prompt and uses a little quota. External agents are not called. Continue?',
+                    ),
+                  )
+                ) {
+                  onPreflight(true);
+                }
+              }}
+              onRunAnyway={onContinueWorkflow}
+              onLocate={(id) => setSelectedNodeId(id)}
+              onSetFallback={onSetFallback}
+              onClose={onClosePreflight}
+            />
+          )}
+
           <div
             className="cc-flow-wrap"
             onDragOver={(e) => {

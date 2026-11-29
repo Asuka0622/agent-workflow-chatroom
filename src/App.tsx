@@ -54,6 +54,7 @@ import type {
   MemberUsageRecord,
   ProviderConfig,
   ProviderHealth,
+  PreflightReport,
   ThinkingLevel,
   TokenUsage,
   WorkbenchConfig,
@@ -184,10 +185,19 @@ interface PaidGuard {
   mode: 'chat' | 'workflow';
   overrideContent?: string;
   dryRun: boolean;
+  workflowRequest?: WorkflowRunRequest;
   members: { id: string; name: string; billing: 'api' | 'subscription' }[];
   relayRounds: number;
   workflowSteps: number;
   firstInRoom: boolean;
+}
+
+interface WorkflowRunRequest {
+  workflow: WorkflowDefinition;
+  roomId: string | undefined;
+  repoPath: string;
+  text: string;
+  attachments: ChatAttachment[];
 }
 
 export const App: React.FC = () => {
@@ -231,6 +241,15 @@ export const App: React.FC = () => {
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [showPreflight, setShowPreflight] = useState(false);
+  const [preflight, setPreflight] = useState<PreflightReport | null>(null);
+  const [preflightBusy, setPreflightBusy] = useState<'quick' | 'live' | null>(null);
+  const [preflightError, setPreflightError] = useState('');
+  const [pendingWorkflowRun, setPendingWorkflowRun] = useState<WorkflowRunRequest | null>(null);
+  const preflightInProgress = useRef(false);
+  const checkedWorkflow = useRef<{ workflow: WorkflowDefinition; repoPath: string } | null>(null);
+  const activeRoomId = useRef(activeRun?.id);
+  activeRoomId.current = activeRun?.id;
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [inlineFeedback, setInlineFeedback] = useState('');
   const [pickedGateId, setPickedGateId] = useState<string | null>(null);
@@ -448,6 +467,23 @@ export const App: React.FC = () => {
       // ignore health probe error
     }
   }, []);
+
+  // A CLI installed or signed in while the app is open (e.g. Codex) shows up without a restart:
+  // re-detect when the window comes back to the front, at most every 20 seconds.
+  useEffect(() => {
+    let last = Date.now();
+    const onFront = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - last < 20_000) return;
+      last = Date.now();
+      void refreshProviderHealth();
+    };
+    window.addEventListener('focus', onFront);
+    document.addEventListener('visibilitychange', onFront);
+    return () => {
+      window.removeEventListener('focus', onFront);
+      document.removeEventListener('visibilitychange', onFront);
+    };
+  }, [refreshProviderHealth]);
 
   const refreshMemberUsage = useCallback(async () => {
     try {
@@ -1431,10 +1467,14 @@ export const App: React.FC = () => {
     overrideContent?: string,
     dryRun = false,
     paidConfirmed = false,
+    workflowRequest?: WorkflowRunRequest,
   ) => {
-    const text = (overrideContent !== undefined ? overrideContent : input).trim();
-    const attachmentsToSend = overrideContent !== undefined ? [] : pendingAttachments;
+    if (workflowRequest && workflowRequest.roomId !== activeRoomId.current) return;
+    const text = workflowRequest?.text ?? (overrideContent !== undefined ? overrideContent : input).trim();
+    const attachmentsToSend = workflowRequest?.attachments ?? (overrideContent !== undefined ? [] : pendingAttachments);
     if (!text && attachmentsToSend.length === 0) return;
+    const workflowToRun = workflowRequest?.workflow ?? workflow;
+    const workspace = workflowRequest?.repoPath ?? repoPath;
 
     // Parse explicit @mentions typed directly in the message text (match full multi-word names first!)
     let resolvedTargets = [...selectedTargets];
@@ -1502,7 +1542,7 @@ export const App: React.FC = () => {
       mode === 'chat'
         ? resolvedTargets
         : Array.from(
-            new Set((workflow?.nodes || []).filter((n) => n.enabled !== false && n.providerId).map((n) => n.providerId)),
+            new Set((workflowToRun?.nodes || []).filter((n) => n.enabled !== false && n.providerId).map((n) => n.providerId)),
           );
     const paid = dryRun
       ? []
@@ -1521,9 +1561,10 @@ export const App: React.FC = () => {
           mode,
           overrideContent,
           dryRun,
+          workflowRequest,
           members: paid,
           relayRounds,
-          workflowSteps: mode === 'workflow' ? (workflow?.nodes || []).filter((n) => n.enabled !== false).length : 0,
+          workflowSteps: mode === 'workflow' ? (workflowToRun?.nodes || []).filter((n) => n.enabled !== false).length : 0,
           firstInRoom: !ack,
         });
         return;
@@ -1533,7 +1574,7 @@ export const App: React.FC = () => {
     let roomId = activeRun?.id;
     if (!roomId) {
       const { run } = await api.createRun({
-        repoPath,
+        repoPath: workspace,
         executionMode: runExecMode,
         startWorkflow: false,
       });
@@ -1554,7 +1595,8 @@ export const App: React.FC = () => {
         targetProviderIds: resolvedTargets,
         mode,
         executionMode: runExecMode,
-        repoPath,
+        repoPath: workspace,
+        workflow: workflowRequest?.workflow,
         autoRelayMaxRounds: mode === 'chat' ? autoRelayRounds : 0,
         editMode: mode === 'chat' ? editMode : undefined,
       });
@@ -1572,6 +1614,70 @@ export const App: React.FC = () => {
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const runWorkflowPreflight = async (live: boolean, target = workflow, workspace = repoPath) => {
+    if (!target || preflightInProgress.current) return null;
+    preflightInProgress.current = true;
+    checkedWorkflow.current = { workflow: target, repoPath: workspace };
+    setShowPreflight(true);
+    setPreflightBusy(live ? 'live' : 'quick');
+    setPreflightError('');
+    try {
+      const { report } = await api.preflightWorkflow({ workflow: target, repoPath: workspace, live });
+      setPreflight(report);
+      return report;
+    } catch (err) {
+      setPreflight(null);
+      setPreflightError(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      preflightInProgress.current = false;
+      setPreflightBusy(null);
+    }
+  };
+
+  const checkAndRunWorkflow = async (request: WorkflowRunRequest) => {
+    if (preflightInProgress.current) return;
+    setPendingWorkflowRun(null);
+    const report = await runWorkflowPreflight(false, request.workflow, request.repoPath);
+    if (request.roomId !== activeRoomId.current) return;
+    if (!report || report.level === 'error') {
+      setPendingWorkflowRun(request);
+      openWorkflowCanvas();
+      return;
+    }
+    if (report.level === 'ok') setShowPreflight(false);
+    await handleSend('workflow', undefined, false, false, request);
+  };
+
+  const handleRunWorkflow = async (promptText?: string, dryRun = false) => {
+    if (!workflow || preflightInProgress.current) return;
+    const text = (promptText ?? input).trim();
+    const attachments = promptText === undefined ? pendingAttachments : [];
+    if (!text && attachments.length === 0) return;
+    const request = { workflow, roomId: activeRun?.id, repoPath, text, attachments };
+    if (dryRun) {
+      await handleSend('workflow', undefined, true, false, request);
+    } else {
+      await checkAndRunWorkflow(request);
+    }
+  };
+
+  const closeWorkflowPreflight = () => {
+    setShowPreflight(false);
+    setPendingWorkflowRun(null);
+  };
+
+  const continueWorkflowRun = () => {
+    if (!pendingWorkflowRun || !workflow || pendingWorkflowRun.roomId !== activeRun?.id || preflightInProgress.current) return;
+    const request = { ...pendingWorkflowRun, workflow, repoPath };
+    if (checkedWorkflow.current?.workflow !== workflow || checkedWorkflow.current.repoPath !== repoPath) {
+      void checkAndRunWorkflow(request);
+      return;
+    }
+    closeWorkflowPreflight();
+    void handleSend('workflow', undefined, false, false, request);
   };
 
   const handleApproval = async (payload: ApprovalPayload) => {
@@ -1619,6 +1725,7 @@ export const App: React.FC = () => {
       setWorkflow(res.workflow);
       if (res.templates) setWorkflowTemplates(res.templates);
       if (okMsg) flash(okMsg);
+      return res.workflow;
     } catch (err) {
       if (seq !== workflowSaveSeqRef.current) return;
       setWorkflow(before);
@@ -1626,13 +1733,24 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveNode = async (updatedNode: WorkflowNodeConfig) => {
+  const saveWorkflowNode = (updatedNode: WorkflowNodeConfig) => {
     if (!workflow) return;
     const nextWf: WorkflowDefinition = {
       ...workflow,
       nodes: workflow.nodes.map((n) => (n.id === updatedNode.id ? updatedNode : n)),
     };
-    await saveWorkflowOptimistic(nextWf, `已更新「${updatedNode.title}」`);
+    return saveWorkflowOptimistic(nextWf, `已更新「${updatedNode.title}」`);
+  };
+
+  const handleSaveNode = async (updatedNode: WorkflowNodeConfig) => {
+    await saveWorkflowNode(updatedNode);
+  };
+
+  const handleSetWorkflowFallback = async (id: string, memberId: string) => {
+    const node = workflow?.nodes.find((item) => item.id === id);
+    if (!node || preflightInProgress.current) return;
+    const saved = await saveWorkflowNode({ ...node, fallbackProviderId: memberId });
+    if (saved) await runWorkflowPreflight(false, saved);
   };
 
   const handleSaveWorkflow = async (updatedWf: WorkflowDefinition, toastMsg?: string) => {
@@ -2036,8 +2154,9 @@ export const App: React.FC = () => {
   const isWaitingApproval =
     activeRun?.status === 'waiting_approval' ||
     Object.values(activeRun?.nodes || {}).some((n) => n.status === 'waiting_approval');
-  // gates waiting right now, in canvas order; the card decides for the picked one (default: first)
-  const waitingGates = (workflow?.nodes || []).filter((n) => activeRun?.nodes[n.id]?.status === 'waiting_approval');
+  const runWorkflow = activeRun?.workflow ?? workflow;
+  // Keep approval in the order of the workflow that started this run.
+  const waitingGates = (runWorkflow?.nodes || []).filter((n) => activeRun?.nodes[n.id]?.status === 'waiting_approval');
   const approvalGateId =
     waitingGates.find((g) => g.id === pickedGateId)?.id ?? waitingGates[0]?.id ?? null;
   const isRunning = activeRun?.status === 'running';
@@ -4628,10 +4747,10 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-ink btn-sm"
-                      disabled={!input.trim() && pendingAttachments.length === 0}
+                      disabled={preflightBusy !== null || (!input.trim() && pendingAttachments.length === 0)}
                       onClick={() => {
                         setShowWorkflowPicker(false);
-                        void handleSend('workflow');
+                        void handleRunWorkflow();
                       }}
                     >
                       <Play size={11} />
@@ -5163,13 +5282,25 @@ export const App: React.FC = () => {
               theme={theme}
               isFullscreen={canvasFullscreen}
               onToggleFullscreen={() => setCanvasFullscreen((v) => !v)}
-              onClose={closeRightSplitPane}
+              onClose={() => {
+                closeWorkflowPreflight();
+                closeRightSplitPane();
+              }}
               onSaveWorkflow={handleSaveWorkflow}
               onSaveNode={handleSaveNode}
               onApplyTemplate={handleApplyWorkflowTemplate}
               onSaveAsTemplate={handleSaveAsWorkflowTemplate}
               onCreateBlankCanvas={handleCreateBlankCanvas}
               onImportWorkflow={handleImportWorkflow}
+              preflight={preflight}
+              showPreflight={showPreflight}
+              preflightBusy={preflightBusy}
+              preflightError={preflightError}
+              runPending={pendingWorkflowRun !== null && pendingWorkflowRun.roomId === activeRun?.id}
+              onPreflight={(live) => void runWorkflowPreflight(live)}
+              onClosePreflight={closeWorkflowPreflight}
+              onContinueWorkflow={continueWorkflowRun}
+              onSetFallback={(id, memberId) => void handleSetWorkflowFallback(id, memberId)}
               onDeleteTemplate={handleDeleteWorkflowTemplate}
               onAutoAssignModels={handleAutoAssignWorkflowModels}
               onGenerateWorkflow={handleGenerateWorkflowFromPrompt}
@@ -5177,7 +5308,7 @@ export const App: React.FC = () => {
               aiGeneratorOptions={wfAiGeneratorOptions}
               aiGeneratorId={wfAiGeneratorId}
               onChangeAiGeneratorId={handleChangeWfAiGeneratorId}
-              onRunWorkflow={(promptText, dryRun) => void handleSend('workflow', promptText, dryRun)}
+              onRunWorkflow={(promptText, dryRun) => void handleRunWorkflow(promptText, dryRun)}
               onAbortWorkflow={handleAbort}
               onRerunFromNode={handleRerunFromNode}
               onOpenApproval={() => setShowApproval(true)}
@@ -5290,7 +5421,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   const g = paidGuard;
                   setPaidGuard(null);
-                  void handleSend(g.mode, g.overrideContent, g.dryRun, true);
+                  void handleSend(g.mode, g.overrideContent, g.dryRun, true, g.workflowRequest);
                 }}
               >
                 {paidGuard.mode === 'workflow' ? tr('确认运行', 'Run') : tr('确认发送', 'Send')}
@@ -5309,6 +5440,9 @@ export const App: React.FC = () => {
             setShowInvite(false);
             setShowProviders(true);
           }}
+          cliMembers={providers
+            .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
+            .map((p) => ({ id: p.id, name: p.shortName, ready: Boolean(providerHealth[p.id]?.installed) }))}
           onRenameAgent={handleRenameAgent}
           onDeleteAgent={handleDeleteAgent}
         />
@@ -5348,10 +5482,10 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showApproval && activeRun && workflow && (
+      {showApproval && activeRun && runWorkflow && (
         <ApprovalModal
           run={activeRun}
-          workflow={workflow}
+          workflow={runWorkflow}
           providers={combinedProviders}
           onClose={() => setShowApproval(false)}
           onSubmit={handleApproval}
@@ -5435,7 +5569,8 @@ export const App: React.FC = () => {
           onRunSchedule={handleRunSchedule}
           onInsertPrompt={(text, mode, sendImmediately) => {
             if (sendImmediately) {
-              void handleSend(mode || 'chat', text);
+              if (mode === 'workflow') void handleRunWorkflow(text);
+              else void handleSend('chat', text);
             } else {
               setInput(text);
               requestAnimationFrame(() => textareaRef.current?.focus());

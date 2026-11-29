@@ -34,6 +34,22 @@ describe('workflow import', () => {
     assert.deepEqual(r.warnings, []);
   });
 
+  test('wrapped templates must contain a node array', () => {
+    for (const data of [{ workflow: { nodes: {} } }, { templates: [{ workflow: { name: 'Missing nodes' } }] }]) {
+      const result = parseWorkflowImport(JSON.stringify(data));
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.error, /没有 nodes/);
+    }
+  });
+
+  test('cyclic and self-referencing dependency lists cannot be imported', () => {
+    for (const nodes of [[llm('a', '', ['b']), llm('b', '', ['a'])], [llm('a', '', ['a'])]]) {
+      const result = parseWorkflowImport(wf([input, ...nodes]));
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.error, /循环/);
+    }
+  });
+
   test('links to missing nodes are dropped with a warning; no input node is flagged', () => {
     const r = parseWorkflowImport(wf([llm('a', '', ['ghost'])]));
     assert.ok(r.ok);

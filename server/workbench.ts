@@ -9,6 +9,7 @@ import type {
   WorkbenchPlugin,
 } from '../shared/types.js';
 import { runShellCommand } from './cliRunner.js';
+import { probePlugin } from './mcpProbe.js';
 import { listRuns, loadWorkbench, saveWorkbench } from './store.js';
 
 const execFileAsync = promisify(execFile);
@@ -45,7 +46,9 @@ export function buildGlobalWorkbenchContext(memberId?: string): string {
     );
   }
 
-  const enabledPlugins = wb.plugins.filter((p) => p.enabled);
+  // MCP servers are handed to Claude / Codex as real tools (see mcpAttach); listing them here as text
+  // would only tell other members about tools they cannot call.
+  const enabledPlugins = wb.plugins.filter((p) => p.enabled && p.kind !== 'mcp_stdio' && p.kind !== 'mcp_http');
   if (enabledPlugins.length > 0) {
     sections.push(
       '【工作台已启用插件 / MCP 工具】\n' +
@@ -86,19 +89,16 @@ export async function testWorkbenchPlugin(
       };
     }
 
-    if (plugin.kind === 'mcp_stdio') {
-      const bin = (plugin.command || '').trim();
-      if (!bin) {
+    if (plugin.kind === 'mcp_stdio' || plugin.kind === 'mcp_http') {
+      if (plugin.kind === 'mcp_stdio' && !(plugin.command || '').trim()) {
         return { ok: false, latencyMs: 0, message: '请先填写 MCP 启动命令（如 npx / node / uvx）' };
       }
-      const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
-      const { stdout } = await execFileAsync(lookupCmd, [bin], { timeout: 6000 });
-      const resolved = stdout.trim().split(/\r?\n/)[0] || bin;
-      return {
-        ok: true,
-        latencyMs: Date.now() - start,
-        message: `启动命令可用：${resolved}`,
-      };
+      if (plugin.kind === 'mcp_http' && !(plugin.url || '').trim()) {
+        return { ok: false, latencyMs: 0, message: '请先填写 MCP 服务器地址' };
+      }
+      // a real handshake: start it / call it and list its tools
+      const r = await probePlugin(plugin, cwd);
+      return { ok: r.ok, latencyMs: r.ms, message: r.message };
     }
 
     // mcp_http or webhook

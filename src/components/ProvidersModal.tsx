@@ -111,7 +111,8 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
         steps: [
           '点击下方「终端运行」先安装 Claude Code CLI（需本机已装 Node.js / npm）。',
           '点击登录行的「终端运行」，在弹出的窗口中按提示打开浏览器完成 Claude Pro / Max 授权。',
-          '授权完成后回到这里点「刷新状态」，看到绿色「CLI 已就绪」再点底部保存。',
+          '授权完成后回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
+          '完成：输入框下面会出现 Claude，直接 @Claude 就能用。不用再走「邀请入群」（那是给没有命令行的桌面应用用的）。',
         ],
       };
     }
@@ -156,9 +157,10 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
           model: 'gpt-4o',
         },
         steps: [
-          '点击安装行的「终端运行」安装 OpenAI Codex CLI。',
-          '点击登录行的「终端运行」用 ChatGPT Plus / Pro 订阅账号完成授权。',
-          '回到这里点「刷新状态」，确认绿色「CLI 已就绪」后保存。',
+          '点「安装」行的「终端运行」安装 Codex 命令行（需要本机有 Node.js / npm）。',
+          '点「登录」行的「终端运行」，用 ChatGPT 账号（Plus / Pro / Team 等）授权；在终端输入 codex login status，看到 Logged in 就是登录好了。',
+          '回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
+          '完成：输入框下面会出现 Codex，直接 @Codex 就能用。不用再走「邀请入群」（那是给没有命令行的桌面应用用的）。',
         ],
       };
     }
@@ -1153,6 +1155,21 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                             <RefreshCw size={11} className={checking ? 'spin' : ''} />
                             <span>{tr('刷新状态', 'Refresh')}</span>
                           </button>
+                          {h?.installed && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={testState?.testing}
+                              title={tr(
+                                '真实调用一次：发一句「回复 OK」，确认已登录、能回复。会用掉很少一点订阅额度。',
+                                'One real call ("reply OK") to confirm it is signed in and answers. Uses a little quota.',
+                              )}
+                              onClick={() => void handleTestApi(p)}
+                            >
+                              <PlugZap size={11} />
+                              <span>{testState?.testing ? tr('测试中…', 'Testing…') : tr('测一下', 'Try it')}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1161,6 +1178,10 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                           <li key={si}>{s}</li>
                         ))}
                       </ol>
+
+                      {testState && !testState.testing && (
+                        <div className={`provider-cli-test ${testState.ok ? 'is-ok' : 'is-fail'}`}>{testState.message}</div>
+                      )}
 
                       {(p.installCmd || p.loginCmd) && (
                         <div className="provider-cmd-list">

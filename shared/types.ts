@@ -331,6 +331,8 @@ export interface WorkflowRun {
   createdAt: string;
   updatedAt: string;
   nodes: Record<string, NodeExecutionState>;
+  /** Workflow used by this run. Older saved runs may not have a snapshot. */
+  workflow?: WorkflowDefinition;
   messages: ChatMessage[];
   materials?: TaskMaterial[];
   events: RunEvent[];
@@ -355,6 +357,8 @@ export interface ChatSendPayload {
   targetProviderIds?: string[];
   mode?: 'chat' | 'workflow';
   workflowTemplateId?: string;
+  /** Run this snapshot, for example when it has already passed preflight. */
+  workflow?: WorkflowDefinition;
   executionMode?: ExecutionMode;
   repoPath?: string;
   /** Max AI-to-AI @mention auto-relay rounds: 0 = off, >0 = N rounds, -1 = unlimited */
@@ -446,6 +450,14 @@ export interface WorkbenchPlugin {
   command?: string;
   args?: string[];
   url?: string;
+  /** MCP (local command): environment variables for the server, e.g. an access token */
+  env?: Record<string, string>;
+  /** MCP (HTTP): request headers, e.g. Authorization */
+  headers?: Record<string, string>;
+  /** MCP (HTTP): streamable HTTP (default) or the older SSE transport */
+  transport?: 'http' | 'sse';
+  /** where it came from: a catalog id, or paste / codex / claude / cursor … */
+  source?: string;
   lastTestOk?: boolean;
   lastTestMessage?: string;
   lastTestedAt?: string;
@@ -494,4 +506,41 @@ export interface WorkbenchConfig {
   knowledge: KnowledgeDoc[];
   templates: WorkflowTemplate[];
   schedules: ScheduledTask[];
+}
+
+/** Pre-run check of a workflow: can every step reach its member? */
+export type PreflightLevel = 'ok' | 'warn' | 'error';
+
+export interface PreflightMember {
+  /** member id, plus `@model` when a node asks for a specific model */
+  key: string;
+  memberId: string;
+  model?: string;
+  name: string;
+  kind: 'cli' | 'api' | 'agent' | 'missing';
+  level: PreflightLevel;
+  /** one line: what was found */
+  summary: string;
+  /** real call result (only when a live test was asked for) */
+  live?: { ok: boolean; ms: number; message: string };
+}
+
+export interface PreflightNode {
+  nodeId: string;
+  title: string;
+  level: PreflightLevel;
+  problems: string[];
+  /** member keys this step relies on (main, second member, fallback) */
+  memberKeys: string[];
+  /** a model step with no fallback member while its member is not fully OK */
+  suggestFallback?: boolean;
+}
+
+export interface PreflightReport {
+  checkedAt: string;
+  live: boolean;
+  level: PreflightLevel;
+  workflowProblems: Array<{ level: PreflightLevel; text: string }>;
+  nodes: PreflightNode[];
+  members: PreflightMember[];
 }

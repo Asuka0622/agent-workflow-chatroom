@@ -17,6 +17,11 @@ import type {
 } from '../shared/types.js';
 import { estimateTextTokens } from './tokenEstimator.js';
 
+/** The app's data folder (for files other modules keep next to the data, e.g. generated MCP configs). */
+export function dataDirPath(): string {
+  return getDataDir();
+}
+
 function getDataDir(): string {
   return process.env.AGENT_WORKFLOW_DATA_DIR
     ? path.resolve(process.env.AGENT_WORKFLOW_DATA_DIR)

@@ -2,7 +2,7 @@ import { delay, node, reqNode, statusClock, tmpRoot, waitForRun } from './helper
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { WorkflowNodeConfig } from '../shared/types.js';
-import { engine } from '../server/engine.js';
+import { engine, WorkflowEngine } from '../server/engine.js';
 import { loadWorkflow, saveWorkflow } from '../server/store.js';
 
 /** Save `nodes` as the workflow and start a run. Mock mode speeds delays up 5x (1s → 200ms). */
@@ -14,6 +14,78 @@ function start(nodes: WorkflowNodeConfig[], executionMode: 'mock' | 'real' = 'mo
 }
 
 const finished = (r: { status: string }) => r.status === 'completed' || r.status === 'failed';
+
+describe('workflow run snapshots', () => {
+  test('approval, rerun and export use the saved graph after opening another template', async () => {
+    const { id, get, clock } = start([
+      reqNode(),
+      node('gate', 'human_gate', ['user_requirement']),
+      delay('original_step', ['gate'], 1),
+    ]);
+    clock.stop();
+    await waitForRun(get, (r) => r.status === 'waiting_approval');
+    saveWorkflow({ ...loadWorkflow(), id: 'other-template', nodes: [reqNode(), delay('other_step', ['user_requirement'], 1)] });
+
+    const restarted = new WorkflowEngine();
+    restarted.submitApproval(id, { decision: 'approved', nodeId: 'gate' });
+    const getReloaded = () => restarted.getRun(id);
+    const completed = await waitForRun(getReloaded, finished);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.nodes.original_step.status, 'completed');
+    assert.equal(completed.nodes.other_step, undefined);
+    assert.match(restarted.exportMarkdown(id), /### original_step/);
+    assert.doesNotMatch(restarted.exportMarkdown(id), /### other_step/);
+
+    await restarted.rerunFromNode(id, 'original_step');
+    const rerun = await waitForRun(getReloaded, finished);
+    assert.equal(rerun.status, 'completed');
+    assert.match(rerun.nodes.original_step.logs.join('\n'), /已重置节点/);
+  });
+
+  test('chat launch runs the first executable node even without an input node', async () => {
+    const workflow = { ...loadWorkflow(), nodes: [delay('first_step', [], 1), delay('second_step', ['first_step'], 1)], edges: [] };
+    const room = engine.createAndStartRun({ repoPath: tmpRoot, executionMode: 'mock', startWorkflow: false });
+    await engine.sendChatMessage(room.id, { mode: 'workflow', content: 'test', workflow });
+    const run = await waitForRun(() => engine.getRun(room.id), finished);
+    assert.equal(run.status, 'completed');
+    assert.match(run.nodes.first_step.output, /延时/);
+    assert.equal(run.nodes.second_step.status, 'completed');
+    assert.equal(run.requirement, 'test');
+    assert.notEqual(loadWorkflow().nodes[0].id, 'first_step', 'the run does not replace the current template');
+  });
+
+  test('direct launch seeds the input node by kind instead of a hard-coded ID', async () => {
+    const { get, clock } = start([
+      { ...reqNode(), id: 'imported_input' },
+      delay('after_input', ['imported_input'], 1),
+    ]);
+    clock.stop();
+    const run = await waitForRun(get, finished);
+    assert.equal(run.status, 'completed');
+    assert.equal(run.nodes.imported_input.output, 'test');
+    assert.equal(run.nodes.user_requirement, undefined);
+  });
+
+  test('a saved graph with cyclic dependencies reaches a failed state with an explanation', async () => {
+    const { get, clock } = start([reqNode(), delay('cycle_a', ['cycle_b'], 1), delay('cycle_b', ['cycle_a'], 1)]);
+    clock.stop();
+    const run = await waitForRun(get, finished);
+    assert.equal(run.status, 'failed');
+    assert.match(run.events.at(-1)?.message || '', /依赖关系.*cycle_a.*cycle_b/);
+  });
+
+  test('restarting a running room replaces the graph after its old steps have stopped', async () => {
+    const { id, get, clock } = start([reqNode(), delay('old_step', ['user_requirement'], 10)]);
+    clock.stop();
+    await waitForRun(get, (r) => r.nodes.old_step.status === 'running');
+    const workflow = { ...loadWorkflow(), nodes: [reqNode(), delay('new_step', ['user_requirement'], 1)] };
+    await engine.sendChatMessage(id, { mode: 'workflow', content: 'new request', workflow });
+    const run = await waitForRun(get, finished);
+    assert.equal(run.status, 'completed');
+    assert.equal(run.nodes.old_step, undefined);
+    assert.equal(run.nodes.new_step.status, 'completed');
+  });
+});
 
 describe('event-driven scheduler', () => {
   test('a fast branch moves on without waiting for a slow sibling; joins wait for both', async () => {

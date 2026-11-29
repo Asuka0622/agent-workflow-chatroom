@@ -21,6 +21,8 @@ import type {
 import { fetchProviderBalance } from './balance.js';
 import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
+import { preflightWorkflow } from './preflight.js';
+import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
   autoDetectCliTriggerForModel,
   checkAllEnvironment,
@@ -807,6 +809,11 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  // MCP servers already configured in Codex / Claude / Cursor / Gemini / VS Code on this machine
+  app.get('/api/workbench/mcp/discover', (_req, res) => {
+    res.json({ sources: discoverLocalMcpServers() });
+  });
+
   app.post('/api/workbench/plugins/:id/test', async (req, res) => {
     const wb = loadWorkbench();
     const idx = wb.plugins.findIndex((p) => p.id === req.params.id);
@@ -900,6 +907,22 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     } finally {
       req.off('close', onClose);
+    }
+  });
+
+  // Pre-run check: can every step reach its member? live = also send each member one tiny prompt
+  app.post('/api/workflow/preflight', async (req, res) => {
+    const ac = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
+    try {
+      const body = (req.body || {}) as { workflow?: WorkflowDefinition; repoPath?: string; live?: boolean };
+      const workflow = body.workflow && Array.isArray(body.workflow.nodes) ? body.workflow : loadWorkflow();
+      const report = await preflightWorkflow(workflow, { repoPath: body.repoPath, live: Boolean(body.live), signal: ac.signal });
+      if (!res.writableEnded) res.json({ report });
+    } catch (err) {
+      if (!res.writableEnded) res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1035,14 +1058,14 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
-  app.post('/api/runs/:id/rerun', (req, res) => {
+  app.post('/api/runs/:id/rerun', async (req, res) => {
     try {
       const { nodeId } = req.body as { nodeId?: string };
       if (!nodeId) {
         res.status(400).json({ error: '请提供 nodeId' });
         return;
       }
-      const run = engine.rerunFromNode(req.params.id, nodeId);
+      const run = await engine.rerunFromNode(req.params.id, nodeId);
       res.json({ run });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

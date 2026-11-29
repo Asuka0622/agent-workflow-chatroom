@@ -6,6 +6,7 @@ import type {
   CreateRunPayload,
   MemberQuotaConfig,
   MemberUsageRecord,
+  PreflightReport,
   ProviderConfig,
   ProviderHealth,
   WorkbenchConfig,
@@ -175,6 +176,22 @@ export const api = {
     request<{ run: WorkflowRun }>(`/api/runs/${id}/nodes/${encodeURIComponent(nodeId)}/worktree/${action}`, {
       method: 'POST',
     }),
+
+  preflightWorkflow: (payload: { workflow: WorkflowDefinition; repoPath?: string; live?: boolean }) =>
+    request<{ report: PreflightReport }>('/api/workflow/preflight', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  discoverMcp: () =>
+    request<{
+      sources: Array<{
+        source: string;
+        file: string;
+        servers: import('../shared/mcpImport').McpServerDraft[];
+        errors: string[];
+      }>;
+    }>('/api/workbench/mcp/discover'),
 
   getMessageWorktreeDiff: (id: string, msgId: string) =>
     request<{ diff: string }>(`/api/runs/${id}/messages/${encodeURIComponent(msgId)}/worktree/diff`),

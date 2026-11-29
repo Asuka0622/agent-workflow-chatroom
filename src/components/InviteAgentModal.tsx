@@ -28,6 +28,8 @@ interface InviteAgentModalProps {
   agents: ConnectedAgent[];
   onClose: () => void;
   onOpenProviders?: () => void;
+  /** subscription CLI members (Claude, Codex…): they join by themselves once installed and signed in */
+  cliMembers?: Array<{ id: string; name: string; ready: boolean }>;
   onRenameAgent: (
     id: string,
     payload: {
@@ -47,6 +49,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   agents,
   onClose,
   onOpenProviders,
+  cliMembers,
   onRenameAgent,
   onDeleteAgent,
 }) => {
@@ -261,6 +264,32 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {cliMembers && cliMembers.length > 0 && (
+            <div className="invite-cli-note">
+              <div className="invite-cli-note-text">
+                <strong>{tr('Claude、Codex 这类有官方命令行的，不用在这里邀请。', 'Claude, Codex and other official CLIs need no invite.')}</strong>
+                <span>
+                  {tr(
+                    '在「模型池」装好、登录后，它们会自动出现在输入框下面的成员里，直接 @ 就能用。这个窗口是给没有命令行的桌面应用（WorkBuddy、Cursor 等）用的。',
+                    'Install and sign in under Model Pool and they appear under the composer; just @ them. This window is for desktop apps without a CLI.',
+                  )}
+                </span>
+                <div className="invite-cli-chips">
+                  {cliMembers.map((m) => (
+                    <span key={m.id} className={`invite-cli-chip ${m.ready ? 'is-ready' : ''}`}>
+                      {m.ready ? '●' : '○'} {m.name} {m.ready ? tr('已就绪', 'ready') : tr('未检测到', 'not found')}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              {onOpenProviders && (
+                <button type="button" className="btn btn-sm" onClick={onOpenProviders}>
+                  {tr('去模型池', 'Model Pool')}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Step 1: Pick Scenario */}
           <div className="invite-scenario-grid" role="tablist" aria-label={tr('选择接入场景', 'Select connection mode')}>
             <button
