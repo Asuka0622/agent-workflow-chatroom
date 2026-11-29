@@ -29,6 +29,8 @@ interface ProvidersModalProps {
   providers: ProviderConfig[];
   onClose: () => void;
   onOpenInvite?: () => void;
+  /** open the user guide at the platform-rules tab */
+  onOpenRules?: () => void;
   onSaved: (updated: ProviderConfig[]) => void;
 }
 
@@ -431,6 +433,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   providers,
   onClose,
   onOpenInvite,
+  onOpenRules,
   onSaved,
 }) => {
   const { isEn, tr } = useI18n();
@@ -654,6 +657,11 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
               {tr(
                 '每个模型可自由切换「订阅制本地 CLI」或「API 直连（OpenAI 兼容 / Anthropic / Gemini）」，所有密钥仅保存在本机。',
                 'Switch any model between Local Subscription CLI and Direct API (OpenAI-compat / Anthropic / Gemini). Keys stay local.',
+              )}
+              {onOpenRules && (
+                <button type="button" className="guide-inline-link" onClick={onOpenRules}>
+                  {tr('各平台的订阅 / API 使用规则 →', 'Each platform’s rules for subscriptions / APIs →')}
+                </button>
               )}
             </div>
           </div>

@@ -4,6 +4,8 @@
 
 Bring **Claude**, **DeepSeek**, **Doubao**, **Gemini / Antigravity (`agy`)**, **Codex / GPT**, **Ollama**, **WorkBuddy**, and **AWS Quick** into one unified local multi-agent studio — `@mention` models in parallel, let them auto-relay or debate, orchestrate 12-node visual DAG workflows with real-time progress HUDs, inspect/edit local workspace code & Git diffs side-by-side, and keep GUI agents responsive with **0-token keep-alive long-polling**, **built-in MCP**, or **single-turn folder File-Bridge**.
 
+> **Before connecting subscriptions:** read [使用说明与平台规则 / Usage & platform rules](docs/USAGE.md) — which subscriptions and CLIs may be driven by a local tool like this, and how to stay within each vendor's terms (Antigravity and some coding plans forbid automated use).
+
 ---
 
 ## What's New (Latest Update)

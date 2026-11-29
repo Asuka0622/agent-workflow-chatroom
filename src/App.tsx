@@ -77,6 +77,7 @@ import {
   type MemberPresence,
 } from './components/MemberProfileModal';
 import { ProvidersModal } from './components/ProvidersModal';
+import { GuideModal, type GuideTab } from './components/GuideModal';
 import {
   TaskWorkspaceDrawer,
   type WorkspaceTab,
@@ -232,6 +233,8 @@ export const App: React.FC = () => {
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [inlineFeedback, setInlineFeedback] = useState('');
   const [pickedGateId, setPickedGateId] = useState<string | null>(null);
+  // user guide (getting started, connecting models, platform rules); holds the tab to open
+  const [guideTab, setGuideTab] = useState<GuideTab | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
@@ -2859,6 +2862,10 @@ export const App: React.FC = () => {
             <Settings2 size={14} />
             <span>{tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')}</span>
           </button>
+          <button type="button" className="sidebar-ghost-btn" onClick={() => setGuideTab('start')}>
+            <BookOpen size={14} />
+            <span>{tr('使用说明与平台规则', 'Guide & Platform Rules')}</span>
+          </button>
         </div>
       </aside>
       </div>
@@ -5117,6 +5124,8 @@ export const App: React.FC = () => {
 
       {toast && <div className="toast">{toast}</div>}
 
+      {guideTab && <GuideModal initialTab={guideTab} onClose={() => setGuideTab(null)} />}
+
       {paidGuard && (
         <div className="modal-backdrop" onClick={() => setPaidGuard(null)}>
           <div
@@ -5175,7 +5184,10 @@ export const App: React.FC = () => {
                 {tr(
                   '确认后，这个会话在同样或更低的设置下不再提示。',
                   'After you confirm, this room will not ask again at the same or a lower setting.',
-                )}
+                )}{' '}
+                <button type="button" className="guide-inline-link" onClick={() => setGuideTab('rules')}>
+                  {tr('各平台使用规则', 'Platform rules')}
+                </button>
               </p>
             </div>
             <div className="modal-footer">
@@ -5238,6 +5250,7 @@ export const App: React.FC = () => {
             setShowProviders(false);
             setShowInvite(true);
           }}
+          onOpenRules={() => setGuideTab('rules')}
           onSaved={(updated) => {
             setProviders(updated);
             void refreshProviderHealth();
