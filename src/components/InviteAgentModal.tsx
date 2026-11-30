@@ -18,7 +18,8 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { AgentTrigger, ConnectedAgent } from '../../shared/types';
+import { CLI_MODEL_SOURCES } from '../../shared/providerModels';
+import type { AgentTrigger, ConnectedAgent, ModelPickerSource } from '../../shared/types';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { MemberAvatar } from './MemberAvatar';
@@ -28,7 +29,8 @@ interface InviteAgentModalProps {
   agents: ConnectedAgent[];
   onClose: () => void;
   onOpenProviders?: () => void;
-  onOpenCodexModels?: () => void;
+  onOpenModels?: (source: ModelPickerSource) => void;
+  configuredModelSources?: ModelPickerSource[];
   /** subscription CLI members (Claude, Codex…): they join by themselves once installed and signed in */
   cliMembers?: Array<{ id: string; name: string; ready: boolean }>;
   onRenameAgent: (
@@ -50,7 +52,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   agents,
   onClose,
   onOpenProviders,
-  onOpenCodexModels,
+  onOpenModels,
+  configuredModelSources = [],
   cliMembers,
   onRenameAgent,
   onDeleteAgent,
@@ -267,14 +270,14 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {(Boolean(cliMembers?.length) || onOpenCodexModels) && (
+          {(Boolean(cliMembers?.length) || onOpenModels) && (
             <div className="invite-cli-note">
               <div className="invite-cli-note-text">
-                <strong>{tr('接入订阅命令行成员', 'Add members from subscription CLIs')}</strong>
+                <strong>{tr('按模型入群', 'Add models to chat')}</strong>
                 <span>
                   {tr(
-                    'Codex 登录后勾选要入群的模型。其他厂商可在模型池填写具体模型 ID，每个配置作为独立成员。',
-                    'After signing in to Codex, select models to add. For other providers, enter a model ID in Model Pool to add a separate member.',
+                    '从已安装的 CLI 或已保存的 API 连接选择模型，每个模型独立入群。',
+                    'Select models from an installed CLI or a saved API connection. Each model joins as a separate member.',
                   )}
                 </span>
                 <div className="invite-cli-chips">
@@ -286,11 +289,11 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                 </div>
               </div>
               <div className="invite-cli-actions">
-                {onOpenCodexModels && (
-                  <button type="button" className="btn btn-ink btn-sm" onClick={onOpenCodexModels}>
-                    {tr('选择 Codex 模型', 'Choose Codex models')}
+                {onOpenModels && [...CLI_MODEL_SOURCES, ...configuredModelSources].map((source) => (
+                  <button type="button" key={source.id} className="btn btn-sm" onClick={() => onOpenModels(source)}>
+                    {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
                   </button>
-                )}
+                ))}
                 {onOpenProviders && (
                   <button type="button" className="btn btn-sm" onClick={onOpenProviders}>
                     {tr('配置其他模型', 'Configure other models')}

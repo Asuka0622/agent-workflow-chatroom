@@ -1,4 +1,5 @@
 import type { ProviderConfig, TokenUsage } from '../shared/types.js';
+import { isLoopbackApi } from '../shared/providerModels.js';
 import type { RunCliResult } from './cliRunner.js';
 import { runProviderCli } from './cliRunner.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
@@ -22,7 +23,7 @@ async function runOpenAiCompatible(
   const model = (provider.model || '').trim();
   const apiKey = (provider.apiKey || '').trim();
   if (!model) throw new Error(`模型「${provider.shortName}」未填写模型名（如 deepseek-chat / gpt-4o）`);
-  if (!apiKey) throw new Error(`模型「${provider.shortName}」未填写 API Key`);
+  if (!apiKey && !isLoopbackApi(baseUrl)) throw new Error(`模型「${provider.shortName}」未填写 API Key`);
 
   const url = baseUrl.endsWith('/chat/completions')
     ? baseUrl
@@ -56,7 +57,7 @@ async function runOpenAiCompatible(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
     },
     body: JSON.stringify(reqBody),
     signal,
@@ -196,7 +197,7 @@ async function runGeminiApi(
   const baseUrl = normalizeBaseUrl(
     provider.apiBaseUrl || '',
     'https://generativelanguage.googleapis.com',
-  );
+  ).replace(/\/v1beta$/, '');
   const model = (provider.model || 'gemini-2.5-pro').trim();
   const apiKey = (provider.apiKey || '').trim();
   if (!apiKey) throw new Error(`模型「${provider.shortName}」未填写 Gemini API Key`);

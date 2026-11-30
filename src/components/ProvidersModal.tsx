@@ -21,8 +21,9 @@ import type {
   ProviderConfig,
   ProviderConnectionType,
   ProviderHealth,
+  ModelPickerSource,
 } from '../../shared/types';
-import { isCodexCliProvider, isCodexSetupProvider, providerMemberName, providerModelId } from '../../shared/providerModels';
+import { CLI_MODEL_SOURCES, configuredModelPickerSources, isCodexCliProvider, isCodexSetupProvider, isLoopbackApi, providerMemberName, providerModelId } from '../../shared/providerModels';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 
@@ -30,7 +31,7 @@ interface ProvidersModalProps {
   providers: ProviderConfig[];
   onClose: () => void;
   onOpenInvite?: () => void;
-  onOpenCodexModels?: () => void;
+  onOpenModels?: (source: ModelPickerSource) => void;
   /** open the user guide at the platform-rules tab */
   onOpenRules?: () => void;
   onSaved: (updated: ProviderConfig[]) => void;
@@ -84,6 +85,55 @@ const OPENAI_COMPAT_QUICK_FILLS: Array<{
     keyUrl: 'https://cloud.siliconflow.cn/account/ak',
   },
   {
+    label: '通义千问 · 阿里云百炼',
+    apiBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: '',
+    relayName: '阿里云百炼',
+    keyUrl: 'https://bailian.console.aliyun.com/',
+  },
+  {
+    label: '豆包 · 火山方舟',
+    apiBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: '',
+    relayName: '火山方舟',
+    keyUrl: 'https://console.volcengine.com/ark/',
+  },
+  {
+    label: 'Kimi API',
+    apiBaseUrl: 'https://api.moonshot.cn/v1',
+    model: '',
+    relayName: 'Kimi API',
+    keyUrl: 'https://platform.kimi.com/',
+  },
+  {
+    label: '智谱 GLM',
+    apiBaseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: '',
+    relayName: '智谱 GLM',
+    keyUrl: 'https://open.bigmodel.cn/',
+  },
+  {
+    label: 'xAI · Grok',
+    apiBaseUrl: 'https://api.x.ai/v1',
+    model: '',
+    relayName: 'xAI',
+    keyUrl: 'https://console.x.ai/',
+  },
+  {
+    label: 'Mistral',
+    apiBaseUrl: 'https://api.mistral.ai/v1',
+    model: '',
+    relayName: 'Mistral',
+    keyUrl: 'https://console.mistral.ai/',
+  },
+  {
+    label: 'Groq',
+    apiBaseUrl: 'https://api.groq.com/openai/v1',
+    model: '',
+    relayName: 'Groq',
+    keyUrl: 'https://console.groq.com/keys',
+  },
+  {
     label: '本机 Ollama（免 Key）',
     apiBaseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5-coder:14b',
@@ -114,7 +164,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
           '点击下方「终端运行」先安装 Claude Code CLI（需本机已装 Node.js / npm）。',
           '点击登录行的「终端运行」，在弹出的窗口中按提示打开浏览器完成 Claude Pro / Max 授权。',
           '授权完成后回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
-          '完成：输入框下面会出现 Claude，直接 @Claude 就能用。不用再走「邀请入群」（那是给没有命令行的桌面应用用的）。',
+          '登录后点击「选择 Claude Code 模型」，勾选要入群的模型，再按模型名 @。',
         ],
       };
     }
@@ -437,7 +487,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   providers,
   onClose,
   onOpenInvite,
-  onOpenCodexModels,
+  onOpenModels,
   onOpenRules,
   onSaved,
 }) => {
@@ -658,11 +708,6 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {onOpenCodexModels && (
-              <button type="button" className="btn btn-sm" onClick={onOpenCodexModels}>
-                <UserPlus size={13} /> {tr('选择 Codex 模型', 'Choose Codex models')}
-              </button>
-            )}
             <button className="btn btn-sm" onClick={runHealthCheck} disabled={checking}>
               <RefreshCw size={13} className={checking ? 'spin' : ''} />
               {checking ? tr('检测中...', 'Checking...') : tr('检测环境', 'Check Env')}
@@ -674,6 +719,15 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {onOpenModels && (
+            <div className="model-picker-sources" aria-label={tr('模型入群入口', 'Model entry points')}>
+              {[...CLI_MODEL_SOURCES, ...configuredModelPickerSources(providers)].map((source) => (
+                <button type="button" key={source.id} className="btn btn-sm" onClick={() => onOpenModels(source)}>
+                  <UserPlus size={13} /> {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
+                </button>
+              ))}
+            </div>
+          )}
           {/* 3-Way Onboarding & Shortcut Banner */}
           <div className="providers-onboarding-strip">
             <div className="providers-onboarding-copy">
@@ -777,7 +831,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             const isApi = connType !== 'cli';
             const h = healthMap.get(p.id);
             const testState = testResults[p.id];
-            const isLocalApi = isApi && /127\.0\.0\.1|localhost/i.test(p.apiBaseUrl || '');
+            const isLocalApi = p.connectionType === 'openai_api' && isLoopbackApi(p.apiBaseUrl);
             const apiReady = isApi && Boolean((p.apiKey?.trim() || isLocalApi) && p.model?.trim());
             const guide = getProviderGuide(p);
             const connLabelMap: Record<ProviderConnectionType, string> = isEn
@@ -931,7 +985,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                               key={qf.label}
                               type="button"
                               className="preset-chip"
-                              title={`填入 ${qf.apiBaseUrl} / ${qf.model}`}
+                              title={qf.model ? `填入 ${qf.apiBaseUrl} / ${qf.model}` : `填入 ${qf.apiBaseUrl}`}
                               onClick={() =>
                                 updateField(idx, {
                                   apiBaseUrl: qf.apiBaseUrl,

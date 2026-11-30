@@ -1,8 +1,10 @@
 import type {
+  AssistantState,
+  BriefingItem,
   ApprovalPayload,
   ChatAttachment,
   ChatSendPayload,
-  CodexCliModel,
+  ModelCatalog,
   ConnectedAgent,
   CreateRunPayload,
   MemberQuotaConfig,
@@ -29,17 +31,37 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+/** RINNE's state plus the member she currently talks through */
+export interface AssistantView {
+  state: AssistantState;
+  provider: { id: string; name: string } | null;
+}
+
 export const api = {
   getHealth: () =>
     request<{ ok: boolean; host: string; port: number; cwd: string }>('/api/health'),
 
+  getAssistant: () => request<AssistantView>('/api/assistant'),
+  saveAssistantSettings: (patch: { providerId?: string | null; briefing?: boolean }) =>
+    request<AssistantView>('/api/assistant/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  chatAssistant: (content: string) =>
+    request<AssistantView>('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ content }) }),
+  stopAssistant: () => request<{ stopped: boolean }>('/api/assistant/stop', { method: 'POST' }),
+  clearAssistantChat: () => request<AssistantView>('/api/assistant/turns', { method: 'DELETE' }),
+  addAssistantMemory: (text: string) =>
+    request<AssistantView>('/api/assistant/memories', { method: 'POST', body: JSON.stringify({ text }) }),
+  deleteAssistantMemory: (id: string) =>
+    request<AssistantView>(`/api/assistant/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getBriefing: (since: string) =>
+    request<{ items: BriefingItem[] }>(`/api/assistant/briefing?since=${encodeURIComponent(since)}`),
+
   getProviders: () => request<{ providers: ProviderConfig[] }>('/api/providers'),
 
-  getCodexModels: (signal?: AbortSignal) =>
-    request<{ models: Array<CodexCliModel & { joined: boolean }> }>('/api/providers/codex/models', { signal }),
+  getModelCatalog: (source: string, signal?: AbortSignal) =>
+    request<ModelCatalog>(`/api/providers/${encodeURIComponent(source)}/models`, { signal }),
 
-  joinCodexModels: (modelIds: string[]) =>
-    request<{ providers: ProviderConfig[]; memberIds: string[] }>('/api/providers/codex/models', {
+  joinModels: (source: string, modelIds: string[]) =>
+    request<{ providers: ProviderConfig[]; memberIds: string[] }>(`/api/providers/${encodeURIComponent(source)}/models`, {
       method: 'POST',
       body: JSON.stringify({ modelIds }),
     }),

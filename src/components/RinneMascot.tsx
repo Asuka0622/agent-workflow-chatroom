@@ -8,6 +8,10 @@ interface RinneMascotProps {
   state?: RinneState;
   /** Line shown in the speech bubble (dock variant only) */
   line?: string;
+  /** Click her to talk (opens the private chat) */
+  onClick?: () => void;
+  /** Something new for the user: a small dot on her */
+  badge?: boolean;
 }
 
 // Art lives in public/mascot (see docs/mascot/RINNE.md). Painted PNGs win over the vector SVGs from
@@ -44,7 +48,7 @@ export const RINNE_LINES_EN: Record<RinneState, string> = {
 
 const EYE_MOOD: Partial<Record<RinneState, EyeMood>> = { working: 'busy', approval: 'approval', error: 'error' };
 
-export const RinneMascot: React.FC<RinneMascotProps> = ({ variant, state = 'idle', line }) => {
+export const RinneMascot: React.FC<RinneMascotProps> = ({ variant, state = 'idle', line, onClick, badge }) => {
   const sources = candidates(variant, state);
   const pickSource = () => sources.find((s) => !failedSources.has(s)) || null;
   const [src, setSrc] = useState<string | null>(pickSource);
@@ -60,16 +64,32 @@ export const RinneMascot: React.FC<RinneMascotProps> = ({ variant, state = 'idle
   };
 
   return (
-    <div className={`rinne rinne-${variant} is-${state}`} aria-hidden="true">
+    <div
+      className={`rinne rinne-${variant} is-${state} ${onClick ? 'is-clickable' : ''}`}
+      aria-hidden={onClick ? undefined : true}
+    >
       {variant === 'dock' && line && (
-        <div className="rinne-bubble">
+        <div className="rinne-bubble" onClick={onClick}>
           <span className="rinne-bubble-tag">RINNE // {state.toUpperCase()}</span>
           <span className="rinne-bubble-text">{line}</span>
         </div>
       )}
       {/* The event-horizon eye sits behind her as a halo */}
       <EventHorizonEye className="rinne-halo" mood={EYE_MOOD[state] ?? 'idle'} />
-      <div className="rinne-figure">
+      <div
+        className="rinne-figure"
+        role={onClick ? 'button' : undefined}
+        tabIndex={onClick ? 0 : undefined}
+        title={onClick ? '和环音聊天' : undefined}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (onClick && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+      >
+        {badge && <span className="rinne-badge" />}
         {src ? (
           <img key={src} className="rinne-img" src={src} alt="" draggable={false} onError={handleError} />
         ) : (

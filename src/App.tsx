@@ -49,11 +49,13 @@ import {
 } from 'lucide-react';
 import type {
   ApprovalPayload,
+  BriefingItem,
   ChatAttachment,
   ChatMessage,
   ConnectedAgent,
   MemberQuotaConfig,
   MemberUsageRecord,
+  ModelPickerSource,
   ProviderConfig,
   ProviderHealth,
   PreflightReport,
@@ -65,7 +67,7 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types';
-import { isCodexSetupName, isCodexSetupProvider, providerModelId } from '../shared/providerModels';
+import { configuredModelPickerSources, isCodexSetupName, isCodexSetupProvider, isLoopbackApi, providerModelId } from '../shared/providerModels';
 import {
   getNativeThinkingOptions,
   getThinkingFullLabel,
@@ -82,7 +84,7 @@ import {
   type MemberPresence,
 } from './components/MemberProfileModal';
 import { ProvidersModal } from './components/ProvidersModal';
-import { CodexModelsModal } from './components/CodexModelsModal';
+import { ModelPickerModal } from './components/ModelPickerModal';
 import { GuideModal, type GuideTab } from './components/GuideModal';
 import {
   TaskWorkspaceDrawer,
@@ -99,6 +101,8 @@ import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
 import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './components/RinneMascot';
+import { RinneAssistant } from './components/RinneAssistant';
+import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
 import { JournalCover, type CoverIssue, type CoverStep } from './components/JournalCover';
 import {
@@ -221,6 +225,12 @@ export const App: React.FC = () => {
 
   // Mascot (Rinne) visibility, remembered across sessions
   const [showRinne, setShowRinne] = useState(() => localStorage.getItem('ag_rinne_visible') !== '0');
+  // RINNE as an assistant: her private chat, what she is doing, and what the user missed while away
+  const [rinneOpen, setRinneOpen] = useState(false);
+  const [rinneView, setRinneView] = useState<AssistantView | null>(null);
+  const [rinneBusy, setRinneBusy] = useState(false);
+  const [rinneTyping, setRinneTyping] = useState(false);
+  const [rinneBriefing, setRinneBriefing] = useState<BriefingItem[]>([]);
 
   const [workflow, setWorkflow] = useState<WorkflowDefinition | null>(null);
   const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowPresetTemplate[]>([]);
@@ -323,7 +333,7 @@ export const App: React.FC = () => {
   const [showInvite, setShowInvite] = useState(false);
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
-  const [showCodexModels, setShowCodexModels] = useState(false);
+  const [modelPickerSource, setModelPickerSource] = useState<ModelPickerSource | null>(null);
   const [showApproval, setShowApproval] = useState(false);
   const [showThinkingMenu, setShowThinkingMenu] = useState(false);
   const [showQuickExtMenu, setShowQuickExtMenu] = useState(false);
@@ -432,6 +442,37 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem('ag_rinne_visible', showRinne ? '1' : '0');
   }, [showRinne]);
+
+  useEffect(() => {
+    if (rinneOpen && !rinneView) void api.getAssistant().then(setRinneView).catch(() => undefined);
+  }, [rinneOpen, rinneView]);
+
+  // Away and back: remember when the window was left; on return after a few minutes, ask what happened
+  useEffect(() => {
+    const AWAY_KEY = 'ag_rinne_left_at';
+    const AWAY_MIN_MS = 3 * 60_000;
+    const checkBack = () => {
+      const left = localStorage.getItem(AWAY_KEY);
+      localStorage.removeItem(AWAY_KEY);
+      if (!left || Date.now() - Date.parse(left) < AWAY_MIN_MS) return;
+      void api
+        .getBriefing(left)
+        .then(({ items }) => setRinneBriefing(items))
+        .catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') localStorage.setItem(AWAY_KEY, new Date().toISOString());
+      else checkBack();
+    };
+    const onLeave = () => localStorage.setItem(AWAY_KEY, new Date().toISOString());
+    checkBack(); // the app was closed and opened again
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onLeave);
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('ag_auto_relay_rounds', String(autoRelayRounds));
@@ -640,7 +681,8 @@ export const App: React.FC = () => {
     return providers.filter((p) => {
       if (isCodexSetupProvider(p)) return false;
       if (p.connectionType && p.connectionType !== 'cli') {
-        return Boolean(p.apiKey?.trim() && p.model?.trim());
+        const hasConnection = p.apiKey?.trim() || (p.connectionType === 'openai_api' && isLoopbackApi(p.apiBaseUrl));
+        return Boolean(hasConnection && p.model?.trim());
       }
       // Exclude unconfigured default powershell placeholder
       if (p.id === 'custom' && p.command.toLowerCase() === 'powershell') {
@@ -2228,8 +2270,19 @@ export const App: React.FC = () => {
             : activeRun?.status === 'completed'
               ? 'done'
               : 'idle';
-  const rinneLine =
-    rinneState === 'working' && workingCount > 0
+  const rinneMood: RinneState = rinneBusy
+    ? 'working'
+    : rinneTyping
+      ? 'listening'
+      : rinneBriefing.some((b) => b.level === 'action')
+        ? 'approval'
+        : rinneState;
+  const rinneMissed = rinneBriefing.length;
+  const rinneLine = rinneBusy
+    ? tr('让我看看……', 'Let me check…')
+    : rinneMissed && !rinneOpen
+      ? tr(`你不在的时候有 ${rinneMissed} 件事，点我看看`, `${rinneMissed} things happened while you were away — click me`)
+      : rinneState === 'working' && workingCount > 0
       ? isEn
         ? `Collaborating… (${workingCount} active)`
         : `正在协作中…（${workingCount} 位成员工作中）`
@@ -3310,6 +3363,8 @@ export const App: React.FC = () => {
             {isFreshRoom ? (
               <JournalCover
                 showRinne={showRinne}
+                onTalkToRinne={() => setRinneOpen((v) => !v)}
+                rinneBadge={rinneMissed > 0 && !rinneOpen}
                 runs={runs}
                 issue={coverIssue}
                 workflowName={workflow?.name || tr('多模型协作工作流', 'Multi-Agent Workflow')}
@@ -4114,7 +4169,15 @@ export const App: React.FC = () => {
             <CollabBar runId={activeRun.id} collab={activeRun.collab} onRun={setActiveRun} />
           )}
           <div className="studio-composer-card">
-            {showRinne && !isFreshRoom && <RinneMascot variant="dock" state={rinneState} line={rinneLine} />}
+            {showRinne && !isFreshRoom && (
+              <RinneMascot
+                variant="dock"
+                state={rinneMood}
+                line={rinneLine}
+                badge={rinneMissed > 0 && !rinneOpen}
+                onClick={() => setRinneOpen((v) => !v)}
+              />
+            )}
             <input
               ref={composerFileInputRef}
               type="file"
@@ -5536,9 +5599,10 @@ export const App: React.FC = () => {
             setShowInvite(false);
             setShowProviders(true);
           }}
-          onOpenCodexModels={() => {
+          configuredModelSources={configuredModelPickerSources(providers)}
+          onOpenModels={(source) => {
             setShowInvite(false);
-            setShowCodexModels(true);
+            setModelPickerSource(source);
           }}
           cliMembers={providers
             .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !isCodexSetupProvider(p) && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
@@ -5548,6 +5612,29 @@ export const App: React.FC = () => {
         />
       )}
 
+      {rinneOpen && (
+        <RinneAssistant
+          view={rinneView}
+          onView={setRinneView}
+          providers={providers}
+          briefing={rinneBriefing}
+          onDismissBriefing={() => setRinneBriefing([])}
+          onOpenRoom={(roomId) => {
+            const r = runs.find((x) => x.id === roomId);
+            if (!r) return;
+            setActiveRun(r);
+            if (r.repoPath) setRepoPath(r.repoPath);
+          }}
+          busy={rinneBusy}
+          onBusy={setRinneBusy}
+          onTyping={setRinneTyping}
+          onClose={() => {
+            setRinneOpen(false);
+            setRinneTyping(false);
+          }}
+          onToast={flash}
+        />
+      )}
       {showTroubleshoot && (
         <TroubleshootModal
           agents={connectedAgents}
@@ -5574,9 +5661,9 @@ export const App: React.FC = () => {
             setShowProviders(false);
             setShowInvite(true);
           }}
-          onOpenCodexModels={() => {
+          onOpenModels={(source) => {
             setShowProviders(false);
-            setShowCodexModels(true);
+            setModelPickerSource(source);
           }}
           onOpenRules={() => setGuideTab('rules')}
           onSaved={(updated) => {
@@ -5587,14 +5674,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showCodexModels && (
-        <CodexModelsModal
-          onClose={() => setShowCodexModels(false)}
+      {modelPickerSource && (
+        <ModelPickerModal
+          key={modelPickerSource.id}
+          source={modelPickerSource}
+          onClose={() => setModelPickerSource(null)}
           onJoined={(updated, memberIds) => {
             setProviders(updated);
-            setShowCodexModels(false);
+            setModelPickerSource(null);
             void refreshProviderHealth();
-            flash(tr(`已将 ${memberIds.length} 个 Codex 模型加入群聊`, `Added ${memberIds.length} Codex models`));
+            flash(tr(`已将 ${memberIds.length} 个 ${modelPickerSource.label} 模型加入群聊`, `Added ${memberIds.length} ${modelPickerSource.label} models`));
           }}
         />
       )}

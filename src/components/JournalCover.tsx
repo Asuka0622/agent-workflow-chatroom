@@ -36,6 +36,9 @@ interface JournalCoverProps {
   quickActions: QuickAction[];
   onOpenSteps: () => void;
   runs: WorkflowRun[];
+  /** click RINNE to talk to her */
+  onTalkToRinne?: () => void;
+  rinneBadge?: boolean;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -176,6 +179,8 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
   quickActions,
   onOpenSteps,
   runs,
+  onTalkToRinne,
+  rinneBadge,
 }) => {
   const { isEn, tr } = useI18n();
   const days = useDaily(runs);
@@ -186,7 +191,7 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
   return (
     <section className="jr-cover has-rinne">
       {showRinne ? (
-        <RinneMascot variant="hero" />
+        <RinneMascot variant="hero" onClick={onTalkToRinne} badge={rinneBadge} />
       ) : (
         <div className="rinne rinne-hero is-eye-only" aria-hidden="true">
           <EventHorizonEye className="rinne-halo" />

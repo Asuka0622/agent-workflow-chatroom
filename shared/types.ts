@@ -49,6 +49,7 @@ export interface ProviderConfig {
   shortName: string;
   displayNameOverride?: string;
   catalogLabel?: string;
+  catalogSourceId?: string;
   relayName?: string;
   avatar?: string;
   offline?: boolean;
@@ -90,11 +91,24 @@ export interface ProviderHealth {
   checkedAt: string;
 }
 
-export interface CodexCliModel {
+export interface ModelCatalogEntry {
   model: string;
   displayName: string;
   description: string;
   isDefault: boolean;
+}
+
+export type CodexCliModel = ModelCatalogEntry;
+
+export interface ModelPickerSource {
+  id: string;
+  label: string;
+}
+
+export interface ModelCatalog {
+  models: Array<ModelCatalogEntry & { joined: boolean }>;
+  allowManual: boolean;
+  notice?: string;
 }
 
 export interface WorkflowNodeConfig {
@@ -625,4 +639,39 @@ export interface CollabBranch {
   /** files the last "apply to workspace" could not merge cleanly */
   conflicts?: string[];
   updatedAt: string;
+}
+
+// ===== RINNE, the resident assistant (the mascot you can talk to) =====
+
+export interface AssistantMemory {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface AssistantTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  at: string;
+  status: 'done' | 'thinking' | 'error';
+  /** memories this reply added or removed, shown under it */
+  remembered?: string[];
+  forgotten?: string[];
+}
+
+export interface AssistantState {
+  /** member whose model RINNE talks with; empty = pick a sensible default */
+  providerId?: string;
+  /** greet the user with what happened while they were away (computed locally, no model call) */
+  briefing: boolean;
+  memories: AssistantMemory[];
+  turns: AssistantTurn[];
+}
+
+export interface BriefingItem {
+  roomId: string;
+  roomTitle: string;
+  level: 'info' | 'warn' | 'action';
+  text: string;
 }

@@ -1,20 +1,13 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
-import { isCodexCliProvider, isCodexSetupProvider, providerModelId } from '../shared/providerModels.js';
 import type { CodexCliModel, ProviderConfig } from '../shared/types.js';
 import { buildAugmentedEnv, resolveCommandPath } from './cliRunner.js';
+import { addModelMembers, cliModelSource, joinedModelIds } from './modelMembers.js';
 
-const CODEX_PROVIDER = DEFAULT_PROVIDERS.find((provider) => provider.id === 'codex')!;
 const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 const pendingCatalogs = new Map<string, Promise<CodexCliModel[]>>();
 
-export function codexCliCommand(providers: ProviderConfig[]): string {
-  const codex = providers.filter(isCodexCliProvider);
-  return (codex.find((provider) => provider.id === CODEX_PROVIDER.id) ?? codex[0] ?? CODEX_PROVIDER).command;
-}
-
-export function isCodexModelId(value: unknown): value is string {
+function isCodexModelId(value: unknown): value is string {
   return typeof value === 'string' && modelIdPattern.test(value);
 }
 
@@ -114,10 +107,7 @@ async function readCodexCliModels(command: string): Promise<CodexCliModel[]> {
 }
 
 export function joinedCodexModels(providers: ProviderConfig[]): Set<string> {
-  return new Set(
-    providers.filter((provider) => isCodexCliProvider(provider) && !provider.offline)
-      .flatMap((provider) => providerModelId(provider) || []),
-  );
+  return joinedModelIds(providers, cliModelSource(providers, 'codex'));
 }
 
 export function addCodexModelMembers(
@@ -126,46 +116,6 @@ export function addCodexModelMembers(
   selected: string[],
   command: string,
 ): { providers: ProviderConfig[]; memberIds: string[] } {
-  const byModel = new Map(models.map((model) => [model.model, model]));
-  const choices = [...new Set(selected)];
-  if (choices.length === 0 || choices.some((id) => !byModel.has(id))) {
-    throw new Error('所选模型不在当前 Codex 模型目录中，请刷新列表后重试。');
-  }
-
-  const next = providers.map((provider) =>
-    isCodexSetupProvider(provider)
-      ? { ...provider, offline: true }
-      : provider,
-  );
-  const usedIds = new Set(next.map((provider) => provider.id));
-  const memberIds: string[] = [];
-  for (const modelId of choices) {
-    const existing = next.findIndex((provider) => isCodexCliProvider(provider) && providerModelId(provider) === modelId);
-    if (existing !== -1) {
-      if (next[existing].offline) next[existing] = { ...next[existing], offline: false };
-      memberIds.push(next[existing].id);
-      continue;
-    }
-
-    const model = byModel.get(modelId)!;
-    const label = models.some((entry) => entry.model !== modelId && entry.displayName === model.displayName)
-      ? modelId : model.displayName;
-    const stem = `codex-model-${modelId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
-    let id = stem;
-    for (let suffix = 2; usedIds.has(id); suffix++) id = `${stem}-${suffix}`;
-    usedIds.add(id);
-    next.push({
-      ...CODEX_PROVIDER,
-      id,
-      name: label,
-      shortName: label,
-      catalogLabel: label,
-      connectionType: 'cli',
-      command,
-      args: [...CODEX_PROVIDER.args],
-      model: modelId,
-    });
-    memberIds.push(id);
-  }
-  return { providers: next, memberIds };
+  const source = cliModelSource(providers, 'codex');
+  return addModelMembers(providers, { ...source, base: { ...source.base, command } }, models, selected);
 }

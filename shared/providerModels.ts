@@ -1,4 +1,49 @@
-import type { ProviderConfig } from './types.js';
+import type { ModelPickerSource, ProviderConfig } from './types.js';
+
+export const CLI_MODEL_SOURCES = [
+  { id: 'codex', label: 'Codex', command: 'codex' },
+  { id: 'claude', label: 'Claude Code', command: 'claude' },
+  { id: 'antigravity', label: 'Antigravity', command: 'agy' },
+  { id: 'gemini-cli', label: 'Gemini CLI', command: 'gemini' },
+  { id: 'ollama', label: 'Ollama', command: 'ollama' },
+  { id: 'cursor', label: 'Cursor CLI', command: 'cursor-agent' },
+  { id: 'copilot', label: 'GitHub Copilot CLI', command: 'copilot' },
+  { id: 'opencode', label: 'OpenCode', command: 'opencode' },
+  { id: 'qwen-code', label: 'Qwen Code', command: 'qwen' },
+] as const;
+
+export type CliModelSourceId = (typeof CLI_MODEL_SOURCES)[number]['id'];
+
+export function isModelId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/-]{0,127}(?:\[1m\])?$/i.test(value);
+}
+
+export function matchesCliModelSource(source: (typeof CLI_MODEL_SOURCES)[number], command: string): boolean {
+  const name = cliCommandName(command);
+  return name === source.command || (source.id === 'cursor' && name === 'agent');
+}
+
+export function configuredModelPickerSources(providers: ProviderConfig[]): ModelPickerSource[] {
+  return providers
+    .filter((provider) => !provider.catalogSourceId || !providers.some((base) => base.id === provider.catalogSourceId))
+    .flatMap((provider) => {
+      const label = provider.relayName || provider.name || provider.shortName;
+      if (provider.connectionType && provider.connectionType !== 'cli') return [{ id: `api:${provider.id}`, label }];
+      if (provider.command && provider.modelFlag && !CLI_MODEL_SOURCES.some((source) => matchesCliModelSource(source, provider.command))) {
+        return [{ id: `cli:${provider.id}`, label }];
+      }
+      return [];
+    });
+}
+
+export function isLoopbackApi(baseUrl?: string): boolean {
+  try {
+    const url = new URL(baseUrl || '');
+    return ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
 
 export function cliCommandName(command: string): string {
   return command.trim().replace(/^"|"$/g, '').split(/[\\/]/).pop()!

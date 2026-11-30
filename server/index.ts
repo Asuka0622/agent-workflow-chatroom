@@ -19,10 +19,11 @@ import type {
   WorkflowRun,
 } from '../shared/types.js';
 import { fetchProviderBalance } from './balance.js';
-import { isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
+import { isCodexSetupName, isModelId, modelFromCliArgs } from '../shared/providerModels.js';
 import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
-import { addCodexModelMembers, codexCliCommand, isCodexModelId, joinedCodexModels, listCodexCliModels } from './codexModels.js';
+import { readModelCatalog, resolveModelSource } from './modelCatalog.js';
+import { addModelMembers, joinedModelIds } from './modelMembers.js';
 import { preflightWorkflow } from './preflight.js';
 import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
@@ -57,6 +58,17 @@ import {
   workbenchScheduler,
 } from './workbench.js';
 import { generateWorkflowFromPrompt } from './workflowGenerator.js';
+import {
+  addMemory,
+  assistantProvider,
+  buildBriefing,
+  chatWithAssistant,
+  clearConversation,
+  deleteMemory,
+  loadAssistant,
+  stopAssistant,
+  updateAssistantSettings,
+} from './assistant.js';
 
 export interface StartServerOptions {
   port?: number;
@@ -165,6 +177,57 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       return;
     }
     res.type('text/plain; charset=utf-8').send('chatroom CLI SKILL.md 未找到，请运行 chatroom --help');
+  });
+
+  // ===== RINNE, the resident assistant =====
+  const assistantView = (state = loadAssistant()) => {
+    const p = assistantProvider(state);
+    return { state, provider: p ? { id: p.id, name: p.shortName } : null };
+  };
+
+  app.get('/api/assistant', (_req, res) => {
+    res.json(assistantView());
+  });
+
+  app.put('/api/assistant/settings', (req, res) => {
+    const body = (req.body || {}) as { providerId?: string | null; briefing?: boolean };
+    res.json(assistantView(updateAssistantSettings(body)));
+  });
+
+  app.post('/api/assistant/chat', async (req, res) => {
+    try {
+      const content = String((req.body as { content?: string } | undefined)?.content || '');
+      res.json(assistantView(await chatWithAssistant(content, engine.listRuns())));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/assistant/stop', (_req, res) => {
+    res.json({ stopped: stopAssistant() });
+  });
+
+  app.delete('/api/assistant/turns', (_req, res) => {
+    res.json(assistantView(clearConversation()));
+  });
+
+  app.post('/api/assistant/memories', (req, res) => {
+    const text = String((req.body as { text?: string } | undefined)?.text || '');
+    if (!text.trim()) {
+      res.status(400).json({ error: '要记住什么？' });
+      return;
+    }
+    res.json(assistantView(addMemory(text)));
+  });
+
+  app.delete('/api/assistant/memories/:id', (req, res) => {
+    res.json(assistantView(deleteMemory(req.params.id)));
+  });
+
+  /** What happened since `since` (ISO time), worked out locally: no model call. */
+  app.get('/api/assistant/briefing', (req, res) => {
+    const since = String(req.query.since || '');
+    res.json({ items: loadAssistant().briefing ? buildBriefing(engine.listRuns(), since) : [] });
   });
 
   app.get('/api/agents', (_req, res) => {
@@ -667,28 +730,48 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ providers: loadProviders() });
   });
 
-  app.get('/api/providers/codex/models', async (_req, res) => {
+  app.get('/api/providers/:source/models', async (req, res) => {
     try {
-      const models = await listCodexCliModels(codexCliCommand(loadProviders()));
-      const joined = joinedCodexModels(loadProviders());
-      res.json({ models: models.map((model) => ({ ...model, joined: joined.has(model.model) })) });
+      const source = resolveModelSource(loadProviders(), req.params.source);
+      if (!source) {
+        res.status(404).json({ error: '找不到模型目录对应的连接。' });
+        return;
+      }
+      const catalog = await readModelCatalog(source);
+      const joined = joinedModelIds(loadProviders(), source);
+      res.json({
+        models: catalog.entries.map((model) => ({ ...model, joined: joined.has(model.model) })),
+        allowManual: catalog.allowManual,
+        notice: catalog.notice,
+      });
     } catch (err) {
       res.status(503).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.post('/api/providers/codex/models', async (req, res) => {
+  app.post('/api/providers/:source/models', async (req, res) => {
     const modelIds: unknown = req.body?.modelIds;
-    if (!Array.isArray(modelIds) || modelIds.length === 0 || !modelIds.every(isCodexModelId)) {
-      res.status(400).json({ error: '请选择至少一个有效的 Codex 模型。' });
+    if (!Array.isArray(modelIds) || modelIds.length === 0 || !modelIds.every(isModelId)) {
+      res.status(400).json({ error: '请选择至少一个有效的模型 ID。' });
       return;
     }
     try {
-      const command = codexCliCommand(loadProviders());
-      const models = await listCodexCliModels(command);
+      const source = resolveModelSource(loadProviders(), req.params.source);
+      if (!source) {
+        res.status(404).json({ error: '找不到模型目录对应的连接。' });
+        return;
+      }
+      const catalog = await readModelCatalog(source);
       const existing = loadProviders();
-      if (codexCliCommand(existing) !== command) throw new Error('Codex CLI 配置已更改，请刷新模型列表。');
-      const result = addCodexModelMembers(existing, models, modelIds, command);
+      const current = resolveModelSource(existing, req.params.source);
+      if (!current || current.base.command !== source.base.command ||
+          current.base.modelFlag !== source.base.modelFlag ||
+          current.base.apiBaseUrl !== source.base.apiBaseUrl || current.base.apiKey !== source.base.apiKey ||
+          current.base.connectionType !== source.base.connectionType) {
+        throw new Error('模型连接已更改，请刷新列表后重试。');
+      }
+      if (catalog.command) current.base.command = catalog.command;
+      const result = addModelMembers(existing, current, catalog.entries, modelIds, catalog.allowManual);
       saveProviders(result.providers);
       res.json({ memberIds: result.memberIds, providers: loadProviders() });
     } catch (err) {
