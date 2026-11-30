@@ -102,6 +102,7 @@ import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
 import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './components/RinneMascot';
 import { RinneAssistant } from './components/RinneAssistant';
+import { FoldableContent, groupReplies, ReplyGroup } from './components/ReplyGroup';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
 import { JournalCover, type CoverIssue, type CoverStep } from './components/JournalCover';
@@ -225,6 +226,55 @@ export const App: React.FC = () => {
 
   // Mascot (Rinne) visibility, remembered across sessions
   const [showRinne, setShowRinne] = useState(() => localStorage.getItem('ag_rinne_visible') !== '0');
+  // The main input box: drag its top edge for height, its sides for width; remembered, double-click resets
+  const [composerSize, setComposerSize] = useState<{ h?: number; w?: number }>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('ag_composer_size') || '{}') as { h?: number; w?: number };
+    } catch {
+      return {};
+    }
+  });
+  const composerCardRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    localStorage.setItem('ag_composer_size', JSON.stringify(composerSize));
+  }, [composerSize]);
+  const startComposerResize = (edge: 'top' | 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
+    const card = composerCardRef.current;
+    const area = textareaRef.current;
+    if (!card || !area) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startH = area.getBoundingClientRect().height;
+    const startW = card.getBoundingClientRect().width;
+    // room to the right of the card for the mascot, when she is shown
+    const dock = card.parentElement;
+    const maxW = Math.max(480, (dock?.clientWidth || window.innerWidth) - (showRinne ? 260 : 48));
+    const maxH = Math.max(120, Math.round(window.innerHeight * 0.6));
+    document.body.classList.add(edge === 'top' ? 'is-resizing-y' : 'is-resizing-x');
+    const onMove = (ev: PointerEvent) => {
+      if (edge === 'top') {
+        const h = Math.round(Math.min(maxH, Math.max(44, startH + (startY - ev.clientY))));
+        setComposerSize((s) => ({ ...s, h }));
+      } else {
+        // the card is centred, so a side moves both edges: double the pointer's travel
+        const dx = (ev.clientX - startX) * (edge === 'right' ? 2 : -2);
+        const w = Math.round(Math.min(maxW, Math.max(420, startW + dx)));
+        setComposerSize((s) => ({ ...s, w }));
+      }
+    };
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('is-resizing-y', 'is-resizing-x');
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  };
   // RINNE as an assistant: her private chat, what she is doing, and what the user missed while away
   const [rinneOpen, setRinneOpen] = useState(false);
   const [rinneView, setRinneView] = useState<AssistantView | null>(null);
@@ -3405,13 +3455,8 @@ export const App: React.FC = () => {
               />
             ) : (
               <>
-                {messages
-                  .filter(
-                    (m) =>
-                      !(m.role === 'system' && m.content.startsWith('欢迎来到')) &&
-                      m.status !== 'streaming',
-                  )
-                  .map((msg) => {
+                {(() => {
+                  const renderMsg = (msg: ChatMessage) => {
                   if (msg.role === 'system') {
                     return (
                       <div key={msg.id} className="studio-sys-event">
@@ -3565,7 +3610,9 @@ export const App: React.FC = () => {
                           </details>
                         )}
 
-                        <MarkdownView content={msg.content} />
+                        <FoldableContent chars={msg.content.length} disabled={msg.status === 'error'}>
+                          <MarkdownView content={msg.content} />
+                        </FoldableContent>
 
                         {activeRun && msg.worktree && msg.worktree.status !== 'empty' && msg.status !== 'streaming' && (
                           <div className="chat-wt-wrap">
@@ -3711,7 +3758,33 @@ export const App: React.FC = () => {
                       </div>
                     </article>
                   );
-                })}
+                  };
+                  const visible = messages.filter(
+                    (m) =>
+                      !(m.role === 'system' && m.content.startsWith('欢迎来到')) &&
+                      m.status !== 'streaming',
+                  );
+                  // several members answering the same message: one card, read one reply at a time
+                  return groupReplies(visible).map((item) =>
+                    item.kind === 'msg' ? (
+                      renderMsg(item.msg)
+                    ) : (
+                      <ReplyGroup
+                        key={`group-${item.replyTo}`}
+                        msgs={item.msgs}
+                        render={renderMsg}
+                        memberOf={(m) => {
+                          const live = memberProfileMap[m.senderId];
+                          return {
+                            name: live?.name || m.senderName,
+                            avatar: live?.avatar ?? m.avatar,
+                            color: live?.color || m.accentColor || '#18181b',
+                          };
+                        }}
+                      />
+                    ),
+                  );
+                })()}
 
                 {/* Dedicated Live Waiting / Processing Tray (strictly separate from formal reply cards!) */}
                 {(() => {
@@ -4196,7 +4269,29 @@ export const App: React.FC = () => {
           {activeRun?.collab?.status === 'active' && activeRun.collab.filesChanged > 0 && (
             <CollabBar runId={activeRun.id} collab={activeRun.collab} onRun={setActiveRun} />
           )}
-          <div className="studio-composer-card">
+          <div
+            className="studio-composer-card"
+            ref={composerCardRef}
+            style={composerSize.w ? { maxWidth: composerSize.w } : undefined}
+          >
+            <div
+              className="composer-resize is-top"
+              title={tr('拖动调整输入框高度，双击恢复默认', 'Drag to resize the input height; double-click to reset')}
+              onPointerDown={startComposerResize('top')}
+              onDoubleClick={() => setComposerSize((s) => ({ ...s, h: undefined }))}
+            />
+            <div
+              className="composer-resize is-left"
+              title={tr('拖动调整输入框宽度，双击恢复默认', 'Drag to resize the input width; double-click to reset')}
+              onPointerDown={startComposerResize('left')}
+              onDoubleClick={() => setComposerSize((s) => ({ ...s, w: undefined }))}
+            />
+            <div
+              className="composer-resize is-right"
+              title={tr('拖动调整输入框宽度，双击恢复默认', 'Drag to resize the input width; double-click to reset')}
+              onPointerDown={startComposerResize('right')}
+              onDoubleClick={() => setComposerSize((s) => ({ ...s, w: undefined }))}
+            />
             {showRinne && !isFreshRoom && (
               <RinneMascot
                 variant="dock"
@@ -5105,6 +5200,7 @@ export const App: React.FC = () => {
               ref={textareaRef}
               className="studio-textarea"
               rows={2}
+              style={composerSize.h ? { height: composerSize.h } : undefined}
               placeholder={tr(
                 '输入 @ 点名模型，输入 / 唤起技能，点击左下角 + 或拖拽上传附件',
                 'Type @ to mention models, / for skills, click + or drop files to attach',

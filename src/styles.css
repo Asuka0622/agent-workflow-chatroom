@@ -11116,3 +11116,146 @@ button.jr-contents-head span {
 .rinne-turn.is-scheduled { border-left-color: #f59e0b; }
 .rinne-turn-tag { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #b45309; margin-bottom: 3px; }
 .rinne-turn-tag time { margin-left: auto; color: var(--text-secondary); }
+
+/* ===== Main input box: drag the top edge for height, the sides for width ===== */
+.composer-resize {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+.composer-resize.is-top {
+  top: -5px;
+  left: 24px;
+  right: 24px;
+  height: 10px;
+  cursor: ns-resize;
+}
+.composer-resize.is-top::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.studio-composer-card:hover .composer-resize.is-top::after,
+.composer-resize.is-top:hover::after { opacity: 1; }
+.composer-resize.is-top:hover::after { background: var(--ef-blue); }
+.composer-resize.is-left,
+.composer-resize.is-right {
+  top: 20px;
+  bottom: 20px;
+  width: 10px;
+  cursor: ew-resize;
+}
+.composer-resize.is-left { left: -5px; }
+.composer-resize.is-right { right: -5px; }
+.composer-resize.is-left:hover,
+.composer-resize.is-right:hover { background: linear-gradient(90deg, transparent 4px, rgba(42, 77, 230, 0.35) 4px, rgba(42, 77, 230, 0.35) 6px, transparent 6px); }
+body.is-resizing-y,
+body.is-resizing-y * { cursor: ns-resize !important; user-select: none; }
+body.is-resizing-x,
+body.is-resizing-x * { cursor: ew-resize !important; user-select: none; }
+
+/* ===== Reading many replies: fold long ones, group replies to the same message ===== */
+.fold-content-inner { position: relative; overflow: hidden; }
+.fold-content.is-folded .fold-content-inner::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 72px;
+  background: linear-gradient(to bottom, transparent, var(--bg));
+  pointer-events: none;
+}
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated, var(--bg));
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fold-toggle:hover { color: var(--ef-blue); border-color: var(--ef-blue); }
+
+.reply-group {
+  margin: 6px 0 14px;
+  padding: 8px 0 0;
+  border-top: 1px dashed var(--border);
+}
+.reply-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.reply-group-sum { font-size: 12px; color: var(--text-secondary); }
+.reply-group-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.reply-group-mode:hover { color: var(--ef-blue); border-color: var(--ef-blue); }
+.reply-group-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  scrollbar-width: thin;
+}
+.reply-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated, var(--bg));
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.reply-tab:hover { border-color: var(--tab-color, var(--ef-blue)); color: var(--text); }
+.reply-tab.is-active {
+  border-color: var(--tab-color, var(--ef-blue));
+  box-shadow: inset 0 0 0 1px var(--tab-color, var(--ef-blue));
+  color: var(--text);
+  font-weight: 600;
+}
+.reply-tab.is-error .reply-tab-name { color: #dc2626; }
+.reply-tab-no { font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.reply-tab-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-tab-new {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
