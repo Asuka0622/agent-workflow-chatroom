@@ -79,6 +79,10 @@ switch (mode) {
     // replies with argv[3] as-is (e.g. a message that @-mentions another member)
     console.log(arg);
     break;
+  case 'say-file':
+    // replies with the contents of the file named by argv[3] (multi-line replies, JSON and all)
+    console.log(fs.readFileSync(arg, 'utf8'));
+    break;
   case 'echo':
     // prints the prompt it got, so tests can check what a member was told
     console.log(prompt);

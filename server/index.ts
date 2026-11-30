@@ -60,7 +60,13 @@ import {
 import { generateWorkflowFromPrompt } from './workflowGenerator.js';
 import {
   addMemory,
+  assistantEvents,
   assistantProvider,
+  decideAction,
+  markAssistantRead,
+  removeSchedule,
+  removeWatch,
+  startAssistantLoop,
   buildBriefing,
   chatWithAssistant,
   clearConversation,
@@ -196,11 +202,64 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.post('/api/assistant/chat', async (req, res) => {
     try {
-      const content = String((req.body as { content?: string } | undefined)?.content || '');
-      res.json(assistantView(await chatWithAssistant(content, engine.listRuns())));
+      const body = (req.body || {}) as { content?: string; activeRoomId?: string };
+      const state = await chatWithAssistant(String(body.content || ''), engine.listRuns(), undefined, {
+        activeRoomId: body.activeRoomId,
+      });
+      // an "open the room" she did right away: the page switches to it
+      const last = state.turns[state.turns.length - 1];
+      const openRoomId = last?.actions?.find((a) => a.type === 'open' && a.status === 'done')?.openRoomId;
+      res.json({ ...assistantView(state), openRoomId });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  app.post('/api/assistant/turns/:turnId/actions/:index', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { decision?: string; activeRoomId?: string };
+      const decision = body.decision === 'cancel' ? 'cancel' : 'run';
+      const { state, openRoomId } = await decideAction(
+        req.params.turnId,
+        Number(req.params.index),
+        decision,
+        engine.listRuns(),
+        { activeRoomId: body.activeRoomId },
+      );
+      res.json({ ...assistantView(state), openRoomId });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/assistant/read', (_req, res) => {
+    res.json(assistantView(markAssistantRead()));
+  });
+
+  app.delete('/api/assistant/watches/:id', (req, res) => {
+    res.json(assistantView(removeWatch(req.params.id)));
+  });
+
+  app.delete('/api/assistant/schedules/:id', (req, res) => {
+    res.json(assistantView(removeSchedule(req.params.id)));
+  });
+
+  /** Live: her state when a watched room changes or a daily task runs, plus a short notice line. */
+  app.get('/api/assistant/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+    const onState = () => res.write(`data: ${JSON.stringify({ view: assistantView() })}\n\n`);
+    const onNotice = (notice: string) => res.write(`data: ${JSON.stringify({ notice })}\n\n`);
+    assistantEvents.on('state', onState);
+    assistantEvents.on('notice', onNotice);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => {
+      clearInterval(ping);
+      assistantEvents.off('state', onState);
+      assistantEvents.off('notice', onNotice);
+    });
   });
 
   app.post('/api/assistant/stop', (_req, res) => {
@@ -1934,6 +1993,7 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
   const app = createApp({ distDir: options.distDir, portHint: requestedPort, host });
 
   return new Promise((resolve, reject) => {
+    startAssistantLoop(() => engine.listRuns());
     const server = app.listen(requestedPort, host, () => {
       const addr = server.address() as AddressInfo;
       const actualPort = addr.port;

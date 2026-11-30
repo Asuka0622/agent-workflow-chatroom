@@ -44,8 +44,21 @@ export const api = {
   getAssistant: () => request<AssistantView>('/api/assistant'),
   saveAssistantSettings: (patch: { providerId?: string | null; briefing?: boolean }) =>
     request<AssistantView>('/api/assistant/settings', { method: 'PUT', body: JSON.stringify(patch) }),
-  chatAssistant: (content: string) =>
-    request<AssistantView>('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ content }) }),
+  chatAssistant: (content: string, activeRoomId?: string) =>
+    request<AssistantView & { openRoomId?: string }>('/api/assistant/chat', {
+      method: 'POST',
+      body: JSON.stringify({ content, activeRoomId }),
+    }),
+  decideAssistantAction: (turnId: string, index: number, decision: 'run' | 'cancel', activeRoomId?: string) =>
+    request<AssistantView & { openRoomId?: string }>(
+      `/api/assistant/turns/${encodeURIComponent(turnId)}/actions/${index}`,
+      { method: 'POST', body: JSON.stringify({ decision, activeRoomId }) },
+    ),
+  markAssistantRead: () => request<AssistantView>('/api/assistant/read', { method: 'POST' }),
+  removeAssistantWatch: (id: string) =>
+    request<AssistantView>(`/api/assistant/watches/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  removeAssistantSchedule: (id: string) =>
+    request<AssistantView>(`/api/assistant/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   stopAssistant: () => request<{ stopped: boolean }>('/api/assistant/stop', { method: 'POST' }),
   clearAssistantChat: () => request<AssistantView>('/api/assistant/turns', { method: 'DELETE' }),
   addAssistantMemory: (text: string) =>
@@ -545,6 +558,19 @@ export const api = {
       },
     ),
 };
+
+/** RINNE's live channel: her state when a watched room changes or a daily task runs, and notices. */
+export function subscribeAssistant(onEvent: (e: { view?: AssistantView; notice?: string }) => void): () => void {
+  const source = new EventSource('/api/assistant/stream');
+  source.onmessage = (ev) => {
+    try {
+      onEvent(JSON.parse(ev.data));
+    } catch {
+      // ignore malformed
+    }
+  };
+  return () => source.close();
+}
 
 export function subscribeAgents(
   onUpdate: (agents: ConnectedAgent[]) => void,

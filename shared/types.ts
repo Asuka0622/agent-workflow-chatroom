@@ -658,6 +658,59 @@ export interface AssistantTurn {
   /** memories this reply added or removed, shown under it */
   remembered?: string[];
   forgotten?: string[];
+  /** things she offered to do (or did) with this reply */
+  actions?: AssistantAction[];
+  /** a reply nobody typed for: a watched room changed, or a scheduled task ran */
+  kind?: 'notice' | 'scheduled';
+}
+
+export type AssistantActionType = 'send' | 'open' | 'watch' | 'unwatch' | 'schedule' | 'unschedule' | 'stop';
+
+/** Something RINNE can do. send / stop / schedule wait for the user's OK; the rest run at once. */
+export interface AssistantAction {
+  type: AssistantActionType;
+  /** a room id, or 'new' (send only) */
+  roomId?: string;
+  /** title of a new room */
+  title?: string;
+  members?: string[];
+  content?: string;
+  editMode?: boolean;
+  /** AI-to-AI relay rounds for a send */
+  relay?: number;
+  watchFor?: AssistantWatch['watchFor'];
+  /** daily time, HH:MM */
+  time?: string;
+  task?: string;
+  scheduleId?: string;
+  status: 'proposed' | 'done' | 'cancelled' | 'failed';
+  /** what it will do, in words */
+  summary: string;
+  result?: string;
+  /** room to show the user once it ran */
+  openRoomId?: string;
+}
+
+export interface AssistantWatch {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  watchFor: 'error' | 'done' | 'approval' | 'any';
+  /** only what happens after this counts */
+  since: string;
+  /** an approval already reported (so it is not reported again until it clears) */
+  approvalSeen?: boolean;
+  createdAt: string;
+}
+
+export interface AssistantSchedule {
+  id: string;
+  /** every day at this local time, HH:MM */
+  time: string;
+  task: string;
+  /** local date (YYYY-MM-DD) it last ran */
+  lastRunDate?: string;
+  createdAt: string;
 }
 
 export interface AssistantState {
@@ -667,6 +720,10 @@ export interface AssistantState {
   briefing: boolean;
   memories: AssistantMemory[];
   turns: AssistantTurn[];
+  watches: AssistantWatch[];
+  schedules: AssistantSchedule[];
+  /** notices and scheduled replies the user has not opened her window to see */
+  unread: number;
 }
 
 export interface BriefingItem {

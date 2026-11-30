@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brain, Eraser, Send, Settings2, Square, Trash2, X } from 'lucide-react';
-import type { BriefingItem, ProviderConfig } from '../../shared/types';
+import { BellRing, Brain, Clock, Eraser, Eye, Send, Settings2, Square, Trash2, X } from 'lucide-react';
+import type { AssistantAction, AssistantTurn, BriefingItem, ProviderConfig } from '../../shared/types';
 import { api, type AssistantView } from '../api';
 import { useI18n } from '../i18n';
 import { MarkdownView } from './MarkdownView';
@@ -13,6 +13,8 @@ interface RinneAssistantProps {
   briefing: BriefingItem[];
   onDismissBriefing: () => void;
   onOpenRoom: (roomId: string) => void;
+  /** the room the user has open: "this room" for her */
+  activeRoomId?: string;
   busy: boolean;
   onBusy: (busy: boolean) => void;
   /** the user is typing to her: she looks like she is listening */
@@ -21,7 +23,17 @@ interface RinneAssistantProps {
   onToast: (msg: string) => void;
 }
 
-const QUICK_ASKS = ['现在各房间都在干嘛？', '刚才谁卡住了或者出错了？', '有什么等我处理的？'];
+const QUICK_ASKS = ['现在各房间都在干嘛？', '有什么等我处理的？', '盯着这个房间，出错了叫我'];
+
+const ACTION_ICON: Partial<Record<AssistantAction['type'], React.ReactNode>> = {
+  send: <Send size={12} />,
+  open: <Eye size={12} />,
+  watch: <BellRing size={12} />,
+  unwatch: <BellRing size={12} />,
+  schedule: <Clock size={12} />,
+  unschedule: <Clock size={12} />,
+  stop: <Square size={12} />,
+};
 
 /** The small private window where you talk with RINNE. */
 export const RinneAssistant: React.FC<RinneAssistantProps> = ({
@@ -31,6 +43,7 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
   briefing,
   onDismissBriefing,
   onOpenRoom,
+  activeRoomId,
   busy,
   onBusy,
   onTyping,
@@ -41,6 +54,7 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
   const [input, setInput] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState('');
+  const [deciding, setDeciding] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const turns = view?.state.turns || [];
@@ -75,7 +89,9 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
       });
     }
     try {
-      onView(await api.chatAssistant(content));
+      const res = await api.chatAssistant(content, activeRoomId);
+      onView(res);
+      if (res.openRoomId) onOpenRoom(res.openRoomId);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
       onView(await api.getAssistant());
@@ -86,6 +102,55 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
   };
 
   const usable = providers.filter((p) => !p.offline);
+
+  const decide = async (turn: AssistantTurn, index: number, decision: 'run' | 'cancel') => {
+    const key = `${turn.id}-${index}`;
+    setDeciding(key);
+    try {
+      const res = await api.decideAssistantAction(turn.id, index, decision, activeRoomId);
+      onView(res);
+      if (res.openRoomId) onOpenRoom(res.openRoomId);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeciding('');
+    }
+  };
+
+  const renderAction = (turn: AssistantTurn, a: AssistantAction, i: number) => (
+    <div key={i} className={`rinne-action is-${a.status}`}>
+      <div className="rinne-action-head">
+        {ACTION_ICON[a.type]}
+        <span>{a.summary}</span>
+      </div>
+      {a.type === 'send' && a.content && (
+        <details className="rinne-action-body" open={a.status === 'proposed'}>
+          <summary>{tr('要发的话', 'Message')}</summary>
+          <p>{a.content}</p>
+        </details>
+      )}
+      {a.status === 'proposed' ? (
+        <div className="rinne-action-btns">
+          <button type="button" className="is-primary" disabled={deciding === `${turn.id}-${i}`} onClick={() => void decide(turn, i, 'run')}>
+            {a.type === 'send' ? tr('发出去', 'Send') : a.type === 'stop' ? tr('停下', 'Stop') : tr('设好', 'Set')}
+          </button>
+          <button type="button" disabled={deciding === `${turn.id}-${i}`} onClick={() => void decide(turn, i, 'cancel')}>
+            {tr('不用了', 'No')}
+          </button>
+        </div>
+      ) : (
+        <div className="rinne-action-result">
+          {a.status === 'done' ? '✓ ' : a.status === 'failed' ? '✗ ' : ''}
+          {a.result}
+          {a.status === 'done' && a.openRoomId && a.type === 'send' && (
+            <button type="button" onClick={() => onOpenRoom(a.openRoomId!)}>
+              {tr('去看看', 'Open')}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <aside className="rinne-chat" role="dialog" aria-label={tr('和环音聊天', 'Chat with RINNE')}>
@@ -176,6 +241,37 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
               </button>
             </form>
           </div>
+          {(view.state.watches.length > 0 || view.state.schedules.length > 0) && (
+            <div className="rinne-set-mem">
+              <div className="rinne-set-mem-head">
+                <BellRing size={13} />
+                <span>{tr('她在盯的房间和定时任务', 'Watches and daily tasks')}</span>
+              </div>
+              <ul>
+                {view.state.watches.map((w) => (
+                  <li key={w.id}>
+                    <span>
+                      {tr('盯着', 'Watching')}「{w.roomTitle}」· {{ error: tr('出错', 'errors'), done: tr('做完', 'done'), approval: tr('等拍板', 'approval'), any: tr('有情况', 'anything') }[w.watchFor]}
+                    </span>
+                    <button type="button" title={tr('不盯了', 'Stop watching')} onClick={async () => onView(await api.removeAssistantWatch(w.id))}>
+                      <Trash2 size={12} />
+                    </button>
+                  </li>
+                ))}
+                {view.state.schedules.map((x) => (
+                  <li key={x.id}>
+                    <span>
+                      {tr(`每天 ${x.time}`, `Daily ${x.time}`)}：{x.task}
+                    </span>
+                    <button type="button" title={tr('取消这个定时任务', 'Remove this daily task')} onClick={async () => onView(await api.removeAssistantSchedule(x.id))}>
+                      <Trash2 size={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="rinne-set-hint">{tr('盯房间不调用模型；定时任务每次到点会调用一次模型。', 'Watching is free; each daily task calls the model once.')}</p>
+            </div>
+          )}
           <button
             type="button"
             className="rinne-set-clear"
@@ -224,7 +320,14 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
           </div>
         )}
         {turns.map((t) => (
-          <div key={t.id} className={`rinne-turn is-${t.role} is-${t.status}`}>
+          <div key={t.id} className={`rinne-turn is-${t.role} is-${t.status} ${t.kind ? `is-${t.kind}` : ''}`}>
+            {t.kind && (
+              <div className="rinne-turn-tag">
+                {t.kind === 'notice' ? <BellRing size={11} /> : <Clock size={11} />}
+                {t.kind === 'notice' ? tr('提醒', 'Notice') : tr('定时任务', 'Daily task')}
+                <time>{new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+              </div>
+            )}
             {t.status === 'thinking' ? (
               <span className="rinne-typing" aria-label={tr('环音在想', 'RINNE is thinking')}>
                 <i />
@@ -242,6 +345,7 @@ export const RinneAssistant: React.FC<RinneAssistantProps> = ({
                 {r}
               </div>
             ))}
+            {t.actions?.map((a, i) => renderAction(t, a, i))}
             {t.forgotten?.map((r) => (
               <div key={r} className="rinne-turn-note">
                 <Trash2 size={11} /> {tr('已忘掉：', 'Forgot: ')}

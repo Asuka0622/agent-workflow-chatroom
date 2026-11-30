@@ -11080,3 +11080,39 @@ button.jr-contents-head span {
   cursor: pointer;
 }
 .rinne-chat-send:disabled { opacity: 0.4; cursor: default; }
+
+/* RINNE step 2: actions she proposes, notices and daily tasks */
+.rinne-action {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  background: rgba(42, 77, 230, 0.04);
+  font-size: 12.5px;
+}
+.rinne-action.is-proposed { border-color: rgba(42, 77, 230, 0.45); }
+.rinne-action.is-failed { border-color: rgba(220, 38, 38, 0.4); background: rgba(220, 38, 38, 0.04); }
+.rinne-action.is-cancelled { opacity: 0.6; }
+.rinne-action-head { display: flex; align-items: flex-start; gap: 5px; font-weight: 600; line-height: 1.45; }
+.rinne-action-head svg { flex: none; margin-top: 3px; color: var(--ef-blue); }
+.rinne-action-body { margin-top: 4px; }
+.rinne-action-body summary { cursor: pointer; font-size: 11.5px; color: var(--text-secondary); }
+.rinne-action-body p { margin: 4px 0 0; padding: 5px 7px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; }
+.rinne-action-btns { display: flex; gap: 6px; margin-top: 6px; }
+.rinne-action-btns button,
+.rinne-action-result button {
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: inherit;
+  cursor: pointer;
+}
+.rinne-action-btns button.is-primary { background: var(--ef-blue); border-color: var(--ef-blue); color: #fff; }
+.rinne-action-btns button:disabled { opacity: 0.5; cursor: default; }
+.rinne-action-result { margin-top: 4px; font-size: 11.5px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+.rinne-action-result button { padding: 0 8px; font-size: 11.5px; }
+.rinne-turn.is-notice,
+.rinne-turn.is-scheduled { border-left-color: #f59e0b; }
+.rinne-turn-tag { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #b45309; margin-bottom: 3px; }
+.rinne-turn-tag time { margin-left: auto; color: var(--text-secondary); }

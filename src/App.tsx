@@ -73,7 +73,7 @@ import {
   getThinkingFullLabel,
   getThinkingLabel,
 } from '../shared/thinkingOptions';
-import { api, subscribeAgents, subscribeRun } from './api';
+import { api, subscribeAgents, subscribeAssistant, subscribeRun } from './api';
 import { ApprovalModal } from './components/ApprovalModal';
 import { InviteAgentModal } from './components/InviteAgentModal';
 import { MarkdownView } from './components/MarkdownView';
@@ -443,9 +443,35 @@ export const App: React.FC = () => {
     localStorage.setItem('ag_rinne_visible', showRinne ? '1' : '0');
   }, [showRinne]);
 
+  const [rinneNotice, setRinneNotice] = useState('');
+  const rinneOpenRef = useRef(rinneOpen);
+  rinneOpenRef.current = rinneOpen;
+
   useEffect(() => {
     if (rinneOpen && !rinneView) void api.getAssistant().then(setRinneView).catch(() => undefined);
   }, [rinneOpen, rinneView]);
+
+  // opening her window reads her notices
+  useEffect(() => {
+    if (!rinneOpen) return;
+    setRinneNotice('');
+    void api.markAssistantRead().then(setRinneView).catch(() => undefined);
+  }, [rinneOpen]);
+
+  // watched rooms and daily tasks: she speaks up on her own
+  useEffect(() => {
+    void api.getAssistant().then(setRinneView).catch(() => undefined);
+    return subscribeAssistant(({ view, notice }) => {
+      if (view) setRinneView(view);
+      if (!notice) return;
+      if (!rinneOpenRef.current) setRinneNotice(notice);
+      if (document.visibilityState === 'hidden' && 'Notification' in window) {
+        const show = () => new Notification('环音', { body: notice, silent: false });
+        if (Notification.permission === 'granted') show();
+        else if (Notification.permission !== 'denied') void Notification.requestPermission().then((p) => p === 'granted' && show());
+      }
+    });
+  }, []);
 
   // Away and back: remember when the window was left; on return after a few minutes, ask what happened
   useEffect(() => {
@@ -2277,11 +2303,13 @@ export const App: React.FC = () => {
       : rinneBriefing.some((b) => b.level === 'action')
         ? 'approval'
         : rinneState;
-  const rinneMissed = rinneBriefing.length;
+  const rinneMissed = rinneBriefing.length + (rinneView?.state.unread || 0);
   const rinneLine = rinneBusy
     ? tr('让我看看……', 'Let me check…')
-    : rinneMissed && !rinneOpen
-      ? tr(`你不在的时候有 ${rinneMissed} 件事，点我看看`, `${rinneMissed} things happened while you were away — click me`)
+    : rinneNotice && !rinneOpen
+      ? rinneNotice
+      : rinneBriefing.length && !rinneOpen
+      ? tr(`你不在的时候有 ${rinneBriefing.length} 件事，点我看看`, `${rinneBriefing.length} things happened while you were away — click me`)
       : rinneState === 'working' && workingCount > 0
       ? isEn
         ? `Collaborating… (${workingCount} active)`
@@ -5619,11 +5647,22 @@ export const App: React.FC = () => {
           providers={providers}
           briefing={rinneBriefing}
           onDismissBriefing={() => setRinneBriefing([])}
+          activeRoomId={activeRun?.id}
           onOpenRoom={(roomId) => {
-            const r = runs.find((x) => x.id === roomId);
-            if (!r) return;
-            setActiveRun(r);
-            if (r.repoPath) setRepoPath(r.repoPath);
+            const show = (r: WorkflowRun) => {
+              setActiveRun(r);
+              if (r.repoPath) setRepoPath(r.repoPath);
+            };
+            const known = runs.find((x) => x.id === roomId);
+            if (known) return show(known);
+            // a room she just made: fetch it and add it to the list
+            void api
+              .getRun(roomId)
+              .then(({ run }) => {
+                setRuns((prev) => (prev.some((x) => x.id === run.id) ? prev : [run, ...prev]));
+                show(run);
+              })
+              .catch(() => undefined);
           }}
           busy={rinneBusy}
           onBusy={setRinneBusy}

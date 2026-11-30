@@ -113,7 +113,7 @@ describe('RINNE, the resident assistant', () => {
     });
     const text = roomsOverview([...fresh, gate]);
     assert.match(text, /等用户拍板的：「构建脚本」/);
-    assert.match(text, /## 「构建脚本」（等用户拍板/);
+    assert.match(text, /## 「构建脚本」 room=g（等用户拍板/);
     assert.ok(!text.includes('新房间8'), 'only the 8 most recent of the rest');
     assert.match(roomsOverview(fresh), /目前没有等用户拍板的房间/);
   });
