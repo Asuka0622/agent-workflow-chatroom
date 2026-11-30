@@ -72,6 +72,11 @@ export interface ProviderConfig {
    * subagents spend the same subscription quota; when on, their progress is streamed into the run log.
    */
   allowSubagents?: boolean;
+  /**
+   * Codex CLI only: let it use the computer / browser control that the Codex desktop app installed
+   * (computer-use, browser, chrome plugins). Off by default: those tools act without asking.
+   */
+  allowComputerUse?: boolean;
 }
 
 export interface ProviderHealth {

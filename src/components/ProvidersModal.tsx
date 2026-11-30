@@ -1121,6 +1121,25 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                       </label>
                     )}
 
+                    {/codex(\.cmd|\.exe)?$/i.test(p.command.trim()) && (
+                      <label
+                        className="copy-terminal-toggle subagent-toggle"
+                        title={tr(
+                          'Codex 会读取你本机的 Codex 配置：桌面版装的 computer-use、浏览器、Chrome 插件在这里也能用，而且操作窗口、浏览器时不会逐个确认。关闭时只对聊天室里的这次调用关掉它们，不改你的 Codex 配置。',
+                          'Codex reads your own Codex config, so the computer-use, browser and Chrome plugins from its desktop app work here too, without asking per action. When off, they are switched off for the chatroom’s calls only; your Codex config is not changed.',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.allowComputerUse)}
+                          onChange={(e) => updateField(idx, { allowComputerUse: e.target.checked })}
+                        />
+                        <span>
+                          {tr('允许操控电脑和浏览器（不会逐个确认，默认关闭）', 'Allow computer & browser control (no per-action confirm; off by default)')}
+                        </span>
+                      </label>
+                    )}
+
                     <div className="provider-guide-box">
                       <div className="provider-guide-head">
                         <strong>

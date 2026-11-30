@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
 import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
+import { codexComputerUseOff } from './codexComputerUse.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -555,7 +556,12 @@ export interface CliInvocation {
 export function buildCliInvocation(
   provider: ProviderConfig,
   prompt: string,
-  options: Pick<RunCliOptions, 'allowEdits'> & { mcp?: CliMcp; platform?: NodeJS.Platform } = {},
+  options: Pick<RunCliOptions, 'allowEdits'> & {
+    mcp?: CliMcp;
+    platform?: NodeJS.Platform;
+    /** Codex: `-c` overrides that switch computer / browser control off for this call */
+    codexComputerUseOff?: string[];
+  } = {},
 ): CliInvocation {
   const args = [...provider.args];
   const platform = options.platform || process.platform;
@@ -635,6 +641,10 @@ export function buildCliInvocation(
   if (isOllamaCli && !args.includes('--verbose')) {
     args.splice(1, 0, '--verbose');
   }
+  // Codex: computer / browser control from the desktop app's plugins, off unless the member allows it
+  if (isCmd('codex') && args[0] === 'exec' && !provider.allowComputerUse && options.codexComputerUseOff?.length) {
+    args.splice(1, 0, ...options.codexComputerUseOff);
+  }
   // File edits are only unlocked inside an isolated worktree; shell commands stay gated by each CLI.
   if (options.allowEdits) {
     if (isClaudeCli && !args.includes('--permission-mode')) {
@@ -704,7 +714,12 @@ export function runProviderCli(
   const { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped } = buildCliInvocation(
     provider,
     prompt,
-    { allowEdits: options.allowEdits, mcp },
+    {
+      allowEdits: options.allowEdits,
+      mcp,
+      codexComputerUseOff:
+        /(^|[\\/])codex(\.cmd|\.exe)?$/i.test(provider.command.trim()) && !provider.allowComputerUse ? codexComputerUseOff() : undefined,
+    },
   );
   if (mcp) {
     const used = mcp.specs.filter((s) => !mcpSkipped.some((x) => x.startsWith(s.name))).map((s) => s.name);
