@@ -967,7 +967,7 @@ export class WorkflowEngine extends EventEmitter {
             autoRelayMaxRounds === -1
               ? `当前为无限互聊模式（第 ${roundIdx + 1} 轮，用户可随时点击停止）`
               : `当前剩余可接力轮数：${Math.max(0, autoRelayMaxRounds - roundIdx)} 轮`;
-          return `\n\n【群聊互聊接力说明】${limitLabel}。群里其他在线成员：${uniquePeers.join('、')}。如果你想继续向某位成员发言或追问，请在正文中直接 @对方完整名字，系统会自动接力给他；若话题已自然收尾无需继续，则不要 @任何人。`;
+          return `\n\n【群聊互聊接力说明】${limitLabel}。群里其他在线成员：${uniquePeers.join('、')}。如果你想继续向某位成员发言或追问，请在正文中直接 @对方完整名字，系统会自动接力给他；若话题已自然收尾无需继续，则不要 @任何人。\n@ 别人交接时写清楚三件事：你已经做完了什么、要他具体做什么、还有哪些没定的地方。他看不到你的思考过程，只看得到你这条回复。`;
         };
 
         const directWriters = new Set<string>();
@@ -1334,7 +1334,7 @@ ${promptBody}${editHint}`;
                 ? `无限互聊 · 第 ${myRound} 轮`
                 : `互聊接力 · 第 ${myRound}/${autoRelayMaxRounds} 轮`;
 
-            const relayPrompt = `【群成员 ${reply.actorName} 刚刚 @你 说】\n${reply.content}`;
+            const relayPrompt = relayHandoffPrompt(effectiveContent, reply.actorName, reply.content);
             for (const targetId of mentionedIds) {
               const targetActor = this.resolveActor(providers, targetId);
               scheduleActor(targetActor, relayPrompt, roundLabel, myRound);
@@ -3074,3 +3074,19 @@ ${promptBody}${editHint}`;
 }
 
 export const engine = new WorkflowEngine();
+
+/**
+ * What a member gets when another member @-mentions it: the user's request for this turn first (so the
+ * goal survives a long relay), then the member's words that handed over to it.
+ */
+export function relayHandoffPrompt(userRequest: string, fromName: string, fromContent: string): string {
+  const goal = userRequest.trim();
+  const shownGoal = goal.length > 2000 ? `${goal.slice(0, 2000)}\n…（后面省略，完整内容见群聊记录）` : goal;
+  return [
+    ...(shownGoal ? ['【这一轮用户的原始要求】', shownGoal, ''] : []),
+    `【群成员 ${fromName} 刚刚 @你，把下面的事交给你】`,
+    fromContent,
+    '',
+    '先看清用户的原始要求，再接着 ' + fromName + ' 的进度往下做；不要从头重来，也不要只回应它最后一句话。',
+  ].join('\n');
+}

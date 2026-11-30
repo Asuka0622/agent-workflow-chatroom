@@ -833,14 +833,13 @@ export class AgentHub extends EventEmitter {
         'replies',
         `${task.taskId}.md`,
       );
-      const historyBlock = payload.recentHistory?.trim()
-        ? `\n\n【最近群聊上下文参考】\n${payload.recentHistory.trim().slice(-2000)}`
-        : '';
+      const history = trimHistoryForChat(payload.recentHistory || '', 6000);
       const directPrompt = [
-        '请直接回答我下面的问题（仅本次单轮回答即可，不需要后台待命、也不需要轮询任何目录）：',
+        '你在一个多成员协作聊天室里，下面先是最近的群聊记录（你之前没看过，请先读完），然后是现在要你处理的事。仅本次单轮回答即可，不需要后台待命、也不需要轮询任何目录。',
+        ...(history ? ['', '【最近群聊记录】', history] : []),
         '',
+        '【现在要你处理的事】',
         task.prompt.trim(),
-        ...(historyBlock ? [historyBlock] : []),
         '',
         `回答完成后，请顺手把你的完整回复内容保存为 UTF-8 文件 \`${replyMdPath}\`（只需要这一次写文件，不需要循环；如果不方便写文件，直接把答案回复在对话里即可）。`,
       ].join('\n');
@@ -1100,3 +1099,24 @@ ${roomHint ? `目标房间 ID：${roomHint}` : '（未指定房间时自动接�
 }
 
 export const agentHub = new AgentHub();
+
+/**
+ * Keep the most recent whole messages of a chat history within `budget` characters (oldest dropped first),
+ * so a member pasting it into a chat window gets complete messages rather than a cut-off tail.
+ */
+export function trimHistoryForChat(history: string, budget: number): string {
+  const blocks = history.trim().split('\n\n---\n\n').filter((b) => b.trim());
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (used + block.length > budget) {
+      if (kept.length === 0) kept.unshift(`${block.slice(0, budget)}\n…（这条太长，后面省略）`);
+      else kept.unshift(`（更早的 ${i + 1} 条消息省略）`);
+      break;
+    }
+    kept.unshift(block);
+    used += block.length;
+  }
+  return kept.join('\n\n---\n\n');
+}
