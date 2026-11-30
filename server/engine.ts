@@ -27,6 +27,7 @@ import {
   snapshotWorkspace,
   worktreeDiff,
 } from './worktrees.js';
+import { hasMention, mentionTokens, removeMention } from '../shared/mentions.js';
 import { applyCollab, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
 import {
   collectGitSummary,
@@ -39,6 +40,7 @@ import { autoRefreshBalance } from './balance.js';
 import { runMockChatReply, runMockNode } from './mockRunner.js';
 import { buildGlobalWorkbenchContext } from './workbench.js';
 import {
+  deleteRun,
   listRuns,
   loadProviders,
   loadRun,
@@ -416,7 +418,19 @@ export class WorkflowEngine extends EventEmitter {
     return run;
   }
 
+  /** Rooms deleted while something was still running: never saved again. */
+  private deletedRuns = new Set<string>();
+
+  /** Stop everything in the room, forget it, and delete it from disk. */
+  deleteRunRecord(runId: string): boolean {
+    this.deletedRuns.add(runId);
+    this.abortRun(runId);
+    this.runs.delete(runId);
+    return deleteRun(runId);
+  }
+
   private emitUpdate(run: WorkflowRun, event?: Omit<RunEvent, 'id' | 'timestamp'>): void {
+    if (this.deletedRuns.has(run.id)) return;
     run.updatedAt = new Date().toISOString();
     if (event) {
       run.events.push({
@@ -596,7 +610,11 @@ export class WorkflowEngine extends EventEmitter {
         };
       }
     }
-    // If stage node left providerId open ('') or model unavailable, fall back to first online agent or first provider
+    if (id) {
+      // an id that matches nobody: say so instead of quietly handing the work to someone else
+      throw new Error(`找不到成员「${id}」：可能已被删除或改了名字。请重新选择成员。`);
+    }
+    // Left open (''): the first online external agent, else the first model-pool member
     const firstOnline = agentHub.listAgents().find((a) => a.online);
     if (firstOnline && !id) {
       return {
@@ -640,20 +658,18 @@ export class WorkflowEngine extends EventEmitter {
 
     const matched: string[] = [];
     let remaining = text.toLowerCase();
-    // 1. Exact longest-name match first (handles spaces like "@AWS Quick", "@Gemini 4 Hydrogen")
+    // 1. Exact longest-name match first (handles spaces like "@AWS Quick", "@Gemini 4 Hydrogen");
+    //    an "@" inside an email address or domain does not count
     const sorted = [...candidates].sort((a, b) => b.name.length - a.name.length);
     for (const c of sorted) {
-      const needle = `@${c.name.toLowerCase()}`;
-      if (remaining.includes(needle)) {
+      if (hasMention(remaining, c.name)) {
         matched.push(c.id);
-        remaining = remaining.split(needle).join(' ');
+        remaining = removeMention(remaining, c.name);
       }
     }
 
     // 2. Fallback short-token @word match (e.g. "@DeepSeek" or "@AWS")
-    const tokens = Array.from(remaining.matchAll(/@([^\s@,，。！？!?:：；;()（）[\]]+)/g)).map((m) =>
-      m[1].toLowerCase(),
-    );
+    const tokens = mentionTokens(remaining);
     for (const token of tokens) {
       if (token.length < 2) continue;
       if (token === '全员' || token === 'all') {
@@ -718,7 +734,13 @@ export class WorkflowEngine extends EventEmitter {
       }
     }
 
-    if (payload.executionMode) run.executionMode = payload.executionMode;
+    // The run's mode belongs to its workflow: while one is running or waiting for approval, a chat
+    // message uses its own mode for its replies without switching the workflow from dry run to real.
+    const workflowBusy =
+      (run.status === 'running' || run.status === 'waiting_approval') &&
+      Object.values(run.nodes).some((s) => s.status === 'running' || s.status === 'queued' || s.status === 'waiting_approval');
+    if (payload.executionMode && (payload.mode === 'workflow' || !workflowBusy)) run.executionMode = payload.executionMode;
+    const chatExecutionMode = payload.executionMode || run.executionMode;
     if (payload.repoPath?.trim()) run.repoPath = payload.repoPath.trim();
 
     if (run.title.startsWith('协作群聊') || run.title === '公共协作群聊' || run.title === '新协作会话') {
@@ -867,7 +889,7 @@ export class WorkflowEngine extends EventEmitter {
           const startMs = Date.now();
           const useMock =
             !actor.isConnectedAgent &&
-            (run.executionMode === 'mock' || Boolean(actor.provider?.forceMock));
+            (chatExecutionMode === 'mock' || Boolean(actor.provider?.forceMock));
           const isApi = isApiProvider(actor.provider);
           const connHint = actor.isConnectedAgent
             ? agentHub.getConnectionHint(actor.id)
@@ -1726,7 +1748,13 @@ ${promptBody}${editHint}`;
       node.kind === 'review_loop' ||
       node.kind === 'consensus' ||
       node.kind === 'debate';
-    const actor = isModelNode ? this.resolveActor(providers, node.providerId) : undefined;
+    let actor: ReturnType<WorkflowEngine['resolveActor']> | undefined;
+    let actorError = '';
+    try {
+      actor = isModelNode ? this.resolveActor(providers, node.providerId) : undefined;
+    } catch (err) {
+      actorError = err instanceof Error ? err.message : String(err);
+    }
 
     const systemNodeLabel: Record<string, string> = {
       shell: 'Shell 命令',
@@ -1806,6 +1834,7 @@ ${promptBody}${editHint}`;
     });
 
     try {
+      if (actorError) throw new Error(actorError);
       if (node.kind === 'review_loop') {
         await this.executeReviewLoop(run, node, providers, useMock, nodeSignal);
       } else if (node.kind === 'debate') {
@@ -1819,7 +1848,7 @@ ${promptBody}${editHint}`;
       } else if (node.kind === 'file_read') {
         await this.executeFileReadNode(run, node);
       } else if (node.kind === 'file_write') {
-        await this.executeFileWriteNode(run, node);
+        await this.executeFileWriteNode(run, node, useMock);
       } else if (node.kind === 'http') {
         await this.executeHttpNode(run, node, useMock, nodeSignal);
       } else if (node.kind === 'delay') {
@@ -2120,8 +2149,11 @@ ${promptBody}${editHint}`;
       candidates.push(withModel(primary, node.downgradeModel, node.effort));
     }
     if (node.fallbackProviderId && node.fallbackProviderId !== primary.id) {
-      const fb = this.resolveActor(providers, node.fallbackProviderId);
-      if (fb.id === node.fallbackProviderId) candidates.push(fb);
+      try {
+        candidates.push(this.resolveActor(providers, node.fallbackProviderId));
+      } catch {
+        log(`备用成员「${node.fallbackProviderId}」不存在，跳过`);
+      }
     }
 
     let lastErr: unknown;
@@ -2363,7 +2395,7 @@ ${promptBody}${editHint}`;
     const state = run.nodes[node.id];
     const maxRounds = node.maxRounds ?? 2;
     const reviewer = this.resolveActor(providers, node.providerId);
-    const fixer = this.resolveActor(providers, node.fixProviderId || 'claude');
+    const fixer = this.resolveActor(providers, node.fixProviderId || node.providerId);
     state.maxRounds = maxRounds;
 
     const transcript: string[] = [];
@@ -2711,6 +2743,7 @@ ${promptBody}${editHint}`;
   private async executeFileWriteNode(
     run: WorkflowRun,
     node: WorkflowNodeConfig,
+    useMock = false,
   ): Promise<void> {
     const state = run.nodes[node.id];
     const rootDir = path.resolve(run.repoPath || process.cwd());
@@ -2729,9 +2762,15 @@ ${promptBody}${editHint}`;
       previousOutput,
     });
 
+    const cleanRel = checkRel.replace(/\\/g, '/');
+    if (useMock) {
+      // a dry run shows what would be written and touches nothing
+      this.appendNodeLog(run, node.id, `[演练] 本应写入：${abs}（${body.length} 字），未实际写入`);
+      state.output = `【演练】这一步本应把上游产物写入 \`${cleanRel}\`（${body.length} 字），演练模式下没有写入任何文件。`;
+      return;
+    }
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, body, 'utf8');
-    const cleanRel = checkRel.replace(/\\/g, '/');
     this.appendNodeLog(run, node.id, `已写入文件：${abs} (${body.length} 字)`);
     state.output = `已成功将上游产物写入工作区文件：\n\n- **相对路径**：\`${cleanRel}\`\n- **完整路径**：\`${abs}\`\n- **写入长度**：${body.length} 字`;
   }

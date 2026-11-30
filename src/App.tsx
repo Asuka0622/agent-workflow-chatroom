@@ -91,6 +91,7 @@ import {
 } from './components/WorkbenchModal';
 import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
 import { CollabBar } from './components/CollabBar';
+import { hasMention, mentionTokens, removeMention } from '../shared/mentions';
 import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
@@ -1488,21 +1489,19 @@ export const App: React.FC = () => {
         matchedIds.push(...activeMemberIds);
       }
 
-      // 1. Exact full-name match (longest name first so "Gemini 4 Hydrogen" doesn't collide with "Gemini 4 Neon")
+      // 1. Exact full-name match (longest name first so "Gemini 4 Hydrogen" doesn't collide with "Gemini 4 Neon");
+      //    an "@" inside an email address or domain (help@codex.example) is not a mention
       let remainingText = lowerText;
       const sortedByLen = [...activeMembers].sort((a, b) => b.name.length - a.name.length);
       for (const m of sortedByLen) {
-        const needle = `@${m.name.toLowerCase()}`;
-        if (remainingText.includes(needle)) {
+        if (hasMention(remainingText, m.name)) {
           matchedIds.push(m.id);
-          remainingText = remainingText.split(needle).join(' ');
+          remainingText = removeMention(remainingText, m.name);
         }
       }
 
       // 2. Fallback short-token @word match for remaining unmatched @tokens
-      const explicitTokens = Array.from(remainingText.matchAll(/@([^\s@]+)/g)).map((m) =>
-        m[1].toLowerCase(),
-      );
+      const explicitTokens = mentionTokens(remainingText);
       for (const token of explicitTokens) {
         if (token === '全员' || token === 'all') {
           matchedIds.push(...activeMemberIds);
@@ -1586,6 +1585,8 @@ export const App: React.FC = () => {
       roomId = run.id;
     }
 
+    // what to put back if sending fails (only what came from the composer)
+    const draft = overrideContent === undefined ? { input, attachments: pendingAttachments, targets: selectedTargets } : null;
     setInput('');
     setSelectedTargets([]);
     setPendingAttachments([]);
@@ -1603,7 +1604,9 @@ export const App: React.FC = () => {
         autoRelayMaxRounds: mode === 'chat' ? autoRelayRounds : 0,
         editMode: mode === 'chat' ? editMode : undefined,
       });
-      setActiveRun(run);
+      // the user may have switched rooms while this was on its way: update the list, not the view
+      if (activeRoomId.current === roomId) setActiveRun(run);
+      else setRuns((prev) => prev.map((r) => (r.id === run.id ? run : r)));
       if (paidConfirmed && paid.length > 0) {
         const prev = readPaidAck()[roomId];
         writePaidAck(roomId, {
@@ -1616,6 +1619,12 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
+      // give the message back, unless the user has already started typing something else
+      if (draft && activeRoomId.current === roomId) {
+        setInput((cur) => (cur.trim() ? cur : draft.input));
+        setPendingAttachments((cur) => (cur.length ? cur : draft.attachments));
+        setSelectedTargets((cur) => (cur.length ? cur : draft.targets));
+      }
     }
   };
 

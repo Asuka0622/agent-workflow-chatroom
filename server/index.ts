@@ -1073,8 +1073,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.delete('/api/runs/:id', (req, res) => {
-    engine.abortRun(req.params.id);
-    const removed = deleteRun(req.params.id);
+    // through the engine, so a reply cancelled by the delete cannot write the room back to disk
+    const removed = engine.deleteRunRecord(req.params.id);
     res.json({ removed });
   });
 
