@@ -19,6 +19,7 @@ import type {
   WorkflowRun,
 } from '../shared/types.js';
 import { fetchProviderBalance } from './balance.js';
+import { isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
 import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
 import { addCodexModelMembers, codexCliCommand, isCodexModelId, joinedCodexModels, listCodexCliModels } from './codexModels.js';
@@ -208,11 +209,19 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(400).json({ error: '请提供模型名称 model 或 name' });
       return;
     }
+    const requestedModel = (body.model || body.name || '').trim();
+    const pinnedModel = body.trigger?.type === 'cli'
+      ? modelFromCliArgs(body.trigger.command, body.trigger.args || [])
+      : undefined;
+    if (isCodexSetupName(requestedModel) && !pinnedModel) {
+      res.status(400).json({ error: '请在聊天室点击「选择 Codex 模型」，或使用 --model 指定具体模型 ID。' });
+      return;
+    }
+    const rawModelForProbe = pinnedModel || requestedModel;
 
     // Attempt automatic local CLI trigger binding on first join (or when caller passed manual/omitted)
     let resolvedTrigger = body.trigger;
     let autoCliDetection: Awaited<ReturnType<typeof autoDetectCliTriggerForModel>> | undefined;
-    const rawModelForProbe = (body.model || body.name || '').trim();
 
     if (resolvedTrigger?.type === 'cli' && resolvedTrigger.command?.trim()) {
       const cmdPath = await resolveCommandPath(resolvedTrigger.command.trim());
@@ -235,7 +244,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     const { agent, isReconnect } = agentHub.join({
       id: body.id,
       name: body.name,
-      model: body.model,
+      model: rawModelForProbe,
       relay: body.relay,
       source: body.source,
       clientPath: body.clientPath,
@@ -427,12 +436,17 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/agents/quick-bridge', (req, res) => {
-    const { name, avatar, roomId } = (req.body || {}) as {
+    const { model, name, avatar, roomId } = (req.body || {}) as {
+      model?: string;
       name?: string;
       avatar?: string;
       roomId?: string;
     };
-    const modelName = (name || '').trim() || 'AWS Quick';
+    const modelName = model?.trim() || name?.trim() || 'AWS Quick';
+    if (isCodexSetupName(modelName)) {
+      res.status(400).json({ error: '请填写具体模型名，或点击「选择 Codex 模型」通过本机 CLI 接入。' });
+      return;
+    }
     const targetRoom = roomId || listRuns()[0]?.id;
     const { agent, isReconnect } = agentHub.join({
       model: modelName,
@@ -676,7 +690,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       if (codexCliCommand(existing) !== command) throw new Error('Codex CLI 配置已更改，请刷新模型列表。');
       const result = addCodexModelMembers(existing, models, modelIds, command);
       saveProviders(result.providers);
-      res.json(result);
+      res.json({ memberIds: result.memberIds, providers: loadProviders() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -689,7 +703,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       return;
     }
     saveProviders(providers);
-    res.json({ providers });
+    res.json({ providers: loadProviders() });
   });
 
   app.patch('/api/providers/:id', (req, res) => {
@@ -706,10 +720,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
     if (patch.shortName !== undefined && patch.shortName.trim()) {
       next.shortName = patch.shortName.trim().slice(0, 48);
+      next.displayNameOverride = next.shortName;
     }
     list[idx] = next;
     saveProviders(list);
-    res.json({ provider: list[idx], providers: list });
+    const providers = loadProviders();
+    res.json({ provider: providers[idx], providers });
   });
 
   app.post('/api/providers/check', async (_req, res) => {

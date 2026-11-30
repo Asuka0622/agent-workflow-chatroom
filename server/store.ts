@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
+import { cliCommandName, providerMemberName } from '../shared/providerModels.js';
 import { DEFAULT_WORKFLOW } from '../shared/defaultWorkflow.js';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../shared/defaultWorkflowTemplates.js';
 import type {
@@ -199,10 +200,7 @@ export function saveMemberUsage(map: Record<string, MemberUsageRecord>): void {
  */
 export function subscriptionKeyOf(p: Pick<ProviderConfig, 'id' | 'command' | 'connectionType'>): string {
   if (p.connectionType && p.connectionType !== 'cli') return `member:${p.id}`;
-  const base = path
-    .basename((p.command || '').trim())
-    .toLowerCase()
-    .replace(/\.(exe|cmd|bat|ps1)$/, '');
+  const base = cliCommandName(p.command || '');
   return ['claude', 'codex', 'gemini', 'agy', 'ollama'].includes(base) ? `cli:${base}` : `member:${p.id}`;
 }
 
@@ -345,7 +343,7 @@ export function loadProviders(): ProviderConfig[] {
   const { providersFile } = getPaths();
   if (!fs.existsSync(providersFile)) {
     saveProviders(DEFAULT_PROVIDERS);
-    return structuredClone(DEFAULT_PROVIDERS);
+    return structuredClone(DEFAULT_PROVIDERS).map((p) => ({ ...p, shortName: providerMemberName(p) }));
   }
   try {
     const raw = fs.readFileSync(providersFile, 'utf8');
@@ -379,12 +377,12 @@ export function loadProviders(): ProviderConfig[] {
       if (migrated) {
         saveProviders(next);
       }
-      return next;
+      return next.map((p) => ({ ...p, shortName: providerMemberName(p) }));
     }
   } catch {
     // Fallback to defaults if corrupted
   }
-  return structuredClone(DEFAULT_PROVIDERS);
+  return structuredClone(DEFAULT_PROVIDERS).map((p) => ({ ...p, shortName: providerMemberName(p) }));
 }
 
 export function saveProviders(providers: ProviderConfig[]): void {

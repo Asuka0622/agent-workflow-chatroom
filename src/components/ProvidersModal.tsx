@@ -22,6 +22,7 @@ import type {
   ProviderConnectionType,
   ProviderHealth,
 } from '../../shared/types';
+import { isCodexCliProvider, isCodexSetupProvider, providerMemberName, providerModelId } from '../../shared/providerModels';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 
@@ -481,31 +482,18 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
 
   const healthMap = new Map(health.map((h) => [h.id, h]));
 
-  const formatProviderLabel = (modelOrName: string, relayName?: string): string => {
-    const base = modelOrName.trim();
-    const relay = (relayName || '').trim();
-    if (!relay) return base;
-    if (base.includes(`(${relay})`) || base.includes(`（${relay}）`)) return base;
-    return `${base} (${relay})`;
-  };
-
   const updateField = (idx: number, patch: Partial<ProviderConfig>) => {
     setDraft((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
-        const next = { ...item, ...patch };
-        // Auto-sync display name as "模型名" or "模型名 (中转名)" when model or relayName changes
-        if ('model' in patch || 'relayName' in patch) {
-          const base =
-            (next.model || '').trim() ||
-            item.shortName.replace(/\s*[（(][^）)]+[）)]\s*$/, '').trim();
-          if (base) {
-            const label = formatProviderLabel(base, next.relayName);
-            next.shortName = label;
-            next.name = label;
-          }
-        }
-        return next;
+        return {
+          ...item,
+          ...patch,
+          ...('model' in patch && patch.model !== item.model && {
+            catalogLabel: isCodexCliProvider(item) ? patch.model?.trim() || undefined : undefined,
+            ...(!patch.model?.trim() && { shortName: item.name || item.shortName }),
+          }),
+        };
       }),
     );
   };
@@ -816,7 +804,9 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                     />
                     <div>
                       <div style={{ fontWeight: 700, fontSize: 14 }}>
-                        {p.shortName}
+                        {isCodexSetupProvider(p)
+                          ? tr('Codex CLI 设置', 'Codex CLI setup')
+                          : providerMemberName(p)}
                         <span className="conn-type-badge">
                           {connLabelMap[connType]}
                         </span>
@@ -860,12 +850,13 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                 {/* Common row: Display Name + Relay + Connection Mode */}
                 <div className="grid-2" style={{ marginTop: 10 }}>
                   <div className="field" style={{ marginBottom: 8 }}>
-                    <label>{tr('显示名称（默认自动用「模型名」或「模型名 (中转名)」）', 'Display Name')}</label>
+                    <label>{tr('成员昵称（可选）', 'Member nickname (optional)')}</label>
                     <input
                       className="input"
-                      value={p.shortName}
+                      placeholder={providerMemberName({ ...p, displayNameOverride: undefined })}
+                      value={p.displayNameOverride || ''}
                       onChange={(e) =>
-                        updateField(idx, { shortName: e.target.value, name: e.target.value })
+                        updateField(idx, { displayNameOverride: e.target.value })
                       }
                     />
                   </div>
@@ -1064,10 +1055,10 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
 
                     <div className="grid-2">
                       <div className="field" style={{ marginBottom: 8 }}>
-                        <label>{tr('指定模型名（可选，留空走订阅默认）', 'Model ID (optional, blank for default)')}</label>
+                        <label>{tr('模型 ID（优先用于入群和调用）', 'Model ID (used for chat and requests)')}</label>
                         <input
                           className="input"
-                          placeholder={tr('留空默认', 'Default')}
+                          placeholder={providerModelId(p) || tr('使用 CLI 当前默认模型', 'Use the current CLI default')}
                           value={p.model || ''}
                           onChange={(e) => updateField(idx, { model: e.target.value })}
                         />

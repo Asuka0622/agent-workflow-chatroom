@@ -12,6 +12,7 @@ import type {
   TokenUsage,
 } from '../shared/types.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
+import { declaredCliModel, isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
 import { runProviderCli } from './cliRunner.js';
 import { loadSavedAgents, saveAgentsList } from './store.js';
 
@@ -338,9 +339,14 @@ export class AgentHub extends EventEmitter {
         // ignore
       }
       const hasBridgeWatcher = fs.existsSync(path.join(this.getAgentBridgeDir(item.id), 'watch.py'));
+      const pinned = item.trigger?.type === 'cli'
+        ? modelFromCliArgs(item.trigger.command, item.trigger.args || [])
+        : undefined;
+      const knownModel = pinned && isCodexSetupName(item.modelName || item.name) ? pinned : undefined;
       this.agents.set(item.id, {
         info: {
           ...item,
+          ...(knownModel && { modelName: knownModel, name: formatDisplayName(knownModel, item.relayName) }),
           trigger: item.trigger || { type: 'manual' },
           online: item.online !== false,
           busy: false,
@@ -470,7 +476,10 @@ export class AgentHub extends EventEmitter {
     roomId?: string;
   }): { agent: ConnectedAgent; isReconnect: boolean } {
     this.ensureHydrated();
-    const rawModel = (params.model || params.name || '').trim().slice(0, 48) || '外部模型';
+    const triggerModel = params.trigger?.type === 'cli'
+      ? modelFromCliArgs(params.trigger.command, params.trigger.args || [])
+      : undefined;
+    const rawModel = (triggerModel || params.model || params.name || '').trim().slice(0, 128) || '外部模型';
     const relayName = inferRelayName({
       relay: params.relay,
       source: params.source,
@@ -478,7 +487,19 @@ export class AgentHub extends EventEmitter {
       baseUrl: params.baseUrl,
     });
     const displayName = formatDisplayName(rawModel, relayName);
-    const id = params.id?.trim() || this.slugifyId(rawModel);
+    let id = params.id?.trim();
+    if (!id) {
+      const stem = this.slugifyId(rawModel);
+      id = stem;
+      for (let suffix = 2; ; suffix++) {
+        const existing = this.agents.get(id)?.info;
+        if (!existing) break;
+        const sameModel = (existing.modelName || existing.name).toLowerCase() === rawModel.toLowerCase();
+        const sameRelay = !relayName || !existing.relayName || relayName.toLowerCase() === existing.relayName.toLowerCase();
+        if (sameModel && sameRelay) break;
+        id = `${stem}-${suffix}`;
+      }
+    }
     const now = new Date().toISOString();
     const existing = this.agents.get(id);
 
@@ -542,16 +563,17 @@ export class AgentHub extends EventEmitter {
     const entry = this.agents.get(agentId);
     if (!entry) return null;
 
+    const trigger = params.trigger || entry.info.trigger;
+    const cliModel = trigger?.type === 'cli'
+      ? (params.modelName && declaredCliModel(trigger.command, params.modelName)) ||
+        modelFromCliArgs(trigger.command, trigger.args || [])
+      : undefined;
     if (params.displayName !== undefined && params.displayName.trim()) {
       const customName = params.displayName.trim().slice(0, 48);
       entry.info.name = customName;
-      if (params.modelName === undefined && params.relayName === undefined) {
-        entry.info.modelName = customName;
-        entry.info.relayName = undefined;
-      }
-    } else if (params.modelName !== undefined || params.relayName !== undefined) {
+    } else if (params.modelName !== undefined || params.relayName !== undefined || (params.trigger && cliModel)) {
       const base =
-        params.modelName?.trim() ||
+        cliModel || params.modelName?.trim() ||
         entry.info.modelName ||
         entry.info.name.replace(/\s*[（(][^）)]+[）)]\s*$/, '').trim();
       const relay = params.relayName !== undefined ? params.relayName.trim() : entry.info.relayName || '';
@@ -691,6 +713,7 @@ export class AgentHub extends EventEmitter {
           subscriptionHint: '',
           command: trigger.command,
           args: trigger.args || [],
+          model: declaredCliModel(trigger.command, entry.info.modelName || ''),
           inputMode: trigger.inputMode || 'stdin',
           installCmd: '',
           loginCmd: '',

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
+import { cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
 import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
 import { codexComputerUseOff } from './codexComputerUse.js';
@@ -124,11 +125,22 @@ export interface AutoCliDetectionResult {
 export async function autoDetectCliTriggerForModel(
   modelName: string,
 ): Promise<AutoCliDetectionResult> {
-  const key = (modelName || '').toLowerCase();
+  const key = modelName.trim().toLowerCase();
+  const modelArgs = (command: string, base: string[]) => {
+    const model = declaredCliModel(command, modelName);
+    return model ? [...base, cliModelFlag(command)!, model] : base;
+  };
+  const needModel = (command: string): AutoCliDetectionResult => ({
+    found: false,
+    message: `请提供 ${command} 可用的具体模型 ID，已保留外部待命接入。`,
+  });
 
   // 1. Claude family -> official Claude Code CLI
   if (key.includes('claude') || key.includes('opus') || key.includes('sonnet') || key.includes('haiku')) {
-    const args = ['-p', '--output-format', 'text'];
+    if (!declaredCliModel('claude', modelName) && !/^(?:claude(?: code| cli)?|anthropic)$/.test(key)) {
+      return needModel('Claude');
+    }
+    const args = modelArgs('claude', ['-p', '--output-format', 'text']);
     const resolved = await resolveCommandPath('claude');
     if (resolved) {
       return {
@@ -152,7 +164,10 @@ export async function autoDetectCliTriggerForModel(
 
   // 2. Gemini / Antigravity family -> official Antigravity CLI (agy) first, fallback to legacy gemini CLI
   if (key.includes('gemini') || key.includes('antigravity') || key.includes('agy')) {
-    const agyArgs = ['-p', '--output-format', 'text'];
+    if (!declaredCliModel('agy', modelName) && !/^(?:gemini(?: cli)?|antigravity(?: cli)?|agy)$/.test(key)) {
+      return needModel('Gemini');
+    }
+    const agyArgs = modelArgs('agy', ['-p', '--output-format', 'text']);
     const agyResolved = await resolveCommandPath('agy');
     if (agyResolved) {
       return {
@@ -166,7 +181,7 @@ export async function autoDetectCliTriggerForModel(
     if (legacyResolved) {
       return {
         found: true,
-        trigger: { type: 'cli', command: 'gemini', args: ['-p', '-'], inputMode: 'stdin' },
+        trigger: { type: 'cli', command: 'gemini', args: modelArgs('gemini', ['-p', '-']), inputMode: 'stdin' },
         resolvedPath: legacyResolved,
         message: `已检测到旧版 gemini CLI（${legacyResolved}）；若个人账号登录受限建议改装 Antigravity CLI (agy)`,
       };
@@ -186,8 +201,9 @@ export async function autoDetectCliTriggerForModel(
   }
 
   // 3. Codex / OpenAI GPT / o-series -> official Codex CLI
-  if (key.includes('codex') || key.includes('gpt') || key.includes('openai') || /\bo[134]\b/.test(key)) {
-    const args = ['exec', '-'];
+  if (key.includes('codex') || key.includes('gpt') || key.includes('openai') || /^o\d+(?:-|$)/.test(key)) {
+    if (!declaredCliModel('codex', modelName)) return needModel('Codex');
+    const args = modelArgs('codex', ['exec', '-']);
     const resolved = await resolveCommandPath('codex');
     if (resolved) {
       return {
@@ -220,7 +236,7 @@ export async function autoDetectCliTriggerForModel(
     const resolved = await resolveCommandPath('ollama');
     if (resolved) {
       try {
-        const { stdout } = await execFileAsync('ollama', ['list'], {
+        const { stdout } = await execFileAsync(resolved, ['list'], {
           timeout: 5000,
           windowsHide: true,
         });
@@ -229,16 +245,8 @@ export async function autoDetectCliTriggerForModel(
           .slice(1)
           .map((line) => line.trim().split(/\s+/)[0])
           .filter(Boolean);
-        const token = key.includes('deepseek')
-          ? 'deepseek'
-          : key.includes('qwen')
-            ? 'qwen'
-            : key.includes('llama')
-              ? 'llama'
-              : key.includes('mistral')
-                ? 'mistral'
-                : '';
-        const matched = (token && models.find((m) => m.toLowerCase().includes(token))) || models[0];
+        const matched = models.find((model) => model.toLowerCase() === key) ||
+          (!key.includes(':') ? models.find((model) => model.toLowerCase() === `${key}:latest`) : undefined);
         if (matched) {
           return {
             found: true,
@@ -655,13 +663,22 @@ export function buildCliInvocation(
       args.push('--approval-mode', 'auto_edit');
     }
   }
-  if (provider.model && provider.modelFlag) {
-    args.push(provider.modelFlag, provider.model);
-  } else if (provider.model && isOllamaCli) {
+  const model = provider.model?.trim();
+  const modelFlag = provider.modelFlag || cliModelFlag(provider.command);
+  if (model && isOllamaCli) {
     const runIdx = args.indexOf('run');
     const modelIdx = args.findIndex((a, i) => i > runIdx && !a.startsWith('-'));
-    if (modelIdx > runIdx) args[modelIdx] = provider.model;
-    else args.splice(runIdx + 1, 0, provider.model);
+    if (modelIdx > runIdx) args[modelIdx] = model;
+    else args.splice(runIdx + 1, 0, model);
+  } else if (model && modelFlag) {
+    const flags = cliModelFlags(provider.command, modelFlag);
+    for (let index = args.length - 1; index >= 0; index--) {
+      const arg = args[index];
+      if (!flags.includes(arg.split('=', 1)[0])) continue;
+      const hasSeparateValue = !arg.includes('=') && args[index + 1] && !args[index + 1].startsWith('-');
+      args.splice(index, hasSeparateValue ? 2 : 1);
+    }
+    args.push(modelFlag, shellArg(model, platform));
   }
   const effort = provider.thinkingLevel;
   if (effort && effort !== 'default') {

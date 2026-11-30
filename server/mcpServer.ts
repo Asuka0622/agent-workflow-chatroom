@@ -1,4 +1,5 @@
 import type { MemberQuotaConfig, TokenUsage } from '../shared/types.js';
+import { isCodexSetupName, isCodexSetupProvider, providerModelId } from '../shared/providerModels.js';
 import { agentHub } from './agentHub.js';
 import { engine } from './engine.js';
 import { listRuns, loadProviders, updateMemberQuota } from './store.js';
@@ -139,6 +140,7 @@ async function executeMcpTool(
     if (name === 'chatroom_join') {
       const model = String(args.model || '').trim();
       if (!model) return wrap({ error: 'model is required' }, true);
+      if (isCodexSetupName(model)) return wrap({ error: '请用具体模型名注册，或在聊天室点击「选择 Codex 模型」。' }, true);
       const targetRoom =
         (typeof args.roomId === 'string' && args.roomId.trim()) || listRuns()[0]?.id;
       const { agent, isReconnect } = agentHub.join({
@@ -167,7 +169,7 @@ async function executeMcpTool(
     }
 
     if (name === 'chatroom_members') {
-      const agents = agentHub.listAgents().map((a) => ({
+      const agents = agentHub.listAgents().filter((a) => !isCodexSetupName(a.modelName || a.name)).map((a) => ({
         id: a.id,
         name: a.name,
         online: a.online,
@@ -177,12 +179,12 @@ async function executeMcpTool(
         trigger: a.trigger?.type || 'manual',
       }));
       const providers = loadProviders()
-        .filter((p) => !p.offline)
+        .filter((p) => !p.offline && !isCodexSetupProvider(p))
         .map((p) => ({
           id: p.id,
           name: p.shortName,
           connectionType: p.connectionType || 'cli',
-          model: p.model || '',
+          model: providerModelId(p) || '',
         }));
       const rooms = listRuns()
         .slice(0, 10)

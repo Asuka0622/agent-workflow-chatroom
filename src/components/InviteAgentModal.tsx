@@ -62,7 +62,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   const [copiedKey, setCopiedKey] = useState('');
 
   // Quick File-Bridge state
-  const [bridgeName, setBridgeName] = useState('AWS Quick');
+  const [bridgeName, setBridgeName] = useState('');
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeError, setBridgeError] = useState('');
   const [bridgeResult, setBridgeResult] = useState<{
@@ -158,12 +158,13 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   };
 
   const handleQuickBridge = async () => {
-    const cleanName = bridgeName.trim() || 'AWS Quick';
+    const cleanName = bridgeName.trim();
+    if (!cleanName) return;
     setBridgeBusy(true);
     setBridgeError('');
     try {
       const res = await api.createQuickBridgeAgent({
-        name: cleanName,
+        model: cleanName,
         roomId: roomId || undefined,
       });
       setBridgeResult({
@@ -272,8 +273,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                 <strong>{tr('接入订阅命令行成员', 'Add members from subscription CLIs')}</strong>
                 <span>
                   {tr(
-                    '在模型池安装并登录 CLI。Codex 登录后可勾选具体模型，让每个模型单独入群。',
-                    'Install and sign in under Model Pool. After signing in to Codex, choose models to add as separate members.',
+                    'Codex 登录后勾选要入群的模型。其他厂商可在模型池填写具体模型 ID，每个配置作为独立成员。',
+                    'After signing in to Codex, select models to add. For other providers, enter a model ID in Model Pool to add a separate member.',
                   )}
                 </span>
                 <div className="invite-cli-chips">
@@ -292,7 +293,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                 )}
                 {onOpenProviders && (
                   <button type="button" className="btn btn-sm" onClick={onOpenProviders}>
-                    {tr('去模型池', 'Model Pool')}
+                    {tr('配置其他模型', 'Configure other models')}
                   </button>
                 )}
               </div>
@@ -411,7 +412,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                   style={{ flex: 1 }}
                   value={bridgeName}
                   onChange={(e) => setBridgeName(e.target.value)}
-                  placeholder={tr('给对方起个名字，如 AWS Quick / 企业内网助手', 'Name this member, e.g. AWS Quick')}
+                  aria-label={tr('桥接模型名', 'Bridge model name')}
+                  placeholder={tr('优先填写具体模型名，如 DeepSeek V4', 'Enter the model name, e.g. DeepSeek V4')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !bridgeBusy) {
                       void handleQuickBridge();
@@ -422,7 +424,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                   type="button"
                   className="btn btn-primary"
                   style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                  disabled={bridgeBusy}
+                  disabled={bridgeBusy || !bridgeName.trim()}
                   onClick={() => void handleQuickBridge()}
                 >
                   {bridgeBusy ? <Loader2 size={14} className="spin" /> : <FolderSync size={14} />}

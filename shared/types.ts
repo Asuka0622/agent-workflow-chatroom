@@ -225,7 +225,19 @@ export type ChatRunEventType =
   | 'chat_claimed'
   | 'chat_completed'
   | 'chat_failed'
-  | 'chat_canceled';
+  | 'chat_canceled'
+  /** the user stopped the running replies to change direction */
+  | 'chat_interrupted'
+  /** an edit-mode member waits for the one editing before it */
+  | 'chat_edit_queued'
+  /** an edit-mode member got its own worktree and starts editing */
+  | 'chat_edit_started'
+  /** the user took back one of their messages */
+  | 'chat_retracted'
+  /** a retracted reply's file changes left the collaboration branch */
+  | 'chat_reverted'
+  /** a retracted reply's file changes could not be taken back out */
+  | 'chat_revert_failed';
 
 export interface RunEvent {
   id: string;

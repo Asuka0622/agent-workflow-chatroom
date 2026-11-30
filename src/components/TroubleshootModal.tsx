@@ -119,8 +119,10 @@ interface TroubleshootModalProps {
 }
 
 const abnormalEvents = new Set<RunEvent['type']>([
-  'chat_failed', 'chat_canceled', 'run_failed', 'run_aborted', 'node_failed',
+  'chat_failed', 'chat_canceled', 'chat_revert_failed', 'run_failed', 'run_aborted', 'node_failed',
 ]);
+/** the user steering the conversation: shown highlighted so they stand out among the routine events */
+const steeringEvents = new Set<RunEvent['type']>(['chat_interrupted', 'chat_retracted', 'chat_reverted']);
 
 export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
   agents,
@@ -213,7 +215,10 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                     ? errorDetails.get(event.messageId)
                     : undefined;
                   return (
-                    <li key={event.id} className={abnormalEvents.has(event.type) ? 'is-abnormal' : undefined}>
+                    <li
+                      key={event.id}
+                      className={abnormalEvents.has(event.type) ? 'is-abnormal' : steeringEvents.has(event.type) ? 'is-steering' : undefined}
+                    >
                       <time dateTime={event.timestamp}>{new Date(event.timestamp).toLocaleTimeString()}</time>
                       <div>
                         <div>{event.message}</div>

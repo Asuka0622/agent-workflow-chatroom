@@ -36,7 +36,7 @@ export function modelFromCliArgs(command: string, args: string[], flag?: string)
 export function providerModelId(provider: ProviderConfig): string | undefined {
   return provider.model?.trim() ||
     ((!provider.connectionType || provider.connectionType === 'cli')
-      ? modelFromCliArgs(provider.command, provider.args, provider.modelFlag)
+      ? modelFromCliArgs(provider.command, provider.args || [], provider.modelFlag)
       : undefined);
 }
 
@@ -50,7 +50,7 @@ export function isCodexSetupProvider(provider: ProviderConfig): boolean {
 }
 
 export function isCodexSetupName(name?: string): boolean {
-  return /^(?:(?:OpenAI\s+)?Codex(?:\s+CLI)?|ChatGPT|OpenAI)$/i.test(name?.trim() || '');
+  return /^(?:OpenAI\s+)?Codex(?:\s+CLI)?$/i.test(name?.trim() || '');
 }
 
 export function providerMemberName(provider: ProviderConfig): string {

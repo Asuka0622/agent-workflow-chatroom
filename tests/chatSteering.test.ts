@@ -36,6 +36,11 @@ describe('steering the conversation', () => {
     assert.notEqual(second.worktree?.baseCommit, first.worktree?.baseCommit, 'the second started from the first one’s result');
     const lineOf = (m: typeof first) => (m.senderId === 's1' ? 'one' : 'two');
     assert.equal(read(path.join(run.collab!.viewPath, 'notes.txt')), `${lineOf(first)}\n${lineOf(second)}\n`, 'appended after the first one’s line');
+    // the session log shows who waited and when each started editing
+    const queued = run.events.filter((e) => e.type === 'chat_edit_queued');
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].messageId, second.id);
+    assert.equal(run.events.filter((e) => e.type === 'chat_edit_started').length, 2);
   });
 
   test('a member is told what others changed since it last spoke', async () => {
@@ -60,6 +65,10 @@ describe('steering the conversation', () => {
     assert.equal(slow.status, 'error');
     assert.equal(ok.status, 'done');
     assert.ok(run.messages.some((m) => m.role === 'system' && m.content.includes('已打断上一轮回复')));
+    const ev = run.events.find((e) => e.type === 'chat_interrupted');
+    assert.ok(ev, 'the interrupt is in the session log');
+    assert.match(ev.message, /停掉 1 条进行中的回复（slow）/);
+    assert.equal(ev.turnId, ok.replyTo, 'tied to the new instruction');
   });
 
   test('retracting a message stops its turn, hides it, and takes its file changes back out', async () => {
@@ -76,6 +85,12 @@ describe('steering the conversation', () => {
     assert.equal(replies(run)[0].worktree?.status, 'reverted');
     assert.ok(!fs.existsSync(view), 'the file it added is gone from the branch');
     assert.match(run.messages[run.messages.length - 1].content, /已撤回一条消息和它引出的 1 条回复/);
+    const retracted = run.events.find((e) => e.type === 'chat_retracted');
+    assert.ok(retracted && retracted.turnId === userMsg.id);
+    assert.match(retracted.message, /撤回了一条消息「@m1 加一行」/);
+    const reverted = run.events.find((e) => e.type === 'chat_reverted');
+    assert.ok(reverted, 'the reverted files are in the session log');
+    assert.match(reverted.message, /notes\.txt/);
 
     // later members do not see it
     await engine.sendChatMessage(id, { content: '@echo 刚才说了什么', targetProviderIds: ['echo'] });
@@ -92,5 +107,6 @@ describe('steering the conversation', () => {
     const run = await engine.retractMessage(id, userMsg.id);
     assert.equal(replies(run)[0].status, 'error');
     assert.equal(replies(run)[0].content, '已撤回');
+    assert.match(run.events.find((e) => e.type === 'chat_retracted')!.message, /其中 1 条还在进行，已停掉/);
   });
 });

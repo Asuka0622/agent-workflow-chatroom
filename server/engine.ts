@@ -29,6 +29,7 @@ import {
   worktreeDiff,
 } from './worktrees.js';
 import { hasMention, mentionTokens, removeMention } from '../shared/mentions.js';
+import { isCodexSetupName, isCodexSetupProvider } from '../shared/providerModels.js';
 import { applyCollab, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
 import {
   collectGitSummary,
@@ -696,12 +697,12 @@ export class WorkflowEngine extends EventEmitter {
     if (!text || !text.includes('@')) return [];
     const candidates: Array<{ id: string; name: string }> = [];
     for (const a of agentHub.listAgents()) {
-      if (a.online && a.id !== senderId) {
+      if (a.online && a.id !== senderId && !isCodexSetupName(a.modelName || a.name)) {
         candidates.push({ id: a.id, name: a.name });
       }
     }
     for (const p of providers) {
-      if (p.offline || p.id === senderId) continue;
+      if (p.offline || p.id === senderId || isCodexSetupProvider(p)) continue;
       if (!candidates.some((c) => c.id === p.id)) {
         candidates.push({ id: p.id, name: p.shortName });
       }
@@ -723,6 +724,7 @@ export class WorkflowEngine extends EventEmitter {
     // 2. Fallback short-token @word match (e.g. "@DeepSeek" or "@AWS")
     const tokens = mentionTokens(remaining);
     for (const token of tokens) {
+      if (isCodexSetupName(token)) continue;
       if (token.length < 2) continue;
       if (token === '全员' || token === 'all') {
         for (const c of candidates) matched.push(c.id);
@@ -843,6 +845,11 @@ export class WorkflowEngine extends EventEmitter {
         : [];
 
     const actors = targetIds.map((id) => this.resolveActor(providers, id));
+    if (actors.some((actor) => actor.isConnectedAgent
+      ? isCodexSetupName(agentHub.getAgent(actor.id)?.modelName || actor.shortName)
+      : actor.provider && isCodexSetupProvider(actor.provider))) {
+      throw new Error('请先点击「选择 Codex 模型」，再点名要调用的具体模型。');
+    }
     const uniqueActors = actors.filter(
       (a, idx) => actors.findIndex((x) => x.id === a.id) === idx,
     );
@@ -852,7 +859,12 @@ export class WorkflowEngine extends EventEmitter {
       uniqueActors.map((t) => `@${t.shortName}`).join(' ') + (editMode && uniqueActors.length ? ' · 改文件模式' : '');
     // Changing direction: stop whatever is still running in this room, then send
     let interrupted = false;
+    let interruptNote = '';
     if (payload.interrupt && (run.messages.some((m) => m.status === 'streaming') || this.aborters.has(run.id))) {
+      const stopped = run.messages.filter((m) => m.role === 'assistant' && m.status === 'streaming');
+      interruptNote = stopped.length
+        ? `已打断上一轮：停掉 ${stopped.length} 条进行中的回复（${[...new Set(stopped.map((m) => m.senderName))].join('、')}）`
+        : '已打断上一轮：停掉还在进行的互聊接力';
       this.abortRun(run.id);
       interrupted = true;
       this.pushMessage(run, {
@@ -877,6 +889,9 @@ export class WorkflowEngine extends EventEmitter {
       status: 'done',
     });
 
+    if (interruptNote) {
+      this.emitUpdate(run, { type: 'chat_interrupted', turnId: userMessage.id, message: `${interruptNote}，按新指令继续` });
+    }
     const sentEvent = {
       type: 'chat_sent' as const,
       turnId: userMessage.id,
@@ -940,10 +955,10 @@ export class WorkflowEngine extends EventEmitter {
           const onlinePeers = [
             ...agentHub
               .listAgents()
-              .filter((a) => a.online && a.id !== currentActorId)
+              .filter((a) => a.online && a.id !== currentActorId && !isCodexSetupName(a.modelName || a.name))
               .map((a) => `@${a.name}`),
             ...providers
-              .filter((p) => !p.offline && p.id !== currentActorId)
+              .filter((p) => !p.offline && p.id !== currentActorId && !isCodexSetupProvider(p))
               .map((p) => `@${p.shortName}`),
           ];
           const uniquePeers = Array.from(new Set(onlinePeers));
@@ -1062,6 +1077,7 @@ export class WorkflowEngine extends EventEmitter {
             const lock = this.acquireEditLock(run.id);
             releaseEdit = lock.release;
             if (lock.waiting) {
+              trace('chat_edit_queued', `「${actor.shortName}」排队改文件：等前面的成员改完，在它的结果上继续`);
               const before = msg.stageTitle;
               msg.stageTitle = relayTag ? `${relayTag} · 排队改文件` : '排队改文件';
               onLog('[改文件] 前面还有成员在改文件：等它改完，在它的结果上继续');
@@ -1077,7 +1093,7 @@ export class WorkflowEngine extends EventEmitter {
             try {
               chatWt = await startPiece(run, `chat-${msg.id}`);
               msg.worktree = chatWt;
-              this.emitUpdate(run);
+              trace('chat_edit_started', `「${actor.shortName}」开始改文件（从协作分支 ${chatWt.baseCommit.slice(0, 7)} 开始）`);
               onLog(`[改文件] 已创建独立工作区：${chatWt.path}，从本会话协作分支的最新进度开始（含其他成员的改动）`);
             } catch (err) {
               onLog(`[改文件] ${err instanceof Error ? err.message : String(err)}；这条回复不改文件，只回复文字`);
@@ -1396,16 +1412,42 @@ ${promptBody}${editHint}`;
       r.retracted = true;
     }
     msg.retracted = true;
+    const stoppedNow = replies.filter((r) => r.content === '已撤回' && r.status === 'error').length;
+    this.emitUpdate(run, {
+      type: 'chat_retracted',
+      turnId: messageId,
+      messageId,
+      message:
+        `撤回了一条消息「${msg.content.replace(/\s+/g, ' ').slice(0, 40)}${msg.content.length > 40 ? '…' : ''}」` +
+        ` · 它引出的 ${replies.length} 条回复${stoppedNow ? `（其中 ${stoppedNow} 条还在进行，已停掉）` : ''}不再给后面的成员看`,
+    });
     // newest first, so a later member's change built on an earlier one comes out first
     let reverted = 0;
     const failed: string[] = [];
     for (const r of [...replies].reverse()) {
       if (r.worktree?.status !== 'collab') continue;
+      const files = r.worktree.files;
+      const shown = files.slice(0, 5).join('、') + (files.length > 5 ? ` 等 ${files.length} 个文件` : '');
       try {
         r.worktree = await revertPiece(run, r.worktree, `${r.senderName} 的回复（撤回）`);
         reverted += 1;
+        this.emitUpdate(run, {
+          type: 'chat_reverted',
+          turnId: messageId,
+          messageId: r.id,
+          memberId: r.senderId,
+          message: `「${r.senderName}」改过的文件已从协作分支撤回：${shown || '（无文件）'}`,
+        });
       } catch (err) {
-        failed.push(`${r.senderName}：${err instanceof Error ? err.message : String(err)}`);
+        const reason = err instanceof Error ? err.message : String(err);
+        failed.push(`${r.senderName}：${reason}`);
+        this.emitUpdate(run, {
+          type: 'chat_revert_failed',
+          turnId: messageId,
+          messageId: r.id,
+          memberId: r.senderId,
+          message: `「${r.senderName}」改过的文件没法单独撤回（${shown}）：${reason}`,
+        });
       }
     }
     this.pushMessage(run, {

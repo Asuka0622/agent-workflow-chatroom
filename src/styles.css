@@ -10901,3 +10901,4 @@ button.jr-contents-head span {
 .studio-user-turn.is-retracted .studio-user-text { text-decoration: line-through; }
 .interrupt-send-btn { border-color: rgba(245, 158, 11, 0.6); color: #b45309; }
 .interrupt-send-btn:hover { background: rgba(245, 158, 11, 0.12); }
+.diag-log-list li.is-steering { border-left: 3px solid rgba(245, 158, 11, 0.7); }

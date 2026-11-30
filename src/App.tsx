@@ -65,6 +65,7 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types';
+import { isCodexSetupName, isCodexSetupProvider, providerModelId } from '../shared/providerModels';
 import {
   getNativeThinkingOptions,
   getThinkingFullLabel,
@@ -626,17 +627,18 @@ export const App: React.FC = () => {
 
   // Only show actually connected / configured members in member list & @mentions!
   const onlineAgents = useMemo(
-    () => connectedAgents.filter((a) => a.online),
+    () => connectedAgents.filter((a) => a.online && !isCodexSetupName(a.modelName || a.name)),
     [connectedAgents],
   );
 
   const offlineAgents = useMemo(
-    () => connectedAgents.filter((a) => !a.online),
+    () => connectedAgents.filter((a) => !a.online && !isCodexSetupName(a.modelName || a.name)),
     [connectedAgents],
   );
 
   const configuredProviders = useMemo(() => {
     return providers.filter((p) => {
+      if (isCodexSetupProvider(p)) return false;
       if (p.connectionType && p.connectionType !== 'cli') {
         return Boolean(p.apiKey?.trim() && p.model?.trim());
       }
@@ -693,10 +695,10 @@ export const App: React.FC = () => {
         bridgeActive: false,
         subtitle: p.connectionType && p.connectionType !== 'cli'
           ? `直连 API · ${p.model || p.id}`
-          : `本地订阅 CLI · ${p.model || p.command}`,
+          : `本地订阅 CLI · ${providerModelId(p) || p.command}`,
         thinkingLevel: p.thinkingLevel || ('default' as ThinkingLevel),
         thinkingOptions: getNativeThinkingOptions({
-          modelName: p.model || p.shortName,
+          modelName: providerModelId(p) || p.shortName,
           id: p.id,
           command: p.command,
         }),
@@ -807,7 +809,7 @@ export const App: React.FC = () => {
       );
     } else {
       const res = await api.patchProvider(member.id, {
-        shortName: payload.name,
+        ...(payload.name !== oldName ? { shortName: payload.name } : {}),
         avatar: payload.avatar,
         accentColor: payload.accentColor,
       });
@@ -1507,6 +1509,7 @@ export const App: React.FC = () => {
       // 2. Fallback short-token @word match for remaining unmatched @tokens
       const explicitTokens = mentionTokens(remainingText);
       for (const token of explicitTokens) {
+        if (isCodexSetupName(token)) continue;
         if (token === '全员' || token === 'all') {
           matchedIds.push(...activeMemberIds);
           continue;
@@ -5538,7 +5541,7 @@ export const App: React.FC = () => {
             setShowCodexModels(true);
           }}
           cliMembers={providers
-            .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
+            .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !isCodexSetupProvider(p) && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
             .map((p) => ({ id: p.id, name: p.shortName, ready: Boolean(providerHealth[p.id]?.installed) }))}
           onRenameAgent={handleRenameAgent}
           onDeleteAgent={handleDeleteAgent}

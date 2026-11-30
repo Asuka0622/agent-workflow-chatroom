@@ -2,11 +2,16 @@ import { fakeProvider, reqNode, node, tmpRoot, waitForRun } from './helpers.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { CodexCliModel, ProviderConfig } from '../shared/types.js';
+import path from 'node:path';
+import { hasMention, mentionTokens } from '../shared/mentions.js';
+import { isCodexSetupProvider, providerModelId } from '../shared/providerModels.js';
+import { AgentHub } from '../server/agentHub.js';
 import { buildCliInvocation, claudeSubagentActivity } from '../server/cliRunner.js';
 import { addCodexModelMembers, joinedCodexModels } from '../server/codexModels.js';
 import { engine } from '../server/engine.js';
 import {
   loadMemberUsage,
+  loadProviders,
   loadWorkflow,
   saveProviders,
   saveWorkflow,
@@ -64,6 +69,64 @@ describe('joining Codex models', () => {
     assert.deepEqual(memberIds, ['custom-label']);
     assert.deepEqual(providers, [{ ...existing, offline: false }]);
     assert.throws(() => addCodexModelMembers(providers, catalog, ['missing'], 'codex'), /不在当前 Codex 模型目录/);
+  });
+
+  test('a named Codex model in existing command args is already joined', () => {
+    const setup = cli('C:\\Program Files\\Codex\\codex.exe', ['exec', '-'], { id: 'codex' });
+    const existing = cli('codex', ['exec', '--model=gpt-second', '-'], { id: 'existing' });
+    assert.equal(isCodexSetupProvider(setup), true);
+    assert.equal(isCodexSetupProvider(existing), false);
+    assert.deepEqual([...joinedCodexModels([setup, existing])], ['gpt-second']);
+    const result = addCodexModelMembers([setup, existing], catalog, ['gpt-second'], 'codex');
+    assert.deepEqual(result.memberIds, ['existing']);
+    assert.equal(result.providers.length, 2);
+  });
+});
+
+describe('model-first member identity', () => {
+  test('existing model-pool configs use their model ID and keep an explicit nickname', () => {
+    saveProviders([
+      cli('claude', ['-p', '--model', 'claude-sonnet-test'], { shortName: 'Claude' }),
+      cli('ollama', ['run', 'qwen-test:14b'], { shortName: 'Ollama' }),
+      cli('', [], { id: 'api', shortName: '兼容 API', connectionType: 'openai_api', model: 'deepseek/test', relayName: 'Relay' }),
+      cli('', [], { id: 'named', shortName: 'Provider', connectionType: 'openai_api', model: 'doubao-test', displayNameOverride: '我的助手' }),
+    ]);
+    assert.deepEqual(loadProviders().map((p) => p.shortName), [
+      'claude-sonnet-test', 'qwen-test:14b', 'deepseek/test (Relay)', '我的助手',
+    ]);
+  });
+
+  test('external members with distinct model IDs do not reconnect as the same member', () => {
+    process.env.CHATROOM_BRIDGE_DIR = path.join(tmpRoot, 'model-identity-bridge');
+    const hub = new AgentHub();
+    const first = hub.join({ model: 'qwen-test:14b' }).agent;
+    const second = hub.join({ model: 'qwen-test-14b' }).agent;
+    assert.notEqual(first.id, second.id);
+    assert.equal(hub.join({ model: 'qwen-test:14b' }).agent.id, first.id);
+    assert.equal(hub.join({ model: 'qwen-test-14b' }).agent.id, second.id);
+    const pinned = hub.join({
+      name: 'Claude',
+      trigger: { type: 'cli', command: 'claude', args: ['-p', '--model', 'claude-sonnet-test'] },
+    }).agent;
+    assert.equal(pinned.modelName, 'claude-sonnet-test');
+    const renamed = hub.updateAgent(pinned.id, { displayName: '研究助手' });
+    assert.equal(renamed?.name, '研究助手');
+    assert.equal(renamed?.modelName, 'claude-sonnet-test');
+  });
+
+  test('model variants are distinguishable in @mentions', () => {
+    assert.equal(hasMention('@gpt-test-mini 看这里', 'gpt-test'), false);
+    assert.equal(hasMention('@qwen-test:14b 看这里', 'qwen-test'), false);
+    assert.equal(hasMention('@qwen-test:14b 看这里', 'qwen-test:14b'), true);
+    assert.deepEqual(mentionTokens('@qwen-test:14b 看这里'), ['qwen-test:14b']);
+  });
+
+  test('an explicit model replaces old CLI model flags and supports inferred provider flags', () => {
+    const chosen = cli('claude', ['-p', '--model=old-model'], { model: 'claude-test' });
+    assert.equal(providerModelId(chosen), 'claude-test');
+    const { args } = buildCliInvocation(chosen, 'hi');
+    assert.ok(!args.some((arg) => arg.includes('old-model')));
+    assert.deepEqual(args.slice(-2), ['--model', 'claude-test']);
   });
 });
 

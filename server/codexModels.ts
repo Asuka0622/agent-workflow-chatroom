@@ -1,17 +1,16 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
+import { isCodexCliProvider, isCodexSetupProvider, providerModelId } from '../shared/providerModels.js';
 import type { CodexCliModel, ProviderConfig } from '../shared/types.js';
 import { buildAugmentedEnv, resolveCommandPath } from './cliRunner.js';
-import { subscriptionKeyOf } from './store.js';
 
 const CODEX_PROVIDER = DEFAULT_PROVIDERS.find((provider) => provider.id === 'codex')!;
-const isCodexCli = (provider: ProviderConfig) => subscriptionKeyOf(provider) === 'cli:codex';
 const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 const pendingCatalogs = new Map<string, Promise<CodexCliModel[]>>();
 
 export function codexCliCommand(providers: ProviderConfig[]): string {
-  const codex = providers.filter(isCodexCli);
+  const codex = providers.filter(isCodexCliProvider);
   return (codex.find((provider) => provider.id === CODEX_PROVIDER.id) ?? codex[0] ?? CODEX_PROVIDER).command;
 }
 
@@ -116,7 +115,8 @@ async function readCodexCliModels(command: string): Promise<CodexCliModel[]> {
 
 export function joinedCodexModels(providers: ProviderConfig[]): Set<string> {
   return new Set(
-    providers.filter((provider) => isCodexCli(provider) && !provider.offline && provider.model).map((provider) => provider.model!),
+    providers.filter((provider) => isCodexCliProvider(provider) && !provider.offline)
+      .flatMap((provider) => providerModelId(provider) || []),
   );
 }
 
@@ -133,14 +133,14 @@ export function addCodexModelMembers(
   }
 
   const next = providers.map((provider) =>
-    isCodexCli(provider) && provider.id === CODEX_PROVIDER.id && !provider.model?.trim()
+    isCodexSetupProvider(provider)
       ? { ...provider, offline: true }
       : provider,
   );
   const usedIds = new Set(next.map((provider) => provider.id));
   const memberIds: string[] = [];
   for (const modelId of choices) {
-    const existing = next.findIndex((provider) => isCodexCli(provider) && provider.model === modelId);
+    const existing = next.findIndex((provider) => isCodexCliProvider(provider) && providerModelId(provider) === modelId);
     if (existing !== -1) {
       if (next[existing].offline) next[existing] = { ...next[existing], offline: false };
       memberIds.push(next[existing].id);
@@ -148,6 +148,8 @@ export function addCodexModelMembers(
     }
 
     const model = byModel.get(modelId)!;
+    const label = models.some((entry) => entry.model !== modelId && entry.displayName === model.displayName)
+      ? modelId : model.displayName;
     const stem = `codex-model-${modelId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
     let id = stem;
     for (let suffix = 2; usedIds.has(id); suffix++) id = `${stem}-${suffix}`;
@@ -155,8 +157,9 @@ export function addCodexModelMembers(
     next.push({
       ...CODEX_PROVIDER,
       id,
-      name: model.displayName,
-      shortName: model.displayName,
+      name: label,
+      shortName: label,
+      catalogLabel: label,
       connectionType: 'cli',
       command,
       args: [...CODEX_PROVIDER.args],

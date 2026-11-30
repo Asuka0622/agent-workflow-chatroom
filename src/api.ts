@@ -410,7 +410,7 @@ export const api = {
       method: 'POST',
     }),
 
-  createQuickBridgeAgent: (payload: { name: string; avatar?: string; roomId?: string }) =>
+  createQuickBridgeAgent: (payload: { model: string; avatar?: string; roomId?: string }) =>
     request<{
       ok: boolean;
       agent: ConnectedAgent;

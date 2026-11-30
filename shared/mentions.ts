@@ -10,12 +10,12 @@ function boundaryBefore(text: string, at: number): boolean {
   return at === 0 || !LOCAL_PART.test(text[at - 1]);
 }
 
-/** After the name: not more of an ASCII word, and not ".something" (a domain). */
+/** Keep model variants such as "-mini", ":14b", and namespace suffixes together. */
 function boundaryAfter(text: string, end: number): boolean {
   const next = text[end];
   if (next === undefined) return true;
   if (/[A-Za-z0-9_]/.test(next)) return false;
-  if (next === '.' && /[A-Za-z0-9]/.test(text[end + 1] || '')) return false;
+  if (/[.\-/:]/.test(next) && /[A-Za-z0-9]/.test(text[end + 1] || '')) return false;
   return true;
 }
 
@@ -51,10 +51,10 @@ export function removeMention(text: string, name: string): string {
 /** The words written after a real "@" (lower-cased), for the loose "@deep" → DeepSeek match. */
 export function mentionTokens(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/@([^\s@,，。！？!?:：；;()（）[\]、]+)/g)) {
+  for (const m of text.matchAll(/@([^\s@,，。！？!?：；;()（）[\]、]+)/g)) {
     const at = m.index ?? 0;
     if (!boundaryBefore(text, at)) continue;
-    const token = m[1].replace(/[.。…]+$/, '').toLowerCase();
+    const token = m[1].replace(/[.。…:]+$/, '').toLowerCase();
     if (token) out.push(token);
   }
   return out;
