@@ -221,6 +221,12 @@ export const api = {
       method: 'POST',
     }),
 
+  retractMessage: (runId: string, msgId: string) =>
+    request<{ run: WorkflowRun }>(
+      `/api/runs/${encodeURIComponent(runId)}/messages/${encodeURIComponent(msgId)}/retract`,
+      { method: 'POST' },
+    ),
+
   cancelMessage: (runId: string, msgId: string) =>
     request<{ run: WorkflowRun }>(
       `/api/runs/${encodeURIComponent(runId)}/messages/${encodeURIComponent(msgId)}/cancel`,

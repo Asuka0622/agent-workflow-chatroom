@@ -65,7 +65,6 @@ interface PendingDispatch {
 
 interface InternalAgent {
   info: ConnectedAgent;
-  queue: AgentTask[];
   activeTask?: PendingDispatch;
   pendingDispatches: Map<string, PendingDispatch>;
 }
@@ -349,7 +348,6 @@ export class AgentHub extends EventEmitter {
           lastBridgeAt: item.lastBridgeAt || (hasBridgeWatcher ? item.lastSeenAt : undefined),
           activeTaskId: undefined,
         },
-        queue: [],
         pendingDispatches: new Map(),
       });
     }
@@ -399,6 +397,13 @@ export class AgentHub extends EventEmitter {
     if (!dispatch || dispatch.claimed) return;
     dispatch.claimed = true;
     dispatch.onClaimed?.(via);
+  }
+
+  private claimActiveTask(entry: InternalAgent, via: 'wait' | 'pull'): AgentTask | null {
+    const dispatch = entry.activeTask;
+    if (!dispatch || dispatch.claimed) return null;
+    this.markClaimed(dispatch, via);
+    return dispatch.task;
   }
 
   private persist(): void {
@@ -513,7 +518,6 @@ export class AgentHub extends EventEmitter {
 
     this.agents.set(id, {
       info,
-      queue: [],
       pendingDispatches: new Map(),
     });
     this.ensureAgentBridgeDirs(id);
@@ -602,7 +606,6 @@ export class AgentHub extends EventEmitter {
     }
     entry.pendingDispatches.clear();
     entry.activeTask = undefined;
-    entry.queue = [];
     entry.info.busy = false;
     entry.info.activeTaskId = undefined;
   }
@@ -740,8 +743,8 @@ export class AgentHub extends EventEmitter {
 
     return new Promise<string>((resolve, reject) => {
       const cleanup = () => {
+        const wasActive = entry.activeTask?.task.taskId === task.taskId;
         entry.pendingDispatches.delete(task.taskId);
-        entry.queue = entry.queue.filter((t) => t.taskId !== task.taskId);
         this.removeBridgeTaskFile(agentId, task.taskId);
         // FIFO: the oldest still-pending task becomes the active one (Map keeps insertion order)
         const nextRemaining = entry.pendingDispatches.values().next().value;
@@ -750,18 +753,22 @@ export class AgentHub extends EventEmitter {
         entry.info.activeTaskId = nextRemaining?.task.taskId;
         options?.signal?.removeEventListener('abort', onAbort);
         this.notify();
+        if (wasActive && nextRemaining) {
+          // Let a room-wide cancellation clear its remaining tasks before waking a listener.
+          queueMicrotask(() => {
+            if (entry.info.online && entry.activeTask && !entry.activeTask.claimed) this.wakeWaiters(agentId);
+          });
+        }
       };
 
       const timer = setTimeout(() => {
         cleanup();
-        entry.queue = entry.queue.filter((t) => t.taskId !== task.taskId);
         reject(new Error(`任务已超时取消（等待按需唤醒超过 ${Math.round(timeoutMs / 60000)} 分钟）`));
       }, timeoutMs);
 
       const onAbort = () => {
         clearTimeout(timer);
         cleanup();
-        entry.queue = entry.queue.filter((t) => t.taskId !== task.taskId);
         reject(new Error('用户手动终止了当前任务'));
       };
 
@@ -795,7 +802,6 @@ export class AgentHub extends EventEmitter {
       entry.pendingDispatches.set(task.taskId, dispatch);
       // FIFO: keep serving the oldest pending task first; a new task only becomes active when none is pending
       if (!entry.activeTask) entry.activeTask = dispatch;
-      entry.queue.push(task);
       entry.info.busy = true;
       entry.info.activeTaskId = entry.activeTask.task.taskId;
       const taskFilePath = this.writeBridgeTaskFile(agentId, task);
@@ -821,11 +827,14 @@ export class AgentHub extends EventEmitter {
         replyMdPath,
         directPrompt,
       });
-      const hasListener = this.isListening(agentId);
+      const ready = entry.activeTask === dispatch;
+      const hasListener = ready && this.isListening(agentId);
       options?.onLog?.(
-        hasListener
-          ? `[实时监听直达] 任务 ${task.taskId} 已毫秒级推送给正在零耗待命的「${entry.info.name}」（同步写入桥接文件 ${taskFilePath}）。\n`
-          : `[按需待唤醒] 任务 ${task.taskId} 已就绪（已同步写入文件桥接 ${taskFilePath}），支持 HTTP/CLI 或目录读写回执。\n`,
+        !ready
+          ? `[排队中] 任务 ${task.taskId} 等待「${entry.info.name}」完成上一条任务。\n`
+          : hasListener
+            ? `[实时监听直达] 任务 ${task.taskId} 已推送给正在待命的「${entry.info.name}」。\n`
+            : `[按需待唤醒] 任务 ${task.taskId} 已就绪（已同步写入文件桥接 ${taskFilePath}），支持 HTTP/CLI 或目录读写回执。\n`,
       );
       this.notify();
       this.wakeWaiters(agentId);
@@ -850,10 +859,9 @@ export class AgentHub extends EventEmitter {
     entry.info.lastListenAt = nowIso;
     entry.info.standbySince ??= nowIso;
 
-    const immediate = entry.activeTask?.task || entry.queue[0] || null;
+    if (signal?.aborted) return { task: null, timeout: true, stopped: false };
+    const immediate = this.claimActiveTask(entry, 'wait');
     if (immediate) {
-      const dispatch = entry.pendingDispatches.get(immediate.taskId) || entry.activeTask;
-      this.markClaimed(dispatch, 'wait');
       entry.info.lastTaskAt = nowIso;
       this.notify();
       return { task: immediate, timeout: false, stopped: false };
@@ -862,7 +870,7 @@ export class AgentHub extends EventEmitter {
     // Every empty return makes the agent's model spend a turn calling wait again; after hours with no
     // work, stop the standby instead of letting it burn quota overnight.
     const idleSince = Date.parse(entry.info.lastTaskAt || entry.info.standbySince);
-    if (Number.isFinite(idleSince) && Date.now() - idleSince > this.standbyIdleLimitMs) {
+    if (!entry.activeTask && Number.isFinite(idleSince) && Date.now() - idleSince > this.standbyIdleLimitMs) {
       entry.info.standbySince = undefined;
       entry.info.listening = false;
       entry.info.standbyAutoStoppedAt = nowIso;
@@ -904,13 +912,11 @@ export class AgentHub extends EventEmitter {
           finish(null, false, true);
           return;
         }
-        const nextTask = entry.activeTask?.task || entry.queue[0] || null;
+        const nextTask = this.claimActiveTask(entry, 'wait');
         if (nextTask) {
           const ts = new Date().toISOString();
           entry.info.lastSeenAt = ts;
           entry.info.lastListenAt = ts;
-          const dispatch = entry.pendingDispatches.get(nextTask.taskId) || entry.activeTask;
-          this.markClaimed(dispatch, 'wait');
           entry.info.lastTaskAt = ts;
           finish(nextTask, false, false);
         }
@@ -948,17 +954,9 @@ export class AgentHub extends EventEmitter {
     }
     entry.info.online = true;
     entry.info.lastSeenAt = new Date().toISOString();
+    const task = this.claimActiveTask(entry, 'pull');
     this.notify();
-
-    if (entry.activeTask) {
-      this.markClaimed(entry.activeTask, 'pull');
-      return entry.activeTask.task;
-    }
-    const next = entry.queue[0] || null;
-    if (next) {
-      this.markClaimed(entry.pendingDispatches.get(next.taskId), 'pull');
-    }
-    return next;
+    return task;
   }
 
   reportProgress(agentId: string, message: string): boolean {
@@ -1016,7 +1014,6 @@ export class AgentHub extends EventEmitter {
       );
       active.onUsage(normalized);
     }
-    entry.queue = entry.queue.filter((t) => t.taskId !== active.task.taskId);
     this.removeBridgeTaskFile(agentId, active.task.taskId);
     active.resolve(finalContent);
     return true;

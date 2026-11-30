@@ -12,7 +12,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { ConnectedAgent } from '../../shared/types';
+import type { ConnectedAgent, RunEvent, WorkflowRun } from '../../shared/types';
 import { MemberAvatar } from './MemberAvatar';
 import { useI18n } from '../i18n';
 
@@ -110,6 +110,7 @@ export function diagnoseMessageError(content: string): ErrorDiagnosis {
 
 interface TroubleshootModalProps {
   agents: ConnectedAgent[];
+  run?: WorkflowRun | null;
   onClose: () => void;
   onOpenProviders: () => void;
   onStopStandby: (agentId: string, name: string) => Promise<void>;
@@ -117,8 +118,13 @@ interface TroubleshootModalProps {
   onToast: (msg: string) => void;
 }
 
+const abnormalEvents = new Set<RunEvent['type']>([
+  'chat_failed', 'chat_canceled', 'run_failed', 'run_aborted', 'node_failed',
+]);
+
 export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
   agents,
+  run,
   onClose,
   onOpenProviders,
   onStopStandby,
@@ -128,6 +134,25 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
   const { tr } = useI18n();
   const [copiedId, setCopiedId] = useState('');
   const [detectingId, setDetectingId] = useState('');
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [logQuery, setLogQuery] = useState('');
+  const query = logQuery.trim().toLowerCase();
+  const events = (run?.events || []).filter((event) =>
+    (!onlyAbnormal || abnormalEvents.has(event.type)) &&
+    [event.message, event.type, event.turnId, event.taskId, event.memberId, event.nodeId, event.messageId]
+      .some((field) => field?.toLowerCase().includes(query)),
+  );
+  const errorDetails = new Map(run?.messages.filter((message) => message.status === 'error')
+    .map((message) => [message.id, message.content]));
+
+  const copySessionLog = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ roomId: run?.id, events }, null, 2));
+      onToast(tr('已复制当前筛选下的会话日志', 'Copied the filtered session log'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr('无法复制会话日志', 'Could not copy the session log'));
+    }
+  };
 
   const copyStandby = async (agent: ConnectedAgent) => {
     await navigator.clipboard.writeText(buildStandbyPrompt(agent.id));
@@ -142,7 +167,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Wrench size={15} />
-            <h2>{tr('连接诊断与常见问题解决', 'Connection Diagnostics & Troubleshooting')}</h2>
+            <h2>{tr('会话日志与连接诊断', 'Session Logs & Connection Diagnostics')}</h2>
             <span className="ef-index-tag">DIAG</span>
           </div>
           <button type="button" className="mini-icon-btn" onClick={onClose}>
@@ -151,6 +176,66 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <section className="diag-section" aria-labelledby="session-log-heading">
+            <div className="diag-section-head">
+              <h3 id="session-log-heading" className="diag-section-title">
+                <Activity size={13} />
+                {tr('当前会话日志', 'Current session log')}
+              </h3>
+              <button type="button" className="tl-btn" onClick={copySessionLog} disabled={!events.length}>
+                <Copy size={11} /> {tr('复制日志', 'Copy log')}
+              </button>
+            </div>
+            <div className="diag-log-controls">
+              <input
+                type="search"
+                className="input"
+                aria-label={tr('搜索会话日志', 'Search the session log')}
+                placeholder={tr('搜索成员、事件或任务 ID', 'Search member, event, or task ID')}
+                value={logQuery}
+                onChange={(event) => setLogQuery(event.target.value)}
+              />
+              <label>
+                <input type="checkbox" checked={onlyAbnormal} onChange={(event) => setOnlyAbnormal(event.target.checked)} />
+                {tr('仅看异常', 'Issues only')}
+              </label>
+            </div>
+            {events.length === 0 ? (
+              <p className="invite-empty">
+                {!run ? tr('打开会话后即可查看日志。', 'Open a session to view its log.')
+                  : run.events?.length ? tr('没有匹配的事件。', 'No matching events.')
+                  : tr('当前会话暂无事件。', 'No events in this session yet.')}
+              </p>
+            ) : (
+              <ol className="diag-log-list">
+                {events.slice().reverse().map((event) => {
+                  const error = abnormalEvents.has(event.type) && event.messageId
+                    ? errorDetails.get(event.messageId)
+                    : undefined;
+                  return (
+                    <li key={event.id} className={abnormalEvents.has(event.type) ? 'is-abnormal' : undefined}>
+                      <time dateTime={event.timestamp}>{new Date(event.timestamp).toLocaleTimeString()}</time>
+                      <div>
+                        <div>{event.message}</div>
+                        <div className="diag-log-meta">
+                          {event.turnId && <code title={event.turnId}>{tr('轮次', 'Turn')} {event.turnId}</code>}
+                          {(event.taskId || event.messageId) && <code>{event.taskId || event.messageId}</code>}
+                          {event.nodeId && <code>{event.nodeId}</code>}
+                          {event.durationMs !== undefined && <span>{(event.durationMs / 1000).toFixed(1)} s</span>}
+                        </div>
+                        {error && (
+                          <details>
+                            <summary>{tr('错误详情', 'Error details')}</summary>
+                            <pre>{error}</pre>
+                          </details>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
           {/* Section 1: Real-time Agent Standby Diagnostics */}
           <div className="diag-section">
             <div className="diag-section-head">

@@ -67,6 +67,18 @@ switch (mode) {
     console.log(`appended ${arg}`);
     break;
   }
+  case 'append-slow': {
+    // the same, after a pause, so another member is certainly working at the same time
+    console.log('thinking');
+    await sleep(1500);
+    fs.appendFileSync(path.join(process.cwd(), 'notes.txt'), `${arg}\n`);
+    console.log(`appended ${arg}`);
+    break;
+  }
+  case 'echo':
+    // prints the prompt it got, so tests can check what a member was told
+    console.log(prompt);
+    break;
   case 'write': {
     // edits a file in the working folder: the first line of its prompt
     fs.writeFileSync(path.join(process.cwd(), 'agent-notes.txt'), `${prompt.split('\n')[0]}\n`);

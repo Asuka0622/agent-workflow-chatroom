@@ -5,6 +5,7 @@ import path from 'node:path';
 import type {
   ApprovalPayload,
   ChatMessage,
+  ChatRunEventType,
   ChatSendPayload,
   CreateRunPayload,
   NodeExecutionState,
@@ -208,6 +209,57 @@ export class WorkflowEngine extends EventEmitter {
   private aborters = new Map<string, Set<AbortController>>();
   private messageAborters = new Map<string, AbortController>();
   private activePromises = new Map<string, Promise<void>>();
+  private chatDispatchStarts = new Map<string, Promise<void>>();
+  /** One member at a time edits files in a room, each starting from the previous one's result */
+  private editLocks = new Map<string, Promise<void>>();
+  /** The aborter of each chat turn, by the user message that started it (for retracting) */
+  private turnAborters = new Map<string, AbortController>();
+
+  private acquireEditLock(runId: string): { waiting: boolean; ready: Promise<void>; release: () => void } {
+    const previous = this.editLocks.get(runId);
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = (previous || Promise.resolve()).then(() => mine);
+    this.editLocks.set(runId, tail);
+    void tail.then(() => {
+      if (this.editLocks.get(runId) === tail) this.editLocks.delete(runId);
+    });
+    return { waiting: Boolean(previous), ready: previous || Promise.resolve(), release };
+  }
+
+  /** What other members changed recently (files + a short diff), so a member notices before it works. */
+  private async othersChangesNote(run: WorkflowRun, actorId: string): Promise<string> {
+    if (run.collab?.status !== 'active') return '';
+    const msgs = run.messages || [];
+    let lastOwn = -1;
+    msgs.forEach((m, i) => {
+      if (m.role === 'assistant' && m.senderId === actorId && m.status === 'done') lastOwn = i;
+    });
+    const pieces = msgs
+      .filter((m, i) => i > lastOwn && m.role === 'assistant' && m.senderId !== actorId && !m.retracted && m.worktree?.status === 'collab')
+      .slice(-3);
+    if (!pieces.length) return '';
+    const parts: string[] = [];
+    for (const m of pieces) {
+      const diff = await pieceDiff(m.worktree!, 2500);
+      parts.push(`- ${m.senderName} 改了 ${m.worktree!.files.slice(0, 8).join('、')}${diff ? `\n\`\`\`diff\n${diff}\n\`\`\`` : ''}`);
+    }
+    return `\n\n【你上次回复之后，其他成员改过的代码（已在协作分支上）】\n${parts.join('\n')}\n动手前先看一下这些改动，别把别人刚改好的地方改回去。`;
+  }
+
+  private reserveChatDispatch(memberId: string) {
+    const previous = this.chatDispatchStarts.get(memberId) ?? Promise.resolve();
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.then(() => started);
+    this.chatDispatchStarts.set(memberId, tail);
+    void tail.then(() => {
+      if (this.chatDispatchStarts.get(memberId) === tail) this.chatDispatchStarts.delete(memberId);
+    });
+    return { previous, release };
+  }
 
   private registerAborter(runId: string, aborter: AbortController): void {
     let set = this.aborters.get(runId);
@@ -396,7 +448,7 @@ export class WorkflowEngine extends EventEmitter {
 
   private buildRecentHistory(run: WorkflowRun, limit = 12): string {
     const msgs = (run.messages || [])
-      .filter((m) => m.status === 'done' && m.content.trim())
+      .filter((m) => m.status === 'done' && m.content.trim() && !m.retracted)
       .slice(-limit);
     if (msgs.length === 0) return '（暂无历史群聊消息）';
     return msgs
@@ -798,7 +850,22 @@ export class WorkflowEngine extends EventEmitter {
     const editMode = Boolean(payload.editMode);
     const mentionPrefix =
       uniqueActors.map((t) => `@${t.shortName}`).join(' ') + (editMode && uniqueActors.length ? ' · 改文件模式' : '');
-    this.pushMessage(run, {
+    // Changing direction: stop whatever is still running in this room, then send
+    let interrupted = false;
+    if (payload.interrupt && (run.messages.some((m) => m.status === 'streaming') || this.aborters.has(run.id))) {
+      this.abortRun(run.id);
+      interrupted = true;
+      this.pushMessage(run, {
+        role: 'system',
+        senderId: 'system',
+        senderName: '群助手',
+        accentColor: '#f59e0b',
+        content: '已打断上一轮回复，按下面的新指令继续。',
+        logs: [],
+        status: 'done',
+      });
+    }
+    const userMessage = this.pushMessage(run, {
       role: 'user',
       senderId: 'human',
       senderName: '我',
@@ -810,11 +877,21 @@ export class WorkflowEngine extends EventEmitter {
       status: 'done',
     });
 
-    // Never silently fall back to providers[0] (e.g. Claude Opus) if no target was specified
+    const sentEvent = {
+      type: 'chat_sent' as const,
+      turnId: userMessage.id,
+      message: `群聊消息已发送 · ${uniqueActors.length} 位目标成员`,
+    };
     if (uniqueActors.length === 0) {
-      this.emitUpdate(run);
+      this.emitUpdate(run, sentEvent);
       return run;
     }
+
+    // Keep the first reply's context fixed even if another message arrives during preparation.
+    const initialHistory = this.buildRecentHistory(run, 14);
+    const dispatchStarts = new Map(uniqueActors
+      .filter((actor) => actor.isConnectedAgent)
+      .map((actor) => [actor.id, this.reserveChatDispatch(actor.id)] as const));
 
     const rawRelayMax = payload.autoRelayMaxRounds;
     const autoRelayMaxRounds =
@@ -826,10 +903,11 @@ export class WorkflowEngine extends EventEmitter {
     const relayEnabled = autoRelayMaxRounds !== 0;
 
     run.status = 'running';
-    this.emitUpdate(run);
+    this.emitUpdate(run, sentEvent);
 
     const aborter = new AbortController();
     this.registerAborter(run.id, aborter);
+    this.turnAborters.set(userMessage.id, aborter);
 
     const waitAbortable = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -886,6 +964,11 @@ export class WorkflowEngine extends EventEmitter {
           relayTag?: string,
           roundIdx = 0,
         ): Promise<{ actorId: string; actorName: string; content: string; ok: boolean }> => {
+          const start = roundIdx === 0 ? dispatchStarts.get(actor.id) : undefined;
+          if (start) await start.previous;
+          if (aborter.signal.aborted) {
+            return { actorId: actor.id, actorName: actor.shortName, content: '', ok: false };
+          }
           const startMs = Date.now();
           const useMock =
             !actor.isConnectedAgent &&
@@ -900,7 +983,7 @@ export class WorkflowEngine extends EventEmitter {
           const isManualAgent =
             actor.isConnectedAgent &&
             (connHint === 'manual' || isReconnectingAgent || isBridgeAgent);
-          const recentHistory = this.buildRecentHistory(run, 14);
+          const recentHistory = roundIdx === 0 ? initialHistory : this.buildRecentHistory(run, 14);
           const relayHint = buildRelayHint(actor.id, roundIdx);
           const materialsContext = this.buildMaterialsContext(run, actor.id);
 
@@ -922,6 +1005,7 @@ export class WorkflowEngine extends EventEmitter {
 
           const msg = this.pushMessage(run, {
             role: 'assistant',
+            replyTo: userMessage.id,
             senderId: actor.id,
             senderName: actor.shortName,
             avatar: actor.avatar,
@@ -934,7 +1018,21 @@ export class WorkflowEngine extends EventEmitter {
               : undefined,
             status: 'streaming',
           });
-          this.emitUpdate(run);
+          let taskId: string | undefined;
+          const trace = (type: ChatRunEventType, message: string) => this.emitUpdate(run, {
+            type,
+            turnId: userMessage.id,
+            messageId: msg.id,
+            memberId: actor.id,
+            taskId,
+            durationMs: msg.durationMs,
+            message,
+          });
+          const msgAborter = new AbortController();
+          this.messageAborters.set(msg.id, msgAborter);
+          const forwardAbort = () => msgAborter.abort();
+          aborter.signal.addEventListener('abort', forwardAbort, { once: true });
+          trace('chat_started', `「${actor.shortName}」准备接收群聊任务`);
 
           const onLog = (chunk: string) => {
             const lines = chunk.replace(/\r?\n/g, '\n').split('\n').filter((l) => l.trim());
@@ -946,12 +1044,11 @@ export class WorkflowEngine extends EventEmitter {
 
           const onClaimed = (via: 'wait' | 'pull' | 'progress' | 'bridge') => {
             msg.wakePrompt = undefined;
-            msg.bridgeTaskId = undefined;
             msg.bridgeDirectPrompt = undefined;
             const claimedLabel =
               via === 'bridge' ? '文件桥接 · 已回执' : '已接单 · 生成中';
             msg.stageTitle = relayTag ? `${relayTag} · ${claimedLabel}` : claimedLabel;
-            this.emitUpdate(run);
+            trace('chat_claimed', `「${actor.shortName}」已接单（${via}）`);
           };
 
           let capturedUsage: TokenUsage | undefined;
@@ -959,7 +1056,24 @@ export class WorkflowEngine extends EventEmitter {
           // the workspace directly, so take a snapshot to show afterwards what changed.
           const isCliMember = !actor.isConnectedAgent && !isApi && !useMock;
           let chatWt: NodeWorktree | undefined;
+          let releaseEdit: (() => void) | undefined;
           if (editMode && isCliMember) {
+            // one member edits at a time, each starting from the previous one's result
+            const lock = this.acquireEditLock(run.id);
+            releaseEdit = lock.release;
+            if (lock.waiting) {
+              const before = msg.stageTitle;
+              msg.stageTitle = relayTag ? `${relayTag} · 排队改文件` : '排队改文件';
+              onLog('[改文件] 前面还有成员在改文件：等它改完，在它的结果上继续');
+              this.emitUpdate(run);
+              await Promise.race([
+                lock.ready,
+                new Promise<void>((resolve) => msgAborter.signal.addEventListener('abort', () => resolve(), { once: true })),
+              ]);
+              msg.stageTitle = before;
+            }
+          }
+          if (editMode && isCliMember && !msgAborter.signal.aborted) {
             try {
               chatWt = await startPiece(run, `chat-${msg.id}`);
               msg.worktree = chatWt;
@@ -1009,20 +1123,17 @@ export class WorkflowEngine extends EventEmitter {
             );
           };
           let promptTextForUsage = `${recentHistory}\n${promptBody}${materialsContext}${relayHint}`;
-          const msgAborter = new AbortController();
-          this.messageAborters.set(msg.id, msgAborter);
-          const forwardAbort = () => msgAborter.abort();
-          if (aborter.signal.aborted) {
-            msgAborter.abort();
-          } else {
-            aborter.signal.addEventListener('abort', forwardAbort, { once: true });
-          }
 
           try {
+            msgAborter.signal.throwIfAborted();
+            // what others changed since this member last spoke, so it does not work blind
+            const othersNote = useMock ? '' : await this.othersChangesNote(run, actor.id).catch(() => '');
             if (actor.isConnectedAgent) {
               msg.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
-              const fullAgentPrompt = `${promptBody}${materialsContext}${relayHint}${editHint}`;
+              const fullAgentPrompt = `${promptBody}${materialsContext}${othersNote}${relayHint}${editHint}`;
               promptTextForUsage = `${recentHistory}\n${fullAgentPrompt}`;
+              // Allow the next message to enqueue as soon as this dispatch starts.
+              start?.release();
               msg.content = await agentHub.dispatchTask(
                 actor.id,
                 {
@@ -1037,9 +1148,10 @@ export class WorkflowEngine extends EventEmitter {
                   signal: msgAborter.signal,
                   onLog,
                   onDispatched: (meta) => {
+                    taskId = meta.taskId;
                     msg.bridgeTaskId = meta.taskId;
                     msg.bridgeDirectPrompt = meta.directPrompt;
-                    this.emitUpdate(run);
+                    trace('chat_dispatched', `已将任务加入「${actor.shortName}」的队列`);
                   },
                   onClaimed,
                   onUsage: (u) => {
@@ -1072,7 +1184,7 @@ ${repoContext}
 ${gitSummary}${materialsContext}
 
 【最近群聊记录】
-${recentHistory}
+${recentHistory}${othersNote}
 
 【当前需要你回复的消息】
 ${promptBody}${editHint}`;
@@ -1124,7 +1236,7 @@ ${promptBody}${editHint}`;
             msg.status = 'done';
             msg.durationMs = Date.now() - startMs;
             this.promoteMessageToActualOrder(run, msg);
-            this.emitUpdate(run);
+            trace('chat_completed', `「${actor.shortName}」已回复`);
             return { actorId: actor.id, actorName: actor.shortName, content: msg.content, ok: true };
           } catch (err) {
             msg.wakePrompt = undefined;
@@ -1140,12 +1252,18 @@ ${promptBody}${editHint}`;
               msg.worktree = await discardNodeWorktree(chatWt).catch(() => ({ ...chatWt!, status: 'discarded' as const }));
             }
             await recordDirectWrites();
-            this.emitUpdate(run);
+            trace(
+              msgAborter.signal.aborted ? 'chat_canceled' : 'chat_failed',
+              msgAborter.signal.aborted
+                ? `「${actor.shortName}」的回复已取消`
+                : `「${actor.shortName}」回复失败（${classifyModelFailure(err)}）`,
+            );
             return { actorId: actor.id, actorName: actor.shortName, content: '', ok: false };
           } finally {
             aborter.signal.removeEventListener('abort', forwardAbort);
             this.messageAborters.delete(msg.id);
             directWriters.delete(msg.id);
+            releaseEdit?.();
           }
         };
 
@@ -1209,6 +1327,7 @@ ${promptBody}${editHint}`;
 
           inFlight.add(taskPromise);
           void taskPromise.finally(() => {
+            if (roundIdx === 0) dispatchStarts.get(actor.id)?.release();
             inFlight.delete(taskPromise);
           });
         };
@@ -1236,6 +1355,8 @@ ${promptBody}${editHint}`;
           this.emitUpdate(run);
         }
       } finally {
+        for (const start of dispatchStarts.values()) start.release();
+        this.turnAborters.delete(userMessage.id);
         this.unregisterAborter(run.id, aborter);
         if (
           run.status === 'running' &&
@@ -1248,6 +1369,61 @@ ${promptBody}${editHint}`;
       }
     })();
 
+    return run;
+  }
+
+  /**
+   * Take back one of the user's messages: stop the turn it started (relays included), leave it and its
+   * replies out of later prompts, and take their file changes back out of the collaboration branch.
+   */
+  async retractMessage(runId: string, messageId: string): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    if (!run) throw new Error('找不到对应的聊天室');
+    const msg = run.messages.find((m) => m.id === messageId);
+    if (!msg || msg.role !== 'user') throw new Error('只能撤回自己发的消息');
+    if (msg.retracted) return run;
+    this.turnAborters.get(messageId)?.abort();
+    const replies = run.messages.filter((m) => m.replyTo === messageId);
+    for (const r of replies) {
+      this.messageAborters.get(r.id)?.abort();
+      if (r.status === 'streaming') {
+        r.status = 'error';
+        r.content = '已撤回';
+        r.wakePrompt = undefined;
+        r.bridgeTaskId = undefined;
+        r.bridgeDirectPrompt = undefined;
+      }
+      r.retracted = true;
+    }
+    msg.retracted = true;
+    // newest first, so a later member's change built on an earlier one comes out first
+    let reverted = 0;
+    const failed: string[] = [];
+    for (const r of [...replies].reverse()) {
+      if (r.worktree?.status !== 'collab') continue;
+      try {
+        r.worktree = await revertPiece(run, r.worktree, `${r.senderName} 的回复（撤回）`);
+        reverted += 1;
+      } catch (err) {
+        failed.push(`${r.senderName}：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.pushMessage(run, {
+      role: 'system',
+      senderId: 'system',
+      senderName: '群助手',
+      accentColor: '#64748b',
+      content:
+        `已撤回一条消息和它引出的 ${replies.length} 条回复，后面的成员不会再看到它们。` +
+        (reverted ? `其中 ${reverted} 条回复改过的文件已从协作分支撤回。` : '') +
+        (failed.length ? `\n\n这些改动没法单独撤回，还留在协作分支上：\n${failed.map((f) => `- ${f}`).join('\n')}` : ''),
+      logs: [],
+      status: 'done',
+    });
+    if (!run.messages.some((m) => m.status === 'streaming') && run.status === 'running' && !this.activePromises.has(run.id)) {
+      run.status = 'idle';
+    }
+    this.emitUpdate(run);
     return run;
   }
 

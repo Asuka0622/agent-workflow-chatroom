@@ -42,8 +42,10 @@ import {
   UserPlus,
   UserRound,
   UserRoundX,
+  Undo2,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ApprovalPayload,
@@ -252,6 +254,8 @@ export const App: React.FC = () => {
   const preflightInProgress = useRef(false);
   const checkedWorkflow = useRef<{ workflow: WorkflowDefinition; repoPath: string } | null>(null);
   const activeRoomId = useRef(activeRun?.id);
+  // the next chat send stops the replies still running first ("interrupt and change direction")
+  const interruptNextSend = useRef(false);
   activeRoomId.current = activeRun?.id;
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [inlineFeedback, setInlineFeedback] = useState('');
@@ -1592,8 +1596,11 @@ export const App: React.FC = () => {
     setPendingAttachments([]);
     setMentionQuery(null);
     setSlashQuery(null);
+    const interrupt = mode === 'chat' && interruptNextSend.current;
+    interruptNextSend.current = false;
     try {
       const { run } = await api.sendChat(roomId, {
+        interrupt: interrupt || undefined,
         content: text,
         attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         targetProviderIds: resolvedTargets,
@@ -1710,6 +1717,31 @@ export const App: React.FC = () => {
       const { run } = await api.rerunFromNode(activeRun.id, nodeId);
       setActiveRun(run);
       flash('已从该板块重跑');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /** Retract one of your messages (and what it started); with `edit`, put it back in the input box. */
+  const handleRetract = async (msg: ChatMessage, edit: boolean) => {
+    if (!activeRun) return;
+    const replies = activeRun.messages.filter((m) => m.replyTo === msg.id);
+    const changed = replies.filter((m) => m.worktree?.status === 'collab').length;
+    const ask = changed
+      ? tr(
+          `撤回这条消息？它引出的 ${replies.length} 条回复会停掉并被忽略，其中 ${changed} 条改过的文件会从协作分支撤回。`,
+          `Retract this message? Its ${replies.length} replies stop and are ignored; ${changed} of them have file changes that leave the collaboration branch.`,
+        )
+      : tr(`撤回这条消息？它引出的 ${replies.length} 条回复会停掉，后面的成员不会再看到它们。`, `Retract this message? Its ${replies.length} replies stop and later members will not see them.`);
+    if (!window.confirm(ask)) return;
+    try {
+      const { run } = await api.retractMessage(activeRun.id, msg.id);
+      if (activeRoomId.current === run.id) setActiveRun(run);
+      if (edit) {
+        setInput(msg.content);
+        if (msg.attachments?.length) flash(tr('附件没有放回输入框，需要的话请重新添加', 'Attachments were not put back; add them again if needed'));
+        textareaRef.current?.focus();
+      }
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
@@ -2587,8 +2619,8 @@ export const App: React.FC = () => {
                   type="button"
                   className="mini-icon-btn"
                   title={tr(
-                    '连接诊断与常见问题解决（心跳待命 / 掉线 / 报错排障）',
-                    'Diagnostics & Troubleshooting',
+                    '会话日志与连接诊断',
+                    'Session Logs & Connection Diagnostics',
                   )}
                   onClick={() => setShowTroubleshoot(true)}
                 >
@@ -3304,8 +3336,29 @@ export const App: React.FC = () => {
 
                   if (msg.role === 'user') {
                     return (
-                      <div key={msg.id} className="studio-user-turn">
+                      <div key={msg.id} className={`studio-user-turn ${msg.retracted ? 'is-retracted' : ''}`}>
+                        {!msg.retracted && activeRun && (
+                          <div className="user-msg-actions">
+                            <button
+                              type="button"
+                              title={tr('撤回：停掉这条消息引出的回复，后面的成员不会再看到它；它们改过的文件也从协作分支撤回', 'Retract: stop the replies it started and hide it from later prompts; their file changes leave the collaboration branch')}
+                              onClick={() => void handleRetract(msg, false)}
+                            >
+                              <Undo2 size={12} />
+                              {tr('撤回', 'Retract')}
+                            </button>
+                            <button
+                              type="button"
+                              title={tr('撤回后把这条消息放回输入框，改好再发', 'Retract and put it back in the input box to fix and resend')}
+                              onClick={() => void handleRetract(msg, true)}
+                            >
+                              <Pencil size={12} />
+                              {tr('编辑重发', 'Edit & resend')}
+                            </button>
+                          </div>
+                        )}
                         <div className="studio-user-bubble">
+                          {msg.retracted && <div className="studio-user-tag">{tr('已撤回', 'Retracted')}</div>}
                           {msg.stageTitle && (
                             <div className="studio-user-tag">{msg.stageTitle}</div>
                           )}
@@ -3347,7 +3400,8 @@ export const App: React.FC = () => {
                   return (
                     <article
                       key={msg.id}
-                      className="studio-ai-turn"
+                      className={`studio-ai-turn ${msg.retracted ? 'is-retracted' : ''}`}
+                      title={msg.retracted ? tr('这条回复已随你的消息一起撤回，后面的成员看不到它', 'Retracted with your message; later members do not see it') : undefined}
                     >
                       <div className="studio-ai-head">
                         <MemberAvatar
@@ -5223,14 +5277,31 @@ export const App: React.FC = () => {
                     <span>{tr('按板块跑', 'Workflow')}</span>
                   </button>
                 )}
+                {isRunning && (input.trim() || pendingAttachments.length > 0) && (
+                  <button
+                    type="button"
+                    className="workflow-pill-btn interrupt-send-btn"
+                    title={tr(
+                      '停掉正在进行的回复和互聊接力，再按这条新指令继续（换方向、纠正跑偏时用）',
+                      'Stop the replies and relay still running, then continue with this new instruction',
+                    )}
+                    onClick={() => {
+                      interruptNextSend.current = true;
+                      void handleSend('chat');
+                    }}
+                  >
+                    <Zap size={13} />
+                    <span>{tr('打断并改方向', 'Interrupt & redirect')}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="send-circle"
                   disabled={!input.trim() && pendingAttachments.length === 0}
                   title={
                     isRunning
-                      ? '继续发送新消息（无需等上一条回执结束）(Enter)'
-                      : '发送给选中的模型 (Enter)'
+                      ? tr('补充一条消息，不打断正在进行的回复 (Enter)', 'Add a message without stopping the running replies (Enter)')
+                      : tr('发送给选中的模型 (Enter)', 'Send to the selected models (Enter)')
                   }
                   onClick={() => void handleSend('chat')}
                 >
@@ -5426,7 +5497,14 @@ export const App: React.FC = () => {
               </p>
             </div>
             <div className="modal-footer">
-              <button type="button" className="btn btn-sm" onClick={() => setPaidGuard(null)}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  interruptNextSend.current = false;
+                  setPaidGuard(null);
+                }}
+              >
                 {tr('先不发', 'Cancel')}
               </button>
               <button
@@ -5470,6 +5548,7 @@ export const App: React.FC = () => {
       {showTroubleshoot && (
         <TroubleshootModal
           agents={connectedAgents}
+          run={activeRun}
           onClose={() => setShowTroubleshoot(false)}
           onOpenProviders={() => setShowProviders(true)}
           onStopStandby={async (agentId, name) => {

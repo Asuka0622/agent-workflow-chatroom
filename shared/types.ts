@@ -47,6 +47,8 @@ export interface ProviderConfig {
   id: string;
   name: string;
   shortName: string;
+  displayNameOverride?: string;
+  catalogLabel?: string;
   relayName?: string;
   avatar?: string;
   offline?: boolean;
@@ -216,6 +218,15 @@ export interface NodeWorktree {
   error?: string;
 }
 
+export type ChatRunEventType =
+  | 'chat_sent'
+  | 'chat_started'
+  | 'chat_dispatched'
+  | 'chat_claimed'
+  | 'chat_completed'
+  | 'chat_failed'
+  | 'chat_canceled';
+
 export interface RunEvent {
   id: string;
   timestamp: string;
@@ -230,8 +241,14 @@ export interface RunEvent {
     | 'node_completed'
     | 'node_failed'
     | 'node_skipped'
-    | 'approval_submitted';
+    | 'approval_submitted'
+    | ChatRunEventType;
   nodeId?: string;
+  turnId?: string;
+  memberId?: string;
+  messageId?: string;
+  taskId?: string;
+  durationMs?: number;
   message: string;
 }
 
@@ -324,6 +341,10 @@ export interface ChatMessage {
   workspaceChanges?: string[];
   /** Another directly-writing member was working at the same time, so workspaceChanges may include theirs */
   workspaceChangesShared?: boolean;
+  /** Assistant replies: the user message that started this turn (relays included) */
+  replyTo?: string;
+  /** Taken back by the user: left out of later prompts */
+  retracted?: boolean;
 }
 
 export interface TaskMaterial {
@@ -388,6 +409,8 @@ export interface ChatSendPayload {
    * external agents write the workspace directly. Off = members are asked not to change files.
    */
   editMode?: boolean;
+  /** Stop the replies still running in this room first, then send (changing direction) */
+  interrupt?: boolean;
 }
 
 export type AgentTrigger =

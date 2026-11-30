@@ -1177,6 +1177,14 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ run });
   });
 
+  app.post('/api/runs/:id/messages/:msgId/retract', async (req, res) => {
+    try {
+      res.json({ run: await engine.retractMessage(req.params.id, req.params.msgId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/runs/:id/messages/:msgId/cancel', (req, res) => {
     const run = engine.cancelMessage(req.params.id, req.params.msgId);
     if (!run) {
