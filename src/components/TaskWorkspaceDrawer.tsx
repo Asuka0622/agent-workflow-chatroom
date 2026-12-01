@@ -33,6 +33,7 @@ import type {
   WorkflowRun,
 } from '../../shared/types';
 import { MarkdownView } from './MarkdownView';
+import { MemberShare } from './MemberShare';
 
 export type WorkspaceTab = 'progress' | 'materials' | 'stages';
 
@@ -400,6 +401,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
         {/* ===== TAB 1: Visual Task Progress ===== */}
         {activeTab === 'progress' && (
           <div className="progress-panel">
+            <MemberShare run={run ?? null} />
             <div className="progress-summary-card">
               <div className="progress-summary-top">
                 <span className="td-state">
