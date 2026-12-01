@@ -353,6 +353,10 @@ export interface ChatMessage {
   content: string;
   attachments?: ChatAttachment[];
   logs: string[];
+  /** what the member has written so far, while it is still working (cleared when the reply is done) */
+  liveText?: string;
+  /** the member's tool steps: files read and changed, commands run (kept after the reply for review) */
+  steps?: LiveStep[];
   commandPreview?: string;
   wakePrompt?: string;
   bridgeTaskId?: string;
@@ -731,4 +735,16 @@ export interface BriefingItem {
   roomTitle: string;
   level: 'info' | 'warn' | 'action';
   text: string;
+}
+
+/** One thing a member did while working, parsed from its CLI's event stream. */
+export interface LiveStep {
+  id: string;
+  kind: 'read' | 'edit' | 'command' | 'search' | 'web' | 'mcp' | 'agent' | 'plan' | 'think' | 'other';
+  /** e.g. "读取 src/App.tsx", "运行 npm test" */
+  title: string;
+  /** command output, the change made, the plan items… (trimmed) */
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  at: string;
 }

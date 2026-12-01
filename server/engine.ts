@@ -57,6 +57,7 @@ import {
 } from './store.js';
 import { estimateTextTokens, normalizeTokenUsage } from './tokenEstimator.js';
 import { HANDOFF_INSTRUCTION, handoffView, type HandoffMode } from './handoff.js';
+import type { LiveUpdate } from './liveEvents.js';
 
 /**
  * Room title from the first message: drop @mentions and a leading greeting, keep the first line.
@@ -1056,6 +1057,28 @@ export class WorkflowEngine extends EventEmitter {
             if (msg.logs.length > 200) msg.logs = msg.logs.slice(-200);
             this.emit(`run:${run.id}`, run);
           };
+          // live text and tool steps from Claude / Codex, pushed to the page a few times a second
+          let liveTimer: ReturnType<typeof setTimeout> | undefined;
+          const pushLive = () => {
+            if (liveTimer) return;
+            liveTimer = setTimeout(() => {
+              liveTimer = undefined;
+              if (msg.status === 'streaming') this.emit(`run:${run.id}`, run);
+            }, 250);
+          };
+          const onLive = (u: LiveUpdate) => {
+            if (u.text !== undefined) msg.liveText = u.text;
+            if (u.textDelta) msg.liveText = (msg.liveText || '') + u.textDelta;
+            if (msg.liveText && msg.liveText.length > 20000) msg.liveText = msg.liveText.slice(-20000);
+            if (u.step) {
+              const steps = (msg.steps ||= []);
+              const i = steps.findIndex((s) => s.id === u.step!.id);
+              if (i >= 0) steps[i] = u.step;
+              else steps.push(u.step);
+              if (steps.length > 120) msg.steps = steps.slice(-120);
+            }
+            pushLive();
+          };
 
           const onClaimed = (via: 'wait' | 'pull' | 'progress' | 'bridge') => {
             msg.wakePrompt = undefined;
@@ -1215,6 +1238,7 @@ ${promptBody}${editHint}`;
                     allowEdits: Boolean(chatWt),
                     signal: msgAborter.signal,
                     onLog,
+                    onLive,
                   });
               msg.commandPreview = res.commandPreview;
               msg.content = res.output;
@@ -1250,6 +1274,7 @@ ${promptBody}${editHint}`;
               autoRefreshBalance(actor.id);
             }
             msg.status = 'done';
+            msg.liveText = undefined;
             msg.durationMs = Date.now() - startMs;
             this.promoteMessageToActualOrder(run, msg);
             trace('chat_completed', `「${actor.shortName}」已回复`);
@@ -1260,6 +1285,9 @@ ${promptBody}${editHint}`;
             msg.bridgeDirectPrompt = undefined;
             msg.stageTitle = relayTag || undefined;
             msg.status = 'error';
+            msg.liveText = undefined;
+            // steps that never finished did not finish
+            for (const s of msg.steps || []) if (s.status === 'running') s.status = 'error';
             msg.durationMs = Date.now() - startMs;
             msg.content = msgAborter.signal.aborted
               ? '已取消等待（跳过本条回复）'

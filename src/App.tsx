@@ -103,6 +103,7 @@ import { BRAND } from './brand';
 import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './components/RinneMascot';
 import { RinneAssistant } from './components/RinneAssistant';
 import { FoldableContent, groupReplies, ReplyGroup } from './components/ReplyGroup';
+import { LiveProgress, StepsReview } from './components/LiveSteps';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
 import { JournalCover, type CoverIssue, type CoverStep } from './components/JournalCover';
@@ -3591,6 +3592,7 @@ export const App: React.FC = () => {
                       <div
                         className={`studio-ai-content ${msg.status === 'error' ? 'is-error' : ''}`}
                       >
+                        {msg.steps && msg.steps.length > 0 && <StepsReview steps={msg.steps} />}
                         {msg.logs.length > 0 && (
                           <details className="studio-thought-toggle">
                             <summary>
@@ -4055,6 +4057,8 @@ export const App: React.FC = () => {
                                   )}
                                 </div>
                               </div>
+
+                              <LiveProgress msg={msg} />
 
                               {manualReplyMsgId === msg.id && (
                                 <div className="wake-manual-reply">

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { ClaudeLiveParser, CodexLiveParser, LineSplitter, type LiveUpdate } from './liveEvents.js';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
 import { cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
@@ -55,6 +56,8 @@ export interface RunCliOptions {
   allowEdits?: boolean;
   /** Attach the MCP servers enabled on the plugin page (Claude / Codex). Default true. */
   mcp?: boolean;
+  /** Live progress (Claude / Codex): reply text as it is written, and each tool step */
+  onLive?: (update: LiveUpdate) => void;
 }
 
 /** MCP servers handed to one CLI run: the specs, and for Claude the config file already written. */
@@ -549,6 +552,8 @@ export interface CliInvocation {
   args: string[];
   jsonKind: 'claude' | 'gemini' | null;
   expectClaudeJson: boolean;
+  /** `codex exec --json`: events instead of plain text (live steps, exact tokens) */
+  codexJson: boolean;
   isOllamaCli: boolean;
   commandPreview: string;
   /** environment for the child process on top of the usual one (MCP secrets) */
@@ -609,6 +614,14 @@ export function buildCliInvocation(
     const fmtIdx = args.findIndex((a) => a === '--output-format' || a === '-o');
     if (fmtIdx >= 0) args[fmtIdx + 1] = 'stream-json';
     if (!args.includes('--verbose')) args.push('--verbose');
+    // the reply text token by token, for the live view
+    if (!args.includes('--include-partial-messages')) args.push('--include-partial-messages');
+  }
+  // Codex: JSONL events (each command, file change and message) instead of plain text
+  const codexJson = isCmd('codex') && args[0] === 'exec';
+  if (codexJson && !args.includes('--json')) {
+    const stdinIdx = args.lastIndexOf('-');
+    args.splice(stdinIdx > 0 ? stdinIdx : args.length, 0, '--json');
   }
   // Subagents (Claude's Agent tool): blocked unless the member allows them, since they share the quota.
   // When allowed, forward their text so the run log can show what they are doing (stream-json only).
@@ -711,7 +724,7 @@ export function buildCliInvocation(
       : `${provider.command} ${args.slice(0, -1).join(' ')} "<prompt>"`;
 
 
-  return { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped };
+  return { args, jsonKind, expectClaudeJson, codexJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped };
 }
 
 export function runProviderCli(
@@ -728,7 +741,7 @@ export function runProviderCli(
       mcp = { specs, claudeConfigPath: isClaude ? writeClaudeMcpConfig(dataDirPath(), specs) : undefined };
     }
   }
-  const { args, jsonKind, expectClaudeJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped } = buildCliInvocation(
+  const { args, jsonKind, expectClaudeJson, codexJson, isOllamaCli, commandPreview, extraEnv, mcpSkipped } = buildCliInvocation(
     provider,
     prompt,
     {
@@ -806,22 +819,35 @@ export function runProviderCli(
       options.signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    // Claude stream-json arrives line by line: pick out subagent activity for the live log as it happens
+    // Claude stream-json and Codex JSONL arrive line by line: turn them into live text and steps as they
+    // happen (and subagent activity into the run log)
     const subagents = new Map<string, string>();
-    let lineBuf = '';
+    const splitter = new LineSplitter();
+    const claudeLive = expectClaudeJson ? new ClaudeLiveParser(cwd) : null;
+    const codexLive = codexJson ? new CodexLiveParser(cwd) : null;
+    const loggedSteps = new Set<string>();
+    const handleLine = (line: string) => {
+      if (expectClaudeJson && provider.allowSubagents) {
+        for (const msg of claudeSubagentActivity(line, subagents)) options.onLog?.(`${msg}\n`);
+      }
+      const updates = claudeLive?.feed(line) || codexLive?.feed(line) || [];
+      for (const u of updates) {
+        // each step once in the plain log too, plus failures
+        if (u.step && (!loggedSteps.has(u.step.id) || u.step.status === 'error')) {
+          loggedSteps.add(u.step.id);
+          options.onLog?.(`[${u.step.status === 'error' ? '失败' : '步骤'}] ${u.step.title}\n`);
+        }
+        options.onLive?.(u);
+      }
+    };
     child.stdout.on('data', (chunk: Buffer) => {
       armIdleTimer();
       const text = chunk.toString('utf8');
       stdout += text;
-      if (!jsonKind) {
+      if (!jsonKind && !codexJson) {
         options.onLog?.(text);
-      } else if (expectClaudeJson && provider.allowSubagents) {
-        lineBuf += text;
-        const lines = lineBuf.split(/\r?\n/);
-        lineBuf = lines.pop() ?? '';
-        for (const line of lines) {
-          for (const msg of claudeSubagentActivity(line, subagents)) options.onLog?.(`${msg}\n`);
-        }
+      } else if (claudeLive || codexLive) {
+        for (const line of splitter.push(text)) handleLine(line);
       }
     });
 
@@ -850,9 +876,28 @@ export function runProviderCli(
       clearTimers();
       options.signal?.removeEventListener('abort', onAbort);
 
+      for (const line of splitter.flush()) handleLine(line);
       if (code === 0) {
         let finalOutput = stdout.trim() || stderr.trim() || '（CLI 执行完成，无标准输出）';
         let parsedUsage: TokenUsage | undefined;
+        if (codexLive) {
+          const t = codexLive.totals;
+          if (t.reply.trim()) finalOutput = t.reply.trim();
+          if (t.usage) {
+            const cached = Math.max(0, Math.round(t.usage.cached_input_tokens || 0));
+            const inTok = Math.max(0, Math.round(t.usage.input_tokens || 0));
+            const outTok = Math.max(0, Math.round(t.usage.output_tokens || 0));
+            parsedUsage = {
+              inputTokens: inTok,
+              outputTokens: outTok,
+              totalTokens: inTok + outTok,
+              cacheReadTokens: cached || undefined,
+              estimated: false,
+              source: 'cli',
+            };
+            options.onLog?.(`[Codex CLI] 完成（精确计数：输入 ${inTok} / 输出 ${outTok} / 合计 ${inTok + outTok} tokens）\n`);
+          }
+        }
         if (expectClaudeJson && stdout.trim()) {
           try {
             const { result: parsed, rateLimit } = parseClaudeStream(stdout);
@@ -921,7 +966,7 @@ export function runProviderCli(
           usage: parsedUsage,
         });
       } else {
-        const detail = (stderr || stdout).trim().slice(-1500);
+        const detail = (codexLive?.totals.error || stderr || stdout).trim().slice(-1500);
         reject(
           new Error(
             `CLI「${provider.command}」退出码 ${code ?? -1}。\n${detail || '请检查 CLI 是否已登录订阅账号或参数是否兼容。'}`,
