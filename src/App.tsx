@@ -5566,6 +5566,8 @@ export const App: React.FC = () => {
         </>
       )}
 
+      {showSharedBrowser && <SharedBrowserPanel onClose={() => setShowSharedBrowser(false)} />}
+
       {showCanvas && workflow && (
         <>
           {!canvasFullscreen && (
@@ -5764,8 +5766,6 @@ export const App: React.FC = () => {
           onDeleteAgent={handleDeleteAgent}
         />
       )}
-
-      {showSharedBrowser && <SharedBrowserPanel onClose={() => setShowSharedBrowser(false)} />}
 
       {rinneOpen && (
         <RinneAssistant

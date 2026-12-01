@@ -19,6 +19,8 @@ interface RinneMascotProps {
 // Relative to index.html so it works both from the local server and a file:// desktop build
 const MASCOT_BASE = './mascot/';
 const failedSources = new Set<string>();
+/** how long the dock's speech bubble stays before stepping aside */
+const BUBBLE_MS = 8000;
 
 function candidates(variant: 'hero' | 'dock', state: RinneState): string[] {
   const names = variant === 'hero' ? ['rinne-hero', 'rinne-idle'] : [`rinne-${state}`, 'rinne-idle'];
@@ -63,9 +65,19 @@ export const RinneMascot: React.FC<RinneMascotProps> = ({ variant, state = 'idle
     setSrc(pickSource());
   };
 
+  // The bubble speaks up when what she says changes, then steps aside after a few seconds so it does
+  // not sit on the chat; hovering her (or focusing her) brings it back.
+  const [speaking, setSpeaking] = useState(true);
+  useEffect(() => {
+    if (variant !== 'dock' || !line) return;
+    setSpeaking(true);
+    const t = setTimeout(() => setSpeaking(false), BUBBLE_MS);
+    return () => clearTimeout(t);
+  }, [variant, line, state]);
+
   return (
     <div
-      className={`rinne rinne-${variant} is-${state} ${onClick ? 'is-clickable' : ''}`}
+      className={`rinne rinne-${variant} is-${state} ${onClick ? 'is-clickable' : ''} ${speaking ? 'is-speaking' : ''}`}
       aria-hidden={onClick ? undefined : true}
     >
       {variant === 'dock' && line && (

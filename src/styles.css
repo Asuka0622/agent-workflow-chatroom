@@ -11444,3 +11444,30 @@ body.is-resizing-x * { cursor: ew-resize !important; user-select: none; }
 .ms-val { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ms-pct { text-align: right; font-variant-numeric: tabular-nums; }
 .ms-foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
+
+/* ===== Overlaps fixed: the shared browser is a pane beside the chat; RINNE's window stays below the top bar ===== */
+.sb-panel {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  flex: 0 1 min(760px, 46%);
+  min-width: 320px;
+  width: auto;
+  height: 100%;
+  align-self: stretch;
+  box-shadow: none;
+  z-index: auto;
+}
+.has-shared-browser .rinne-chat { right: calc(var(--sb-width, 0px) + 16px); }
+.rinne-chat { height: min(540px, calc(100vh - 168px - 64px)); }
+/* RINNE's dock bubble: shown when she has something new to say, then out of the way; hover brings it back */
+.rinne-dock .rinne-bubble { transition: opacity 0.25s ease, transform 0.25s ease; }
+.rinne-dock:not(.is-speaking) .rinne-bubble { opacity: 0; transform: translateY(4px); pointer-events: none; }
+.rinne-dock:not(.is-speaking):hover .rinne-bubble,
+.rinne-dock:not(.is-speaking):focus-within .rinne-bubble { opacity: 1; transform: none; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .rinne-dock .rinne-bubble { transition: none; } }
+/* the chat keeps a usable width when the browser and a side pane are both open; the browser gives way */
+.has-shared-browser .studio-main { min-width: 480px; }
+/* in a narrow chat the send row's buttons wrap instead of running under the next pane */
+.studio-send-group { flex-wrap: wrap; flex-shrink: 1; min-width: 0; justify-content: flex-end; row-gap: 6px; }

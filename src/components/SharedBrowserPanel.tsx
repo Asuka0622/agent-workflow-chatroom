@@ -40,6 +40,8 @@ export const SharedBrowserPanel: React.FC<{ onClose: () => void }> = ({ onClose 
       if (key === last.current) return;
       last.current = key;
       api.setBounds(b);
+      // RINNE's chat window keeps clear of the page view (the view is drawn above the app)
+      document.documentElement.style.setProperty('--sb-width', `${Math.round(window.innerWidth - r.left)}px`);
     });
   }, [api]);
 
@@ -57,6 +59,7 @@ export const SharedBrowserPanel: React.FC<{ onClose: () => void }> = ({ onClose 
       mo.disconnect();
       window.removeEventListener('resize', sync);
       document.body.classList.remove('has-shared-browser');
+      document.documentElement.style.removeProperty('--sb-width');
       if (frame.current) cancelAnimationFrame(frame.current);
       last.current = '';
       api?.setBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
