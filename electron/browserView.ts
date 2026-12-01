@@ -94,7 +94,7 @@ const locateJs = (ref: string) => `(() => {
 
 async function locate(ref: string): Promise<{ x: number; y: number; what: string }> {
   const wc = ensureView().webContents;
-  const hit = (await wc.executeJavaScript(locateJs(ref))) as { x: number; y: number; what: string } | null;
+  const hit = await pageJs<{ x: number; y: number; what: string } | null>(locateJs(ref));
   if (!hit) throw new Error(`页面上找不到 ${ref}，页面可能变了，请先 browser_snapshot`);
   await new Promise((r) => setTimeout(r, 120));
   return hit;
@@ -114,6 +114,16 @@ function pressKey(key: string): void {
   wc.sendInputEvent({ type: 'keyUp', keyCode: key });
 }
 
+/** Run a script in the page, giving up after a while (a page that never loaded never answers). */
+function pageJs<T>(code: string, ms = 10000): Promise<T> {
+  const wc = ensureView().webContents;
+  if (!wc.getURL()) return Promise.reject(new Error('还没有打开任何网页，先用 browser_open（chatroom browser open <网址>）'));
+  return Promise.race([
+    wc.executeJavaScript(code) as Promise<T>,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('页面没有响应，可能还在加载或卡住了，稍后再试')), ms)),
+  ]);
+}
+
 const driver: BrowserDriver = {
   async open(url) {
     const wc = ensureView().webContents;
@@ -122,7 +132,7 @@ const driver: BrowserDriver = {
   },
   async snapshot() {
     await settle(5000);
-    return (await ensureView().webContents.executeJavaScript(SNAPSHOT_JS)) as BrowserSnapshot;
+    return pageJs<BrowserSnapshot>(SNAPSHOT_JS);
   },
   async click(ref) {
     const hit = await locate(ref);
@@ -136,7 +146,7 @@ const driver: BrowserDriver = {
     clickAt(hit.x, hit.y);
     const wc = ensureView().webContents;
     // replace what is there
-    await wc.executeJavaScript(
+    await pageJs(
       `(() => { const el = document.querySelector('[data-rinne-ref="${ref.replace(/[^\w-]/g, '')}"]'); if (el) { el.focus(); if (el.select) el.select(); } })()`,
     );
     wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' });
@@ -157,7 +167,7 @@ const driver: BrowserDriver = {
     await new Promise((r) => setTimeout(r, 250));
   },
   async scroll(dy) {
-    await ensureView().webContents.executeJavaScript(`window.scrollBy(0, ${Math.round(dy)})`);
+    await pageJs(`window.scrollBy(0, ${Math.round(dy)})`);
   },
   async back() {
     const wc = ensureView().webContents;
