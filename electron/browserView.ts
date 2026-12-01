@@ -114,6 +114,70 @@ function pressKey(key: string): void {
   wc.sendInputEvent({ type: 'keyUp', keyCode: key });
 }
 
+/**
+ * Is the page on screen? A minimized or covered window does not process synthetic mouse and key events
+ * (and cannot be captured), so actions then happen inside the page instead.
+ */
+async function onScreen(): Promise<boolean> {
+  if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return false;
+  try {
+    return (await pageJs<string>('document.visibilityState', 3000)) === 'visible';
+  } catch {
+    return false;
+  }
+}
+
+const refSel = (ref: string) => `[data-rinne-ref="${ref.replace(/[^\w-]/g, '')}"]`;
+
+/** Click inside the page: the pointer / mouse sequence frameworks listen for, then the element's own click. */
+const domClickJs = (ref: string) => `(() => {
+  const el = document.querySelector('${refSel(ref)}');
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+  if (el.focus) el.focus({ preventScroll: true });
+  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    el.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, { ...at, pointerType: 'mouse', isPrimary: true }) : new MouseEvent(t, at));
+  }
+  el.click();
+  return true;
+})()`;
+
+/** Type inside the page: set the value the way frameworks notice (input + change events). */
+const domTypeJs = (ref: string, text: string, submit: boolean) => `(() => {
+  const el = document.querySelector('${refSel(ref)}');
+  if (!el) return false;
+  const text = ${JSON.stringify(text)};
+  el.focus();
+  if (el.isContentEditable) {
+    document.execCommand('selectAll', false);
+    document.execCommand('insertText', false, text);
+  } else {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, text);
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  if (${submit ? 'true' : 'false'}) {
+    const k = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const go = el.dispatchEvent(new KeyboardEvent('keydown', k));
+    el.dispatchEvent(new KeyboardEvent('keypress', k));
+    el.dispatchEvent(new KeyboardEvent('keyup', k));
+    if (go && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
+  }
+  return true;
+})()`;
+
+/** A key inside the page, on whatever has focus. */
+const domKeyJs = (key: string) => `(() => {
+  const t = document.activeElement || document.body;
+  const k = { key: ${JSON.stringify(key)}, code: ${JSON.stringify(key)}, bubbles: true, cancelable: true };
+  t.dispatchEvent(new KeyboardEvent('keydown', k));
+  t.dispatchEvent(new KeyboardEvent('keyup', k));
+  return true;
+})()`;
+
 /** Run a script in the page, giving up after a while (a page that never loaded never answers). */
 function pageJs<T>(code: string, ms = 10000): Promise<T> {
   const wc = ensureView().webContents;
@@ -136,13 +200,20 @@ const driver: BrowserDriver = {
   },
   async click(ref) {
     const hit = await locate(ref);
-    clickAt(hit.x, hit.y);
+    if (await onScreen()) clickAt(hit.x, hit.y);
+    else await pageJs(domClickJs(ref));
     await new Promise((r) => setTimeout(r, 350));
     await settle(8000);
     return hit.what;
   },
   async type(ref, text, submit) {
     const hit = await locate(ref);
+    if (!(await onScreen())) {
+      await pageJs(domTypeJs(ref, text, submit));
+      await new Promise((r) => setTimeout(r, submit ? 350 : 150));
+      if (submit) await settle(8000);
+      return hit.what;
+    }
     clickAt(hit.x, hit.y);
     const wc = ensureView().webContents;
     // replace what is there
@@ -163,7 +234,8 @@ const driver: BrowserDriver = {
     return hit.what;
   },
   async press(key) {
-    pressKey(key);
+    if (await onScreen()) pressKey(key);
+    else await pageJs(domKeyJs(key));
     await new Promise((r) => setTimeout(r, 250));
   },
   async scroll(dy) {
@@ -178,26 +250,23 @@ const driver: BrowserDriver = {
   },
   async screenshot() {
     const wc = ensureView().webContents;
-    const img = await wc.capturePage();
-    if (!img.isEmpty()) {
+    const toPng = (img: Electron.NativeImage) => {
       const size = img.getSize();
       return (size.width > 1280 ? img.resize({ width: 1280 }) : img).toPNG();
+    };
+    if (await onScreen()) {
+      const img = await wc.capturePage().catch(() => null);
+      if (img && !img.isEmpty()) return toPng(img);
     }
-    // the window is in the background or covered, so nothing was painted: have Chromium render a frame
-    let attached = false;
-    try {
-      if (!wc.debugger.isAttached()) {
-        wc.debugger.attach('1.3');
-        attached = true;
-      }
-      const shot = (await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })) as { data?: string };
-      if (shot.data) return Buffer.from(shot.data, 'base64');
-    } catch {
-      // fall through to the message below
-    } finally {
-      if (attached && wc.debugger.isAttached()) wc.debugger.detach();
+    // Minimized or covered: Chromium stops painting, and any picture it still has is out of date.
+    // Capturing with stayHidden / stayAwake makes it render a fresh frame for the capture.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const img = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true }).catch(() => null);
+      if (img && !img.isEmpty()) return toPng(img);
+      await new Promise((r) => setTimeout(r, 400));
     }
-    throw new Error('桌面版窗口被最小化或遮挡，截不到图。请让用户把窗口切到前台后再截。');
+    // never hand back an old picture as if it were the current page
+    throw new Error('桌面版窗口被最小化或遮挡，截不到当前画面。请让用户把窗口切到前台后再截。页面内容可以先用 browser_snapshot 读取。');
   },
   state() {
     const wc = ensureView().webContents;
