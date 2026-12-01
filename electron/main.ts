@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { StartedServer } from '../server/index.js';
 import { startServer } from '../server/index.js';
+import { setupSharedBrowser } from './browserView.js';
 
 let mainWindow: BrowserWindow | null = null;
 let startedServer: StartedServer | null = null;
@@ -113,6 +114,9 @@ function bringToFront(win: BrowserWindow): void {
 /** A second launch while the first is still starting: remember it and bring the window up once it exists. */
 let focusWhenReady = false;
 
+// Development: a separate profile (and so a separate single-instance lock) for a test copy run next to the installed app
+if (process.env.RINNE_USER_DATA_DIR) app.setPath('userData', process.env.RINNE_USER_DATA_DIR);
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -153,6 +157,7 @@ if (!gotLock) {
     try {
       startedServer = await bootBackend();
       mainWindow = createWindow(startedServer.port);
+      setupSharedBrowser(mainWindow);
       if (focusWhenReady) {
         const win = mainWindow;
         win.once('ready-to-show', () => bringToFront(win));

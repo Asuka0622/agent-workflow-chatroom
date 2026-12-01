@@ -9,6 +9,7 @@ import { cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/provide
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
 import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
 import { codexComputerUseOff } from './codexComputerUse.js';
+import { sharedBrowserSpec } from './sharedBrowser.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -735,7 +736,9 @@ export function runProviderCli(
   // MCP servers enabled on the plugin page, for the CLIs that can take them
   let mcp: CliMcp | undefined;
   if (options.mcp !== false && /(^|[\\/])(claude|codex)(\.cmd|\.exe)?$/i.test(provider.command.trim())) {
-    const specs = enabledMcpSpecs(loadWorkbench().plugins);
+    // the shared browser panel (desktop app) comes with every Claude / Codex member
+    const shared = sharedBrowserSpec(provider.shortName || provider.name);
+    const specs = [...enabledMcpSpecs(loadWorkbench().plugins), ...(shared ? [shared] : [])];
     if (specs.length) {
       const isClaude = /(^|[\\/])claude(\.cmd|\.exe)?$/i.test(provider.command.trim());
       mcp = { specs, claudeConfigPath: isClaude ? writeClaudeMcpConfig(dataDirPath(), specs) : undefined };

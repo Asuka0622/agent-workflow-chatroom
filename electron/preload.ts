@@ -8,4 +8,23 @@ contextBridge.exposeInMainWorld('desktopApi', {
     ipcRenderer.invoke('desktop:open-data-dir'),
   getInfo: (): Promise<{ isDesktop: boolean; version: string; dataDir: string }> =>
     ipcRenderer.invoke('desktop:get-info'),
+  // the shared browser panel
+  browser: {
+    setBounds: (b: { x: number; y: number; width: number; height: number; visible: boolean }) => ipcRenderer.send('browser:bounds', b),
+    navigate: (url: string) => ipcRenderer.invoke('browser:navigate', url),
+    back: () => ipcRenderer.invoke('browser:back'),
+    forward: () => ipcRenderer.invoke('browser:forward'),
+    reload: () => ipcRenderer.invoke('browser:reload'),
+    requestState: () => ipcRenderer.invoke('browser:state'),
+    onState: (cb: (s: unknown) => void) => {
+      const h = (_e: unknown, s: unknown) => cb(s);
+      ipcRenderer.on('browser:state', h);
+      return () => ipcRenderer.removeListener('browser:state', h);
+    },
+    onReveal: (cb: () => void) => {
+      const h = () => cb();
+      ipcRenderer.on('browser:reveal', h);
+      return () => ipcRenderer.removeListener('browser:reveal', h);
+    },
+  },
 });

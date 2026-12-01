@@ -110,6 +110,23 @@ describe('live progress from the CLIs', () => {
     assert.equal(unwrapShell('npm test'), 'npm test');
   });
 
+  test('the shared browser tools read as browser steps, for Claude and for Codex', () => {
+    const claude = new ClaudeLiveParser();
+    const ups = feedAll(claude, [
+      j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'b1', name: 'mcp__shared_browser__browser_type', input: { ref: 'e3', text: '你好，环音' } }] } }),
+      j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'b2', name: 'mcp__shared_browser__browser_screenshot', input: {} }] } }),
+      j({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b2', content: '[Image: source: C:\\x.png]' }] } }),
+      j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'm1', name: 'mcp__github__search', input: {} }] } }),
+    ]);
+    const titles = ups.map((u) => u.step!.title);
+    assert.deepEqual(titles, ['浏览器：输入「你好，环音」', '浏览器：截图', '浏览器：截图', '调用 MCP github · search']);
+    assert.equal(ups[2].step!.detail, undefined, 'no image-file pointer as detail');
+    assert.equal(ups[0].step!.kind, 'web');
+    const codex = new CodexLiveParser();
+    const cu = codex.feed(j({ type: 'item.started', item: { id: 'c1', type: 'mcp_tool_call', server: 'shared_browser', tool: 'browser_open', arguments: { url: 'http://localhost:5173' } } }));
+    assert.equal(cu[0].step!.title, '浏览器：打开 http://localhost:5173');
+  });
+
   test('lines split across chunks are put back together', () => {
     const s = new LineSplitter();
     assert.deepEqual(s.push('{"a":'), []);

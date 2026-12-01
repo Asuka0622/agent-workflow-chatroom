@@ -33,6 +33,7 @@ import {
 } from './cliRunner.js';
 import { engine } from './engine.js';
 import { MCP_TOOLS, handleMcpJsonRpc, type JsonRpcRequest } from './mcpServer.js';
+import { browserEvents, browserStatus, handleBrowserRpc, setBrowserEndpoint, setBrowserPaused } from './sharedBrowser.js';
 import {
   deleteRun,
   getUploadsDir,
@@ -117,6 +118,59 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       endpoint: '/mcp',
       stdioCommand: 'chatroom mcp',
       tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
+    });
+  });
+
+  // ===== The shared browser (desktop app): members' MCP endpoint and the panel's status =====
+  app.post('/mcp/browser', async (req, res) => {
+    const actor = String(req.query.member || '成员').slice(0, 40);
+    const body = req.body;
+    try {
+      if (Array.isArray(body)) {
+        const results = [];
+        for (const item of body) {
+          const out = await handleBrowserRpc(item as JsonRpcRequest, actor);
+          if (out) results.push(out);
+        }
+        if (results.length === 0) res.status(202).end();
+        else res.json(results);
+        return;
+      }
+      const out = await handleBrowserRpc((body || {}) as JsonRpcRequest, actor);
+      if (!out) res.status(202).end();
+      else res.json(out);
+    } catch (err) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: (body as JsonRpcRequest | undefined)?.id ?? null,
+        error: { code: -32603, message: err instanceof Error ? err.message : 'Internal MCP error' },
+      });
+    }
+  });
+
+  app.get('/api/browser/status', (_req, res) => {
+    res.json(browserStatus());
+  });
+
+  app.post('/api/browser/pause', (req, res) => {
+    setBrowserPaused(Boolean((req.body as { paused?: boolean } | undefined)?.paused));
+    res.json(browserStatus());
+  });
+
+  app.get('/api/browser/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+    const onActivity = (activity: unknown) => res.write(`data: ${JSON.stringify({ activity })}\n\n`);
+    const onPaused = (paused: boolean) => res.write(`data: ${JSON.stringify({ paused })}\n\n`);
+    browserEvents.on('activity', onActivity);
+    browserEvents.on('paused', onPaused);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => {
+      clearInterval(ping);
+      browserEvents.off('activity', onActivity);
+      browserEvents.off('paused', onPaused);
     });
   });
 
@@ -1994,9 +2048,16 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
 
   return new Promise((resolve, reject) => {
     startAssistantLoop(() => engine.listRuns());
-    const server = app.listen(requestedPort, host, () => {
-      const addr = server.address() as AddressInfo;
+    // Express 5 also calls this callback when listening fails (port in use): reject so the caller can
+    // fall back to another port, instead of crashing on a missing address
+    const server = app.listen(requestedPort, host, (err?: Error) => {
+      const addr = server.address() as AddressInfo | null;
+      if (err || !addr) {
+        reject(err || new Error(`无法监听端口 ${requestedPort}`));
+        return;
+      }
       const actualPort = addr.port;
+      setBrowserEndpoint(`http://${host}:${actualPort}`);
       workbenchScheduler.start(async (sched, targetRoomId) => {
         const onlineAgents = agentHub.listAgents().filter((a) => a.online).map((a) => a.id);
         const fallbackTargets =

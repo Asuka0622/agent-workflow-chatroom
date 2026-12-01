@@ -11329,3 +11329,97 @@ body.is-resizing-x * { cursor: ew-resize !important; user-select: none; }
 .steps-review summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--text-secondary); }
 .steps-review summary em { font-style: normal; color: var(--text-muted); }
 .steps-review[open] summary { margin-bottom: 4px; }
+
+/* ===== Shared browser panel (desktop): the page itself is a native view laid over .sb-page ===== */
+.sb-panel {
+  position: fixed;
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  width: min(760px, 50vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated, var(--bg));
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -12px 0 32px rgba(15, 23, 42, 0.12);
+  z-index: 55;
+}
+.sb-toolbar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.sb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: none;
+}
+.sb-icon:hover:not(:disabled) { background: rgba(42, 77, 230, 0.08); color: var(--text); }
+.sb-icon:disabled { opacity: 0.35; cursor: default; }
+.sb-address { flex: 1; min-width: 0; }
+.sb-address input {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.sb-address input:focus { outline: none; border-color: var(--ef-blue); }
+.sb-take {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex: none;
+}
+.sb-take:hover { border-color: var(--ef-blue); color: var(--ef-blue); }
+.sb-take.is-paused { background: #f59e0b; border-color: #f59e0b; color: #fff; }
+.sb-status {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-status.is-active { background: rgba(242, 220, 93, 0.25); color: var(--text); font-weight: 600; }
+.sb-status.is-paused { background: rgba(245, 158, 11, 0.18); color: #b45309; font-weight: 600; }
+.sb-page { position: relative; flex: 1; min-height: 0; background: #fff; }
+.sb-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: #64748b; font-size: 13px; }
+.sb-unavailable { padding: 24px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+/* RINNE's chat window moves left so the page view does not cover it */
+.has-shared-browser .rinne-chat { right: calc(min(760px, 50vw) + 16px); }
+
+/* ===== Many members: the member row stays one line and scrolls sideways, so the input box keeps its height ===== */
+.studio-mentions {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.studio-mentions::-webkit-scrollbar { height: 4px; }
+.studio-mentions::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }
+.studio-mentions > * { flex: none; }
+/* share the row with the buttons when wide, take a row of its own when narrow — never more than one */
+.studio-composer-bar > .studio-mentions { flex: 1 1 360px; }
+.studio-mentions .send-target-hint { white-space: nowrap; padding-right: 24px; }

@@ -89,9 +89,34 @@ export function describeClaudeTool(name: string, input: ToolInput, cwd?: string)
     default:
       if (name.startsWith('mcp__')) {
         const [, server, ...tool] = name.split('__');
+        if (server === 'shared_browser') return describeBrowserTool(tool.join('__'), input);
         return { kind: 'mcp', title: `调用 MCP ${server} · ${tool.join('__')}` };
       }
       return { kind: 'other', title: `使用工具 ${name}` };
+  }
+}
+
+/** The shared browser's tools, in words (both Claude and Codex name them the same way). */
+export function describeBrowserTool(tool: string, input: ToolInput): Pick<LiveStep, 'kind' | 'title' | 'detail'> {
+  switch (tool) {
+    case 'browser_open':
+      return { kind: 'web', title: `浏览器：打开 ${oneLine(str(input.url), 80)}` };
+    case 'browser_snapshot':
+      return { kind: 'web', title: '浏览器：查看页面' };
+    case 'browser_click':
+      return { kind: 'web', title: `浏览器：点击 ${str(input.ref)}` };
+    case 'browser_type':
+      return { kind: 'web', title: `浏览器：输入「${oneLine(str(input.text), 40)}」${input.submit === true ? '并回车' : ''}` };
+    case 'browser_press':
+      return { kind: 'web', title: `浏览器：按下 ${str(input.key)}` };
+    case 'browser_scroll':
+      return { kind: 'web', title: `浏览器：${Number(input.dy) < 0 ? '向上' : '向下'}滚动` };
+    case 'browser_back':
+      return { kind: 'web', title: '浏览器：后退' };
+    case 'browser_screenshot':
+      return { kind: 'web', title: '浏览器：截图' };
+    default:
+      return { kind: 'web', title: `浏览器：${tool}` };
   }
 }
 
@@ -162,6 +187,8 @@ export class ClaudeLiveParser {
           detail: step.kind === 'edit' && !block.is_error ? step.detail : clip(result) || step.detail,
         };
         if (step.kind === 'read' || step.kind === 'search') done.detail = block.is_error ? clip(result) : undefined;
+        // a screenshot's result is only a pointer to an image file
+        if (step.title === '浏览器：截图') done.detail = block.is_error ? clip(result) : undefined;
         this.steps.set(step.id, done);
         out.push({ step: done });
       }
@@ -274,8 +301,14 @@ export class CodexLiveParser {
           },
         }];
       }
-      case 'mcp_tool_call':
-        return [{ step: { id: item.id, kind: 'mcp', title: `调用 MCP ${item.server || ''} · ${item.tool || ''}`, status: !finished ? 'running' : item.status === 'failed' ? 'error' : 'done', at: now() } }];
+      case 'mcp_tool_call': {
+        const status: LiveStep['status'] = !finished ? 'running' : item.status === 'failed' ? 'error' : 'done';
+        if (item.server === 'shared_browser') {
+          const args = (item as { arguments?: ToolInput }).arguments || {};
+          return [{ step: { id: item.id, ...describeBrowserTool(item.tool || '', args), status, at: now() } }];
+        }
+        return [{ step: { id: item.id, kind: 'mcp', title: `调用 MCP ${item.server || ''} · ${item.tool || ''}`, status, at: now() } }];
+      }
       case 'web_search':
         return [{ step: { id: item.id, kind: 'web', title: `搜索网页 ${oneLine(item.query || '', 60)}`, status: finished ? 'done' : 'running', at: now() } }];
       case 'todo_list': {

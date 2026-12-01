@@ -1,0 +1,216 @@
+// The shared browser panel: a WebContentsView laid over the panel area the page reserves for it.
+// The page tells us where that area is (browser:bounds); members drive the view through the driver below
+// (registered with server/sharedBrowser.ts); the user drives it through the panel's toolbar.
+import { BrowserWindow, ipcMain, WebContentsView } from 'electron';
+import type { BrowserDriver, BrowserSnapshot } from '../server/sharedBrowser.js';
+import { normalizeUrl, registerBrowserDriver } from '../server/sharedBrowser.js';
+
+let view: WebContentsView | null = null;
+let win: BrowserWindow | null = null;
+
+function sendState(): void {
+  if (!view || !win || win.isDestroyed()) return;
+  const wc = view.webContents;
+  win.webContents.send('browser:state', {
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    loading: wc.isLoading(),
+    canGoBack: wc.navigationHistory.canGoBack(),
+    canGoForward: wc.navigationHistory.canGoForward(),
+  });
+}
+
+function ensureView(): WebContentsView {
+  if (view) return view;
+  if (!win) throw new Error('桌面窗口还没准备好');
+  view = new WebContentsView({
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'persist:shared-browser' },
+  });
+  view.setBackgroundColor('#ffffff');
+  view.setVisible(false);
+  win.contentView.addChildView(view);
+  const wc = view.webContents;
+  // pop-ups open in the same panel
+  wc.setWindowOpenHandler(({ url }) => {
+    void wc.loadURL(url);
+    return { action: 'deny' };
+  });
+  for (const ev of ['did-navigate', 'did-navigate-in-page', 'did-start-loading', 'did-stop-loading', 'page-title-updated'] as const) {
+    wc.on(ev as 'did-stop-loading', sendState);
+  }
+  return view;
+}
+
+/** Resolve once the page stops loading (or after a while, so a slow page never hangs a member). */
+function settle(ms = 15000): Promise<void> {
+  const wc = ensureView().webContents;
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      wc.off('did-stop-loading', done);
+      setTimeout(resolve, 150);
+    };
+    const t = setTimeout(done, ms);
+    if (!wc.isLoading()) setTimeout(() => (wc.isLoading() ? wc.once('did-stop-loading', done) : done()), 250);
+    else wc.once('did-stop-loading', done);
+  });
+}
+
+// Runs in the page: number every visible thing that can be clicked or typed into.
+const SNAPSHOT_JS = `(() => {
+  document.querySelectorAll('[data-rinne-ref]').forEach((el) => el.removeAttribute('data-rinne-ref'));
+  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[role=option],[contenteditable=true],[onclick]';
+  const out = [];
+  let n = 0;
+  for (const el of document.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
+    if (n >= 150) break;
+    const ref = 'e' + (++n);
+    el.setAttribute('data-rinne-ref', ref);
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') || (tag === 'input' ? 'input:' + (el.type || 'text') : tag === 'a' ? 'link' : tag);
+    const name = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.value || el.title || el.name || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+    out.push({ ref, role, name });
+  }
+  const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 4000);
+  return { url: location.href, title: document.title, text, elements: out };
+})()`;
+
+/** Scroll the element into view, flash an outline so the user sees it, return its centre and label. */
+const locateJs = (ref: string) => `(() => {
+  const el = document.querySelector('[data-rinne-ref="${ref.replace(/[^\w-]/g, '')}"]');
+  if (!el) return null;
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  const prev = el.style.outline;
+  el.style.outline = '3px solid #f2dc5d';
+  setTimeout(() => { el.style.outline = prev; }, 900);
+  const tag = el.tagName.toLowerCase();
+  const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), what: tag + (label ? ' "' + label + '"' : '') };
+})()`;
+
+async function locate(ref: string): Promise<{ x: number; y: number; what: string }> {
+  const wc = ensureView().webContents;
+  const hit = (await wc.executeJavaScript(locateJs(ref))) as { x: number; y: number; what: string } | null;
+  if (!hit) throw new Error(`页面上找不到 ${ref}，页面可能变了，请先 browser_snapshot`);
+  await new Promise((r) => setTimeout(r, 120));
+  return hit;
+}
+
+function clickAt(x: number, y: number): void {
+  const wc = ensureView().webContents;
+  wc.sendInputEvent({ type: 'mouseMove', x, y });
+  wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+}
+
+function pressKey(key: string): void {
+  const wc = ensureView().webContents;
+  wc.sendInputEvent({ type: 'keyDown', keyCode: key });
+  if (key.length === 1 || key === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: key === 'Enter' ? '\r' : key });
+  wc.sendInputEvent({ type: 'keyUp', keyCode: key });
+}
+
+const driver: BrowserDriver = {
+  async open(url) {
+    const wc = ensureView().webContents;
+    await wc.loadURL(url).catch(() => undefined); // a failed load still shows an error page
+    await settle();
+  },
+  async snapshot() {
+    await settle(5000);
+    return (await ensureView().webContents.executeJavaScript(SNAPSHOT_JS)) as BrowserSnapshot;
+  },
+  async click(ref) {
+    const hit = await locate(ref);
+    clickAt(hit.x, hit.y);
+    await new Promise((r) => setTimeout(r, 350));
+    await settle(8000);
+    return hit.what;
+  },
+  async type(ref, text, submit) {
+    const hit = await locate(ref);
+    clickAt(hit.x, hit.y);
+    const wc = ensureView().webContents;
+    // replace what is there
+    await wc.executeJavaScript(
+      `(() => { const el = document.querySelector('[data-rinne-ref="${ref.replace(/[^\w-]/g, '')}"]'); if (el) { el.focus(); if (el.select) el.select(); } })()`,
+    );
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' });
+    await wc.insertText(text);
+    if (submit) {
+      pressKey('Enter');
+      await new Promise((r) => setTimeout(r, 350));
+      await settle(8000);
+    } else {
+      // let the page re-render, so a screenshot right after shows the text
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return hit.what;
+  },
+  async press(key) {
+    pressKey(key);
+    await new Promise((r) => setTimeout(r, 250));
+  },
+  async scroll(dy) {
+    await ensureView().webContents.executeJavaScript(`window.scrollBy(0, ${Math.round(dy)})`);
+  },
+  async back() {
+    const wc = ensureView().webContents;
+    if (wc.navigationHistory.canGoBack()) {
+      wc.navigationHistory.goBack();
+      await settle(8000);
+    }
+  },
+  async screenshot() {
+    const img = await ensureView().webContents.capturePage();
+    const size = img.getSize();
+    return (size.width > 1280 ? img.resize({ width: 1280 }) : img).toPNG();
+  },
+  state() {
+    const wc = ensureView().webContents;
+    return { url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() };
+  },
+  reveal() {
+    if (win && !win.isDestroyed()) win.webContents.send('browser:reveal');
+  },
+};
+
+/** Called once the main window exists. */
+export function setupSharedBrowser(mainWindow: BrowserWindow): void {
+  win = mainWindow;
+  registerBrowserDriver(driver);
+
+  // where the panel's page area is; hidden while the panel is closed or covered by a dialog
+  ipcMain.on('browser:bounds', (_e, b: { x: number; y: number; width: number; height: number; visible: boolean }) => {
+    const v = ensureView();
+    if (!b.visible || b.width < 10 || b.height < 10) {
+      v.setVisible(false);
+      return;
+    }
+    v.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) });
+    v.setVisible(true);
+  });
+  ipcMain.handle('browser:navigate', async (_e, url: string) => {
+    const u = normalizeUrl(String(url || ''));
+    if (!u) return;
+    await ensureView().webContents.loadURL(u).catch(() => undefined);
+  });
+  ipcMain.handle('browser:back', () => ensureView().webContents.navigationHistory.goBack());
+  ipcMain.handle('browser:forward', () => ensureView().webContents.navigationHistory.goForward());
+  ipcMain.handle('browser:reload', () => ensureView().webContents.reload());
+  ipcMain.handle('browser:state', () => {
+    sendState();
+    return true;
+  });
+
+  mainWindow.on('closed', () => {
+    registerBrowserDriver(null);
+    view = null;
+    win = null;
+  });
+}

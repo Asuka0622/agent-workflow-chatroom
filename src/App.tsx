@@ -15,6 +15,7 @@ import {
   FilePen,
   FileText,
   FolderOpen,
+  Globe,
   GitBranch,
   Hand,
   Image as ImageIcon,
@@ -104,6 +105,7 @@ import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './com
 import { RinneAssistant } from './components/RinneAssistant';
 import { FoldableContent, groupReplies, ReplyGroup } from './components/ReplyGroup';
 import { LiveProgress, StepsReview } from './components/LiveSteps';
+import { SharedBrowserPanel } from './components/SharedBrowserPanel';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
 import { JournalCover, type CoverIssue, type CoverStep } from './components/JournalCover';
@@ -339,6 +341,9 @@ export const App: React.FC = () => {
     return typeof window !== 'undefined' && window.innerWidth >= 1080 ? 'drawer' : 'none';
   })();
   const [showWorkspace, setShowWorkspace] = useState(initialRightPane === 'drawer');
+  // the shared browser panel (desktop): opens by itself when a member starts using it
+  const [showSharedBrowser, setShowSharedBrowser] = useState(false);
+  useEffect(() => window.desktopApi?.browser?.onReveal(() => setShowSharedBrowser(true)), []);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('progress');
   const [showCanvas, setShowCanvas] = useState(initialRightPane === 'canvas');
   const [showProjectWorkspace, setShowProjectWorkspace] = useState(initialRightPane === 'workspace');
@@ -3380,6 +3385,18 @@ export const App: React.FC = () => {
               <span>{tr('画布', 'Canvas')}</span>
             </button>
 
+            {window.desktopApi?.browser && (
+              <button
+                type="button"
+                className={`studio-canvas-toggle ${showSharedBrowser ? 'active' : ''}`}
+                title={tr('共用浏览器：你和成员看同一个网页，成员操作时你能看到、随时接手', 'Shared browser: you and the members see the same page')}
+                onClick={() => setShowSharedBrowser((v) => !v)}
+              >
+                <Globe size={13} />
+                <span>{tr('浏览器', 'Browser')}</span>
+              </button>
+            )}
+
             <button
               type="button"
               className={`studio-icon-btn ${showWorkspace ? 'active' : ''}`}
@@ -5280,7 +5297,15 @@ export const App: React.FC = () => {
             />
 
             <div className="studio-composer-bar">
-              <div className="studio-mentions">
+              <div
+                className="studio-mentions"
+                title={tr('成员多时可以左右滑动，或用鼠标滚轮横向滚动', 'Scroll sideways when there are many members')}
+                onWheel={(e) => {
+                  // one row of members: the mouse wheel scrolls it sideways
+                  const el = e.currentTarget;
+                  if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
+                }}
+              >
                 <button
                   type="button"
                   className={`composer-plus-btn ${attachMenuMode !== 'closed' ? 'active' : ''}`}
@@ -5739,6 +5764,8 @@ export const App: React.FC = () => {
           onDeleteAgent={handleDeleteAgent}
         />
       )}
+
+      {showSharedBrowser && <SharedBrowserPanel onClose={() => setShowSharedBrowser(false)} />}
 
       {rinneOpen && (
         <RinneAssistant
