@@ -58,6 +58,22 @@ import {
 import { estimateTextTokens, normalizeTokenUsage } from './tokenEstimator.js';
 import { HANDOFF_INSTRUCTION, handoffView, type HandoffMode } from './handoff.js';
 import type { LiveUpdate } from './liveEvents.js';
+import { browserAvailable } from './sharedBrowser.js';
+
+/**
+ * For agents that join from their own client: the desktop app's shared browser, and how to reach it
+ * (Claude / Codex members started by the chatroom get it as MCP tools instead).
+ */
+export function browserHintFor(agentId: string): string {
+  if (!browserAvailable()) return '';
+  return `\n\n【共用浏览器】需要看网页、点按钮、填表或截图时，可以用聊天室桌面版右侧的共用浏览器，用户能实时看到你的每一步，也可能随时接手暂停你。用法（命令行）：
+chatroom browser open <网址> --agent ${agentId}
+chatroom browser look --agent ${agentId}        （读页面文字和可操作元素，每个带 ref）
+chatroom browser click <ref> --agent ${agentId}
+chatroom browser type <ref> <文字> [--enter] --agent ${agentId}
+chatroom browser shot --out <文件.png> --agent ${agentId}
+如果你是通过聊天室 MCP 接入的，同名工具是 browser_open / browser_snapshot / browser_click / browser_type / browser_screenshot（参数里带 agentId）。提交付款、删除、发送这类操作前先问用户。`;
+}
 
 /**
  * Room title from the first message: drop @mentions and a leading greeting, keep the first line.
@@ -1169,7 +1185,7 @@ export class WorkflowEngine extends EventEmitter {
             const othersNote = useMock ? '' : await this.othersChangesNote(run, actor.id).catch(() => '');
             if (actor.isConnectedAgent) {
               msg.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
-              const fullAgentPrompt = `${promptBody}${materialsContext}${othersNote}${relayHint}${editHint}`;
+              const fullAgentPrompt = `${promptBody}${materialsContext}${othersNote}${relayHint}${editHint}${browserHintFor(actor.id)}`;
               promptTextForUsage = `${recentHistory}\n${fullAgentPrompt}`;
               // Allow the next message to enqueue as soon as this dispatch starts.
               start?.release();

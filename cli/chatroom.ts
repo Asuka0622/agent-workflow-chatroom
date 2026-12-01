@@ -13,6 +13,8 @@ import type {
   WorkflowRun,
 } from '../shared/types.js';
 
+import { BROWSER_HELP, runBrowserCommand } from './browserCommand.js';
+
 interface CliSessionState {
   lastAgentId?: string;
   lastRoomId?: string;
@@ -177,6 +179,8 @@ Agent 零轮询协作命令:
   export [--out <file.md>]       导出当前会话完整 Markdown 报告
   skill-doc                      输出给 AI Agent 阅读的 SKILL.md 文档
 
+${BROWSER_HELP}
+
 全局选项:
   --json, -j                     输出严格结构化 JSON（供 AI Agent 解析）
   --url <http://127.0.0.1:4310>  指定聊天室地址（默认读取 CHATROOM_URL）
@@ -204,6 +208,13 @@ async function main(): Promise<void> {
   const cmd = positionals[0];
   if (!cmd || cmd === 'help' || boolFlag(flags, 'help')) {
     printHelp();
+    return;
+  }
+
+  // the desktop app's shared browser panel (cli/browserCommand.ts)
+  if (cmd === 'browser') {
+    const agentId = strFlag(flags, 'agent', 'id') || session.lastAgentId;
+    process.exitCode = await runBrowserCommand(positionals, flags, { baseUrl, asJson, agentId });
     return;
   }
 

@@ -167,9 +167,27 @@ const driver: BrowserDriver = {
     }
   },
   async screenshot() {
-    const img = await ensureView().webContents.capturePage();
-    const size = img.getSize();
-    return (size.width > 1280 ? img.resize({ width: 1280 }) : img).toPNG();
+    const wc = ensureView().webContents;
+    const img = await wc.capturePage();
+    if (!img.isEmpty()) {
+      const size = img.getSize();
+      return (size.width > 1280 ? img.resize({ width: 1280 }) : img).toPNG();
+    }
+    // the window is in the background or covered, so nothing was painted: have Chromium render a frame
+    let attached = false;
+    try {
+      if (!wc.debugger.isAttached()) {
+        wc.debugger.attach('1.3');
+        attached = true;
+      }
+      const shot = (await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })) as { data?: string };
+      if (shot.data) return Buffer.from(shot.data, 'base64');
+    } catch {
+      // fall through to the message below
+    } finally {
+      if (attached && wc.debugger.isAttached()) wc.debugger.detach();
+    }
+    throw new Error('桌面版窗口被最小化或遮挡，截不到图。请让用户把窗口切到前台后再截。');
   },
   state() {
     const wc = ensureView().webContents;

@@ -217,6 +217,7 @@ export async function callBrowserTool(name: string, args: Record<string, unknown
       case 'browser_screenshot': {
         const png = await d.screenshot();
         record(actor, '截图');
+        if (!png.length) return text('没截到画面：桌面版窗口可能被最小化或遮挡，请让用户把窗口切到前台。', true);
         return { content: [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, { type: 'text', text: d.state().url }] };
       }
       default:

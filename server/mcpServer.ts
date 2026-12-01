@@ -3,6 +3,7 @@ import { isCodexSetupName, isCodexSetupProvider, providerModelId } from '../shar
 import { agentHub } from './agentHub.js';
 import { engine } from './engine.js';
 import { listRuns, loadProviders, updateMemberQuota } from './store.js';
+import { BROWSER_TOOLS, browserAvailable, callBrowserTool } from './sharedBrowser.js';
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -336,10 +337,23 @@ export async function handleMcpJsonRpc(
   }
 
   if (method === 'tools/list') {
+    // the shared browser comes along while the desktop app runs; agentId says who is acting
+    const tools = browserAvailable()
+      ? [
+          ...MCP_TOOLS,
+          ...BROWSER_TOOLS.map((t) => ({
+            ...t,
+            inputSchema: {
+              ...t.inputSchema,
+              properties: { ...t.inputSchema.properties, agentId: { type: 'string', description: 'Your chatroom agentId, so the user sees who is acting.' } },
+            },
+          })),
+        ]
+      : MCP_TOOLS;
     return {
       jsonrpc: '2.0',
       id,
-      result: { tools: MCP_TOOLS },
+      result: { tools },
     };
   }
 
@@ -349,6 +363,11 @@ export async function handleMcpJsonRpc(
       req.params?.arguments && typeof req.params.arguments === 'object'
         ? (req.params.arguments as Record<string, unknown>)
         : {};
+    if (toolName.startsWith('browser_')) {
+      const agentId = typeof toolArgs.agentId === 'string' ? toolArgs.agentId : '';
+      const actor = agentHub.listAgents().find((a) => a.id === agentId)?.name || agentId || '外接成员';
+      return { jsonrpc: '2.0', id, result: await callBrowserTool(toolName, toolArgs, actor) };
+    }
     const toolResult = await executeMcpTool(toolName, toolArgs, signal);
     return {
       jsonrpc: '2.0',
