@@ -537,8 +537,46 @@ export class WorkflowEngine extends EventEmitter {
         streamingMsg.logs = streamingMsg.logs.slice(-200);
       }
     }
-    run.updatedAt = new Date().toISOString();
+    const updatedAt = new Date().toISOString();
+    (state.activity ??= { updatedAt }).updatedAt = updatedAt;
+    run.updatedAt = updatedAt;
     this.emit(`run:${run.id}`, run);
+  }
+
+  private dispatchWorkflowMember(
+    run: WorkflowRun,
+    agentId: string,
+    task: Parameters<typeof agentHub.dispatchTask>[1] & { stageId: string },
+    options: NonNullable<Parameters<typeof agentHub.dispatchTask>[2]>,
+  ): Promise<string> {
+    const state = run.nodes[task.stageId];
+    const activity: NonNullable<NodeExecutionState['activity']> = {
+      updatedAt: new Date().toISOString(),
+      memberName: agentHub.getAgent(agentId)?.name,
+    };
+    state.activity = activity;
+    const isCurrent = () => run.nodes[task.stageId]?.activity === activity && state.status === 'running';
+
+    return agentHub.dispatchTask(agentId, task, {
+      ...options,
+      onLog: (chunk) => {
+        if (isCurrent()) this.appendNodeLog(run, task.stageId, chunk);
+      },
+      onDispatched: (meta) => {
+        if (!isCurrent()) return;
+        activity.waitingForMember = true;
+        options.onDispatched?.(meta);
+      },
+      onClaimed: (via) => {
+        if (!isCurrent()) return;
+        activity.waitingForMember = false;
+        if (options.onClaimed) options.onClaimed(via);
+        else this.appendNodeLog(run, task.stageId, `[${activity.memberName || agentId}] 已接单`);
+      },
+      onProgress: (count) => {
+        if (isCurrent()) activity.count = count;
+      },
+    });
   }
 
   createAndStartRun(payload: CreateRunPayload): WorkflowRun {
@@ -2002,6 +2040,7 @@ ${promptBody}${editHint}`;
     const startMs = Date.now();
     state.status = 'running';
     state.startedAt = new Date().toISOString();
+    state.activity = { updatedAt: state.startedAt };
     state.error = undefined;
 
     const providers = loadProviders();
@@ -2029,8 +2068,7 @@ ${promptBody}${editHint}`;
     };
 
     const useMock =
-      !actor?.isConnectedAgent &&
-      (run.executionMode === 'mock' || Boolean(actor?.provider?.forceMock));
+      run.executionMode === 'mock' || Boolean(!actor?.isConnectedAgent && actor?.provider?.forceMock);
     state.providerUsed = actor ? actor.shortName : systemNodeLabel[node.kind] || node.providerId || '系统';
     state.usedMock = isModelNode ? useMock : false;
 
@@ -2038,6 +2076,7 @@ ${promptBody}${editHint}`;
       ? agentHub.getConnectionHint(actor.id)
       : 'auto';
     const isManualAgent =
+      !useMock &&
       Boolean(actor?.isConnectedAgent) &&
       (connHint === 'manual' || connHint === 'reconnecting' || connHint === 'bridge');
 
@@ -2271,9 +2310,10 @@ ${promptBody}${editHint}`;
 
     saveArtifact(run.id, `${node.id}.prompt.txt`, prompt);
 
-    if (actor.isConnectedAgent) {
+    if (actor.isConnectedAgent && !useMock) {
       state.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
-      state.output = await agentHub.dispatchTask(
+      state.output = await this.dispatchWorkflowMember(
+        run,
         actor.id,
         {
           roomId: run.id,
@@ -2286,7 +2326,6 @@ ${promptBody}${editHint}`;
         },
         {
           signal,
-          onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
           onClaimed,
           onDispatched,
         },
@@ -2295,7 +2334,10 @@ ${promptBody}${editHint}`;
     }
 
     if (useMock) {
-      state.commandPreview = `[模拟演练] ${actor.provider!.command} ${actor.provider!.args.join(' ')}`;
+      const command = actor.provider
+        ? [actor.provider.command, ...actor.provider.args].join(' ')
+        : actor.shortName;
+      state.commandPreview = `[模拟演练] ${command}`;
       state.output = await runMockNode({
         nodeId: node.id,
         run,
@@ -2659,6 +2701,7 @@ ${promptBody}${editHint}`;
     const reviewer = this.resolveActor(providers, node.providerId);
     const fixer = this.resolveActor(providers, node.fixProviderId || node.providerId);
     state.maxRounds = maxRounds;
+    let reviewTarget = this.getUpstreamOutput(run, node);
 
     const transcript: string[] = [];
 
@@ -2680,14 +2723,16 @@ ${promptBody}${editHint}`;
         repoContext,
         gitSummary,
         providerName: reviewer.shortName,
+        previousOutput: reviewTarget,
         round,
         maxRounds,
       });
 
       let reviewOutput: string;
-      if (reviewer.isConnectedAgent) {
+      if (reviewer.isConnectedAgent && !useMock) {
         state.commandPreview = `Agent 审查派单 → ${reviewer.shortName} (轮次 ${round}/${maxRounds})`;
-        reviewOutput = await agentHub.dispatchTask(
+        reviewOutput = await this.dispatchWorkflowMember(
+          run,
           reviewer.id,
           {
             roomId: run.id,
@@ -2697,10 +2742,13 @@ ${promptBody}${editHint}`;
             repoPath: run.repoPath,
             prompt,
           },
-          { signal, onLog: (c) => this.appendNodeLog(run, node.id, c) },
+          { signal },
         );
       } else if (useMock || reviewer.provider?.forceMock) {
-        state.commandPreview = `[模拟演练] ${reviewer.provider!.command} ${reviewer.provider!.args.join(' ')} (轮次 ${round}/${maxRounds})`;
+        const command = reviewer.provider
+          ? [reviewer.provider.command, ...reviewer.provider.args].join(' ')
+          : reviewer.shortName;
+        state.commandPreview = `[模拟演练] ${command} (轮次 ${round}/${maxRounds})`;
         reviewOutput = await runMockNode({
           nodeId: 'code_review',
           run,
@@ -2757,14 +2805,16 @@ ${promptBody}${editHint}`;
         repoContext,
         gitSummary,
         providerName: fixer.shortName,
+        previousOutput: reviewTarget,
         round,
         maxRounds,
         reviewFeedback: reviewOutput,
       });
 
       let fixOutput: string;
-      if (fixer.isConnectedAgent) {
-        fixOutput = await agentHub.dispatchTask(
+      if (fixer.isConnectedAgent && !useMock) {
+        fixOutput = await this.dispatchWorkflowMember(
+          run,
           fixer.id,
           {
             roomId: run.id,
@@ -2774,7 +2824,7 @@ ${promptBody}${editHint}`;
             repoPath: run.repoPath,
             prompt: fixPrompt,
           },
-          { signal, onLog: (c) => this.appendNodeLog(run, node.id, c) },
+          { signal },
         );
       } else if (useMock || fixer.provider?.forceMock) {
         fixOutput = await runMockNode({
@@ -2800,6 +2850,7 @@ ${promptBody}${editHint}`;
       }
 
       transcript.push(`## 第 ${round} 轮自动修复（${fixer.shortName}）\n\n${fixOutput}`);
+      if (fixOutput.trim()) reviewTarget = fixOutput;
     }
 
     state.output = transcript.join('\n\n---\n\n');
@@ -2827,8 +2878,9 @@ ${promptBody}${editHint}`;
     useMock: boolean,
     signal: AbortSignal,
   ): Promise<string> {
-    if (actor.isConnectedAgent) {
-      return agentHub.dispatchTask(
+    if (actor.isConnectedAgent && !useMock) {
+      return this.dispatchWorkflowMember(
+        run,
         actor.id,
         {
           roomId: run.id,
@@ -2839,7 +2891,7 @@ ${promptBody}${editHint}`;
           prompt,
           recentHistory: this.buildRecentHistory(run, 8),
         },
-        { signal, onLog: (c) => this.appendNodeLog(run, node.id, c) },
+        { signal },
       );
     }
     if (useMock || actor.provider?.forceMock) {

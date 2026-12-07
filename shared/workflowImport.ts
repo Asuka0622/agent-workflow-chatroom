@@ -140,15 +140,18 @@ function jsonErrorWhere(text: string, message: string): string {
   return `第 ${line} 行第 ${col} 个字符附近`;
 }
 
-/** Pasted text often arrives wrapped in a markdown code fence (copied from a chat or a README). */
-function stripFence(text: string): string {
-  const m = text.trim().match(/^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```\s*$/);
-  return m ? m[1] : text.trim();
-}
-
 /** Parse, validate and tidy a workflow from pasted JSON or a file's text. */
 export function parseWorkflowImport(raw: string, fallbackName = '导入的工作流'): ImportResult {
-  const text = stripFence(raw || '');
+  const source = (raw || '').trim();
+  const blocks = source.startsWith('{') || source.startsWith('[')
+    ? []
+    : [...source.matchAll(/^[ \t]*```([\w-]*)[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gm)];
+  const jsonBlocks = blocks.filter((block) => /^json$/i.test(block[1]) || (!block[1] && block[2].trimStart().startsWith('{')));
+  if (jsonBlocks.length > 1) {
+    return { ok: false, error: '识别到多段 JSON 代码块。请只粘贴要导入的那一段。' };
+  }
+  const onlyBlock = blocks.length === 1 && blocks[0][0] === source ? blocks[0] : undefined;
+  const text = (jsonBlocks[0]?.[2] ?? onlyBlock?.[2] ?? source).trim();
   if (!text) return { ok: false, error: '内容是空的：请粘贴工作流 JSON，或选一个 .json 文件。' };
   let data: unknown;
   try {
@@ -172,7 +175,7 @@ export function parseWorkflowImport(raw: string, fallbackName = '导入的工作
           : null
   ) as (Partial<WorkflowDefinition> & Record<string, unknown>) | null;
   if (!candidate || !Array.isArray(candidate.nodes)) {
-    return { ok: false, error: '这不是工作流文件：里面没有 nodes（节点列表）。请导入从本应用「导出」得到的 JSON。' };
+    return { ok: false, error: '这个 JSON 里面没有 nodes（节点列表）。请使用聊天室的工作流格式，每个节点都要有 id 和 kind。' };
   }
   const rawNodes = candidate.nodes;
   if (rawNodes.length === 0) return { ok: false, error: '这个工作流里没有任何节点。' };
@@ -181,26 +184,39 @@ export function parseWorkflowImport(raw: string, fallbackName = '导入的工作
   const seen = new Set<string>();
   const nodes: WorkflowNodeConfig[] = [];
   for (let i = 0; i < rawNodes.length; i++) {
-    const n = rawNodes[i] as Partial<WorkflowNodeConfig> | null;
+    const n = rawNodes[i] as (Partial<WorkflowNodeConfig> & { name?: unknown; type?: unknown }) | null;
     const label = `第 ${i + 1} 个节点`;
     if (!n || typeof n !== 'object') return { ok: false, error: `${label}不是对象。` };
     const id = typeof n.id === 'string' ? n.id.trim() : '';
     if (!id) return { ok: false, error: `${label}缺少 id。` };
     if (seen.has(id)) return { ok: false, error: `节点 id「${id}」重复了，每个节点的 id 必须不同。` };
     seen.add(id);
-    if (!KINDS.includes(n.kind as NodeKind)) {
+    const inputKind = n.kind ?? n.type;
+    const kind = KINDS.find((supported) => supported === inputKind);
+    const title = [n.title, n.name].find((name): name is string => typeof name === 'string' && Boolean(name.trim()))?.trim() || id;
+    if (!kind) {
       return {
         ok: false,
-        error: `节点「${n.title || id}」的类型「${String(n.kind ?? '（空）')}」本应用不认识。可用类型：${KINDS.join('、')}。`,
+        error: `节点「${title}」的类型「${typeof inputKind === 'string' ? inputKind : '未提供有效类型'}」本应用不认识。可用类型：${KINDS.join('、')}。`,
       };
+    }
+    for (const field of MEMBER_FIELDS) {
+      if (n[field] != null && typeof n[field] !== 'string') {
+        warnings.push(`节点「${title}」的 ${field} 需要填写成员名称或 ID，已留空。`);
+      }
     }
     nodes.push({
       ...(n as WorkflowNodeConfig),
       id,
-      title: typeof n.title === 'string' && n.title.trim() ? n.title : id,
-      lane: LANES.has(n.lane as string) ? (n.lane as WorkflowNodeConfig['lane']) : n.kind === 'human_input' || n.kind === 'human_gate' ? 'human' : 'claude',
-      providerId: typeof n.providerId === 'string' ? n.providerId : '',
-      dependsOn: Array.isArray(n.dependsOn) ? n.dependsOn.filter((d): d is string => typeof d === 'string') : [],
+      kind,
+      title,
+      lane: LANES.has(n.lane as string) ? (n.lane as WorkflowNodeConfig['lane']) : kind === 'human_input' || kind === 'human_gate' ? 'human' : 'claude',
+      providerId: typeof n.providerId === 'string' ? n.providerId.trim() : '',
+      fixProviderId: typeof n.fixProviderId === 'string' ? n.fixProviderId.trim() || undefined : undefined,
+      fallbackProviderId: typeof n.fallbackProviderId === 'string' ? n.fallbackProviderId.trim() || undefined : undefined,
+      dependsOn: Array.isArray(n.dependsOn)
+        ? [...new Set(n.dependsOn.filter((d): d is string => typeof d === 'string').map((d) => d.trim()).filter(Boolean))]
+        : [],
       position:
         n.position && Number.isFinite(n.position.x) && Number.isFinite(n.position.y)
           ? n.position
@@ -215,17 +231,45 @@ export function parseWorkflowImport(raw: string, fallbackName = '导入的工作
       warnings.push(`节点「${node.title}」连向不存在的节点（${missing.join('、')}），这些连线已去掉。`);
     }
   }
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const edges: WorkflowDefinition['edges'] = [];
+  const edgeIds = new Set<string>();
+  let invalidEdges = 0;
+  let addedDependencies = 0;
+  let nextEdgeId = 1;
+  for (const edge of Array.isArray(candidate.edges) ? candidate.edges : []) {
+    const sourceId = typeof edge?.source === 'string' ? edge.source.trim() : '';
+    const targetId = typeof edge?.target === 'string' ? edge.target.trim() : '';
+    const target = nodesById.get(targetId);
+    if (!nodesById.has(sourceId) || !target) {
+      invalidEdges++;
+      continue;
+    }
+    let id = typeof edge.id === 'string' ? edge.id.trim() : '';
+    while (!id || edgeIds.has(id)) id = `e_import_${nextEdgeId++}`;
+    edgeIds.add(id);
+    edges.push({
+      ...edge,
+      id,
+      source: sourceId,
+      target: targetId,
+      label: typeof edge.label === 'string' ? edge.label : undefined,
+      sourceHandle: typeof edge.sourceHandle === 'string' ? edge.sourceHandle : undefined,
+      targetHandle: typeof edge.targetHandle === 'string' ? edge.targetHandle : undefined,
+    });
+    if (!target.dependsOn.includes(sourceId)) {
+      target.dependsOn.push(sourceId);
+      addedDependencies++;
+    }
+  }
   if (hasWorkflowCycle(nodes)) {
     return { ok: false, error: '节点的依赖关系形成了循环。请断开循环中的连线后再导入。' };
   }
+  if (invalidEdges) warnings.push(`有 ${invalidEdges} 条连线缺少有效的起点或终点，已去掉。`);
+  if (addedDependencies) warnings.push(`已按连线补齐 ${addedDependencies} 条执行依赖。`);
   if (!nodes.some((n) => n.kind === 'human_input' && n.enabled !== false)) {
     warnings.push('没有启用的「需求输入」节点：流程仍可运行，但无法通过此节点向下游传递需求。');
   }
-  const edges = Array.isArray(candidate.edges)
-    ? (candidate.edges as WorkflowDefinition['edges']).filter(
-        (e) => e && seen.has(e.source) && seen.has(e.target),
-      )
-    : [];
 
   const name = typeof candidate.name === 'string' && candidate.name.trim() ? candidate.name.trim().slice(0, 60) : fallbackName;
   return {
@@ -302,7 +346,7 @@ export function applyMemberMap(wf: WorkflowDefinition, map: Record<string, strin
       const next = { ...node };
       for (const field of MEMBER_FIELDS) {
         const id = node[field] as string | undefined;
-        if (id && id in map) (next as Record<string, unknown>)[field] = map[id] || (field === 'providerId' ? '' : undefined);
+        if (id && Object.hasOwn(map, id)) (next as Record<string, unknown>)[field] = map[id] || (field === 'providerId' ? '' : undefined);
       }
       return next;
     }),

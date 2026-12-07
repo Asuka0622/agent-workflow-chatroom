@@ -73,7 +73,7 @@ async function checkMember(
       name: memberId,
       kind: 'missing',
       level: 'error',
-      summary: `成员不存在（可能已删除，或来自别人的流程）；运行时会改用模型池第一个成员「${providers[0]?.shortName || '无'}」`,
+      summary: '成员不存在，请在该节点重新选择成员',
     };
   }
   const name = `${p.shortName}${model ? ` · ${model}` : ''}`;
@@ -161,9 +161,9 @@ export async function preflightWorkflow(
   for (const n of nodes) {
     if (!MODEL_KINDS.has(n.kind)) continue;
     const mainId = n.providerId || auto;
-    const main = providers.find((p) => p.id === mainId) || providers[0];
+    const main = providers.find((p) => p.id === mainId);
     // The engine only retries ordinary LLM nodes using a model-pool member.
-    const canFallback = n.kind === 'llm' && !agentHub.getAgent(mainId) && !main?.forceMock;
+    const canFallback = n.kind === 'llm' && main !== undefined && !main.forceMock && !agentHub.getAgent(mainId);
     const fallbackId = canFallback && n.fallbackProviderId !== main?.id ? n.fallbackProviderId : undefined;
     const refs = refsOf(n, fallbackId);
     modelSteps.set(n.id, { refs, canFallback, fallbackId });

@@ -1,3 +1,5 @@
+import type { WorkflowNodeActivity } from './workflowActivity.js';
+
 export type LaneId = 'human' | 'claude' | 'gemini' | 'codex' | 'release';
 
 export type NodeKind =
@@ -191,6 +193,7 @@ export interface WorkflowPresetTemplate {
 export interface NodeExecutionState {
   nodeId: string;
   status: NodeStatus;
+  activity?: WorkflowNodeActivity;
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
@@ -469,6 +472,8 @@ export interface ConnectedAgent {
   lastTaskAt?: string;
   /** set when standby was ended automatically after a long stretch without tasks */
   standbyAutoStoppedAt?: string;
+  standbyStoppedAt?: string;
+  lastStandbyEnd?: { at: string; reason: 'task' | 'timeout' | 'disconnected' | 'stopped' | 'idle_limit' };
   lastBridgeAt?: string;
   roomId?: string;
   joinedAt: string;
@@ -487,6 +492,7 @@ export interface AgentTask {
   repoPath: string;
   prompt: string;
   recentHistory?: string;
+  progressFilePath?: string;
   createdAt: string;
 }
 

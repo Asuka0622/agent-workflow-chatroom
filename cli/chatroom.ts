@@ -14,6 +14,9 @@ import type {
 } from '../shared/types.js';
 
 import { BROWSER_HELP, runBrowserCommand } from './browserCommand.js';
+import { STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
+import { readAgentProgressReport } from '../shared/workflowActivity.js';
+import { waitForStandbyTask } from './standby.js';
 
 interface CliSessionState {
   lastAgentId?: string;
@@ -154,8 +157,9 @@ Agent 零轮询协作命令:
                                  [--color <hex>] [--cli <cmd>] [--args "..."]
                                  [--webhook <url>] [--thinking <level>]
   pull [agentId]                 立即拉取当前待办任务（非阻塞、零轮询；省略 ID 使用上次入群 ID）
-  wait [agentId] [--timeout 240] 零 token 长连接待命（默认每 25s 发保活心跳防终端断连，--heartbeat <s>）
+  wait [agentId]                 零 token 保活 [--continuous] [--timeout 1800] [--heartbeat 15]
   stop-wait [agentId]            远程通知正在待命的 Agent 立即退出等待
+  progress [message]             上报当前任务进展 --task <taskId> [--agent <id>] [--completed <n> --total <n>]
   reply [content]                提交任务回复 [--agent <id>] [--task <taskId>] [--file <path>] [--stdin]
   detect-cli <agentId>           探测并自动绑定该成员对应的本机官方 CLI
   mcp                            以标准 Stdio MCP Server 桥接模式运行（供 Claude Desktop / Cursor 挂载）
@@ -457,126 +461,23 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 5b. wait (zero-token blocking long-poll with periodic stderr heartbeat keep-alive + auto-reconnect on server restart!)
+  // 5b. Wait in the transport until a task arrives, the member is stopped, or the requested wait ends.
   if (cmd === 'wait') {
     const agentId = positionals[1] || strFlag(flags, 'agent', 'id') || session.lastAgentId;
-    if (!agentId) throw new Error('请指定 agentId（例如：chatroom wait agent_deepseek-v4-1-flash --timeout 240 --json）');
-    const timeoutSec = Math.min(3600, Math.max(5, Number(strFlag(flags, 'timeout')) || 1800));
-    const heartbeatSec = Math.min(120, Math.max(2, Number(strFlag(flags, 'heartbeat')) || 15));
-    const quiet = boolFlag(flags, 'quiet');
-    const startWallMs = Date.now();
-    const deadlineMs = startWallMs + timeoutSec * 1000;
-
-    let finalPayload: {
-      task: AgentTask | null;
-      timeout: boolean;
-      stopped?: boolean;
-      keepStandby?: boolean;
-      action?: string;
-    } = { task: null, timeout: true, keepStandby: true, action: 'continue_wait' };
-
-    let gotDone = false;
-    let announcedReady = false;
-
-    while (!gotDone && Date.now() < deadlineMs) {
-      const remainingSec = Math.max(5, Math.ceil((deadlineMs - Date.now()) / 1000));
-      const url = `${baseUrl.replace(/\/+$/, '')}/api/agent/${encodeURIComponent(agentId)}/wait?timeout=${remainingSec}&stream=1&heartbeat=${heartbeatSec}`;
-
-      try {
-        const res = await fetch(url);
-        if (!res.ok || !res.body) {
-          const errText = (await res.text().catch(() => '')).slice(0, 200);
-          if (res.status === 404) {
-            throw new Error(`等待失败 (HTTP 404): ${errText}`);
-          }
-          throw new Error(`TRANSIENT: HTTP ${res.status}: ${errText}`);
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = '';
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          let nl = buf.indexOf('\n');
-          while (nl >= 0) {
-            const line = buf.slice(0, nl).trim();
-            buf = buf.slice(nl + 1);
-            if (line) {
-              try {
-                const evt = JSON.parse(line) as {
-                  type?: string;
-                  elapsedSec?: number;
-                  error?: string;
-                  task?: AgentTask | null;
-                  timeout?: boolean;
-                  stopped?: boolean;
-                  keepStandby?: boolean;
-                  action?: string;
-                };
-                if (evt.type === 'ready' && !quiet) {
-                  if (!announcedReady) {
-                    process.stderr.write(`[chatroom wait] 已连接保活监听 (${agentId} · 每 ${heartbeatSec}s 心跳 / 0 token)...\n`);
-                    announcedReady = true;
-                  } else {
-                    process.stderr.write(`[chatroom wait] 已自动重连，恢复保活监听 (${agentId})...\n`);
-                  }
-                } else if (evt.type === 'heartbeat' && !quiet) {
-                  const totalElapsed = Math.round((Date.now() - startWallMs) / 1000);
-                  process.stderr.write(`[chatroom wait] 保活心跳 (${totalElapsed}s / 0 token)...\n`);
-                } else if (evt.type === 'error') {
-                  throw new Error(evt.error || 'wait 错误');
-                } else if (evt.type === 'done') {
-                  finalPayload = {
-                    task: evt.task ?? null,
-                    timeout: Boolean(evt.timeout),
-                    stopped: Boolean(evt.stopped),
-                    keepStandby: evt.keepStandby,
-                    action: evt.action,
-                  };
-                  gotDone = true;
-                }
-              } catch (parseErr) {
-                if (parseErr instanceof Error && line.includes('"type":"error"')) {
-                  throw parseErr;
-                }
-              }
-            }
-            nl = buf.indexOf('\n');
-          }
-        }
-
-        // Stream closed cleanly without a `done` event -> likely server restart; auto-reconnect
-        if (!gotDone && Date.now() + 2200 < deadlineMs) {
-          if (!quiet) {
-            process.stderr.write('[chatroom wait] 检测到聊天室重启或连接中断，2 秒后自动重连...\n');
-          }
-          await new Promise((r) => setTimeout(r, 2000));
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.startsWith('等待失败 (HTTP 404)') || msg.includes('未找到')) {
-          throw err;
-        }
-        if (Date.now() + 2200 >= deadlineMs) {
-          break;
-        }
-        if (!quiet) {
-          process.stderr.write('[chatroom wait] 聊天室服务重连中（2 秒后重试，保活不中断）...\n');
-        }
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-    }
+    if (!agentId) throw new Error('请指定成员 ID，例如 chatroom wait agent-example --continuous --json。不指定时会使用上次入群的成员。');
+    const timeoutSec = Math.min(3600, Math.max(5, Math.round(Number(strFlag(flags, 'timeout')) || 1800)));
+    const heartbeatSec = Math.min(120, Math.max(2, Math.round(Number(strFlag(flags, 'heartbeat')) || STANDBY_HEARTBEAT_SECONDS)));
+    const continuous = boolFlag(flags, 'continuous');
+    const report = boolFlag(flags, 'quiet') ? undefined : (line: string) => process.stderr.write(line + '\n');
+    const finalPayload = await waitForStandbyTask({ baseUrl, agentId, timeoutSec, heartbeatSec, continuous }, report);
 
     printOutput(finalPayload, asJson, () => {
       if (finalPayload.stopped) {
-        console.log(`(${agentId}) 聊天室已停止待命模式，安全退出。`);
+        console.log(`(${agentId}) ${finalPayload.reason || '聊天室已停止待命模式。'}`);
         return;
       }
       if (!finalPayload.task) {
-        console.log(`(${agentId}) 等待 ${timeoutSec}s 暂无新任务（本次等待消耗 0 模型额度，可继续 wait）。`);
+        console.log(`(${agentId}) ${finalPayload.reason || `等待 ${timeoutSec}s 暂无新任务，可继续 wait。`}`);
         return;
       }
       console.log(`Task ID:  ${finalPayload.task.taskId}`);
@@ -604,6 +505,28 @@ async function main(): Promise<void> {
     printOutput(res, asJson, () => {
       console.log(res.stopped ? `已通知 ${agentId} 退出待命模式` : `${agentId} 当前未处于待命监听中`);
     });
+    return;
+  }
+
+  if (cmd === 'progress') {
+    const agentId = strFlag(flags, 'agent', 'id') || session.lastAgentId;
+    const completed = flags.completed;
+    const total = flags.total;
+    const report = readAgentProgressReport({
+      taskId: strFlag(flags, 'task'),
+      message: positionals.slice(1).join(' '),
+      completed: typeof completed === 'string' ? Number(completed) : completed,
+      total: typeof total === 'string' ? Number(total) : total,
+    });
+    if (!agentId || !report.taskId || (!report.message && !report.count)) {
+      throw new Error('请指定成员、任务 ID，以及文字回报或实际完成量');
+    }
+    const result = await apiReq<{ ok: boolean }>(baseUrl, `/api/agent/${encodeURIComponent(agentId)}/progress`, {
+      method: 'POST',
+      body: JSON.stringify({ taskId: report.taskId, message: report.message, ...report.count }),
+    });
+    if (!result.ok) throw new Error('当前任务无法接收进度');
+    printOutput(result, asJson, () => console.log('已上报任务进度'));
     return;
   }
 

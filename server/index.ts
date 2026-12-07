@@ -1,5 +1,7 @@
 import cors from 'cors';
 import express from 'express';
+import { standbyResponse, STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
+import { readAgentProgressReport } from '../shared/workflowActivity.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import type { Server } from 'node:http';
@@ -177,6 +179,25 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.post('/mcp', async (req, res) => {
     const body = req.body;
     const ac = new AbortController();
+    const rpc = body as JsonRpcRequest | undefined;
+    const acceptsStream = req.get('accept')?.split(',').some((value) => {
+      const [mediaType, ...parameters] = value.split(';');
+      return mediaType.trim().toLowerCase() === 'text/event-stream' &&
+        !parameters.some((parameter) => /^q\s*=\s*0(?:\.0*)?$/.test(parameter.trim()));
+    });
+    const streamWait = acceptsStream && !Array.isArray(body) && rpc?.method === 'tools/call' &&
+      rpc.id !== undefined && rpc.params?.name === 'chatroom_wait';
+    let ping: ReturnType<typeof setInterval> | undefined;
+    if (streamWait) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      res.write(': standby\n\n');
+      ping = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write(': ping\n\n');
+      }, STANDBY_HEARTBEAT_SECONDS * 1000);
+    }
     // `req` emits 'close' as soon as a POST body has been read, which cancelled every chatroom_wait at
     // once. The response's 'close' before it finished is the real "client went away".
     res.on('close', () => {
@@ -190,6 +211,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           const out = await handleMcpJsonRpc(item as JsonRpcRequest, ac.signal);
           if (out) results.push(out);
         }
+        if (res.destroyed || res.writableEnded) return;
         if (results.length === 0) {
           res.status(202).end();
           return;
@@ -198,20 +220,27 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         return;
       }
       const out = await handleMcpJsonRpc((body || {}) as JsonRpcRequest, ac.signal);
+      if (res.destroyed || res.writableEnded) return;
       if (!out) {
         res.status(202).end();
         return;
       }
-      res.json(out);
+      if (streamWait) res.end(`event: message\ndata: ${JSON.stringify(out)}\n\n`);
+      else res.json(out);
     } catch (err) {
-      res.status(500).json({
-        jsonrpc: '2.0',
+      if (res.destroyed || res.writableEnded) return;
+      const failure = {
+        jsonrpc: '2.0' as const,
         id: (body as JsonRpcRequest | undefined)?.id ?? null,
         error: {
           code: -32603,
           message: err instanceof Error ? err.message : 'Internal MCP error',
         },
-      });
+      };
+      if (streamWait) res.end(`event: message\ndata: ${JSON.stringify(failure)}\n\n`);
+      else res.status(500).json(failure);
+    } finally {
+      clearInterval(ping);
     }
   });
 
@@ -360,7 +389,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     const onChanged = (agents: ReturnType<typeof agentHub.listAgents>) => send(agents);
     agentHub.on('changed', onChanged);
     const ping = setInterval(() => res.write(': ping\n\n'), 20000);
-    req.on('close', () => {
+    res.once('close', () => {
       clearInterval(ping);
       agentHub.off('changed', onChanged);
     });
@@ -537,6 +566,9 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     const rawTimeout = Number(req.query.timeout);
     const timeoutSec = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(3600, Math.max(5, rawTimeout)) : 1800;
     const isStream = req.query.stream === '1' || req.query.stream === 'true';
+    const continuous = isStream && req.query.continuous === '1';
+    const rawStartedAt = Number(req.query.waitStartedAt);
+    const startedAt = Number.isFinite(rawStartedAt) && rawStartedAt > 0 ? Math.min(rawStartedAt, Date.now()) : undefined;
     const rawHb = Number(req.query.heartbeat);
     const heartbeatSec = Number.isFinite(rawHb) && rawHb >= 2 ? Math.min(120, Math.round(rawHb)) : 25;
 
@@ -544,7 +576,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     let hbTimer: NodeJS.Timeout | null = null;
     const startMs = Date.now();
 
-    req.on('close', () => {
+    res.once('close', () => {
       if (hbTimer) clearInterval(hbTimer);
       if (!res.writableEnded) ac.abort();
     });
@@ -552,11 +584,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     if (isStream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders();
       res.write(`${JSON.stringify({ type: 'ready', agentId: req.params.agentId, timeoutSec, heartbeatSec })}\n`);
       hbTimer = setInterval(() => {
-        if (!res.writableEnded) {
+        if (!res.destroyed && !res.writableEnded) {
           const elapsedSec = Math.round((Date.now() - startMs) / 1000);
           res.write(`${JSON.stringify({ type: 'heartbeat', elapsedSec, ts: new Date().toISOString() })}\n`);
         }
@@ -564,14 +597,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
 
     try {
-      const result = await agentHub.waitForTask(req.params.agentId, timeoutSec, ac.signal);
-      if (hbTimer) clearInterval(hbTimer);
-      const payload = {
-        ...result,
-        keepStandby: !result.stopped,
-        action: result.task ? 'handle_task' : result.stopped ? 'stop' : 'continue_wait',
-      };
-      if (!res.writableEnded) {
+      let result;
+      do {
+        result = await agentHub.waitForTask(req.params.agentId, timeoutSec, ac.signal, { continuous, startedAt });
+      } while (continuous && result.timeout && !ac.signal.aborted);
+      const payload = standbyResponse(result);
+      if (!res.destroyed && !res.writableEnded) {
         if (isStream) {
           res.write(`${JSON.stringify({ type: 'done', ...payload })}\n`);
           res.end();
@@ -580,9 +611,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         }
       }
     } catch (err) {
-      if (hbTimer) clearInterval(hbTimer);
       const msg = err instanceof Error ? err.message : String(err);
-      if (!res.writableEnded) {
+      if (!res.destroyed && !res.writableEnded) {
         if (isStream) {
           res.write(`${JSON.stringify({ type: 'error', error: msg })}\n`);
           res.end();
@@ -590,6 +620,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           res.status(404).json({ error: msg });
         }
       }
+    } finally {
+      if (hbTimer) clearInterval(hbTimer);
     }
   });
 
@@ -665,9 +697,17 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/agent/:agentId/progress', (req, res) => {
-    const { message } = (req.body || {}) as { message?: string };
-    const ok = agentHub.reportProgress(req.params.agentId, message || '');
-    res.json({ ok });
+    try {
+      const report = readAgentProgressReport(req.body || {});
+      const ok = agentHub.reportProgress(req.params.agentId, report);
+      if (!ok && report.taskId) {
+        res.status(409).json({ ok, error: '该任务已结束或不属于这个成员' });
+        return;
+      }
+      res.json({ ok });
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   app.post('/api/agent/:agentId/reply', (req, res) => {

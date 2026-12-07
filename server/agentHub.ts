@@ -11,6 +11,8 @@ import type {
   ThinkingLevel,
   TokenUsage,
 } from '../shared/types.js';
+import type { StandbyResult } from '../shared/standby.js';
+import { readAgentProgressReport, type AgentProgressReport, type TaskProgressCount } from '../shared/workflowActivity.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
 import { declaredCliModel, isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
 import { runProviderCli } from './cliRunner.js';
@@ -58,9 +60,11 @@ interface PendingDispatch {
   resolve: (content: string) => void;
   reject: (err: Error) => void;
   onLog?: (chunk: string) => void;
+  onProgress?: (count: TaskProgressCount) => void;
   onClaimed?: (via: 'wait' | 'pull' | 'progress' | 'bridge') => void;
   onUsage?: (usage: TokenUsage) => void;
   claimed?: boolean;
+  lastBridgeProgress?: string;
   timer: NodeJS.Timeout;
 }
 
@@ -240,6 +244,25 @@ export class AgentHub extends EventEmitter {
     }
   }
 
+  private scanBridgeProgress(active: PendingDispatch, entry: InternalAgent): void {
+    const { agentId, taskId, progressFilePath } = active.task;
+    if (!progressFilePath) return;
+    try {
+      const stat = fs.statSync(progressFilePath, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 16_384) return;
+      const raw = fs.readFileSync(progressFilePath, 'utf8').trim();
+      if (!raw || raw === active.lastBridgeProgress) return;
+      const data = JSON.parse(raw);
+      const report = readAgentProgressReport({ ...data, taskId: data.taskId ?? taskId });
+      if (report.taskId !== taskId) return;
+      active.lastBridgeProgress = raw;
+      entry.info.lastBridgeAt = new Date().toISOString();
+      this.reportProgress(agentId, report);
+    } catch {
+      // A writer may still be updating the file. Try again on the next bridge scan.
+    }
+  }
+
   private scanBridgeReplies(): void {
     let anyActive = false;
     for (const [agentId, entry] of this.agents.entries()) {
@@ -251,6 +274,7 @@ export class AgentHub extends EventEmitter {
 
       for (const active of Array.from(entry.pendingDispatches.values())) {
         const taskId = active.task.taskId;
+        this.scanBridgeProgress(active, entry);
         const candidates = [
           path.join(repliesDir, `${taskId}.json`),
           path.join(repliesDir, `${taskId}.md`),
@@ -370,8 +394,17 @@ export class AgentHub extends EventEmitter {
   stopStandby(agentId: string): boolean {
     this.ensureHydrated();
     const has = this.isListening(agentId);
+    const entry = this.agents.get(agentId);
+    if (entry) {
+      const at = new Date().toISOString();
+      entry.info.standbyStoppedAt = at;
+      entry.info.standbySince = undefined;
+      entry.info.lastListenAt = undefined;
+      entry.info.lastStandbyEnd = { at, reason: 'stopped' };
+    }
     this.writeBridgeStopFlag(agentId);
     this.wakeWaiters(agentId, 'stop');
+    if (entry && !has) this.notify();
     return has;
   }
 
@@ -592,6 +625,8 @@ export class AgentHub extends EventEmitter {
       entry.info.online = params.online;
       if (!params.online) {
         this.rejectAllPending(entry, `成员「${entry.info.name}」已设为离线`);
+        entry.info.standbyStoppedAt = new Date().toISOString();
+        this.wakeWaiters(agentId, 'stop');
       } else {
         entry.info.lastSeenAt = new Date().toISOString();
       }
@@ -612,6 +647,8 @@ export class AgentHub extends EventEmitter {
     if (!entry) return false;
     entry.info.online = false;
     this.rejectAllPending(entry, `成员「${entry.info.name}」已退出聊天室`);
+    entry.info.standbyStoppedAt = new Date().toISOString();
+    this.wakeWaiters(agentId, 'stop');
     this.notify();
     return true;
   }
@@ -651,6 +688,7 @@ export class AgentHub extends EventEmitter {
       timeoutSec?: number;
       signal?: AbortSignal;
       onLog?: (chunk: string) => void;
+      onProgress?: (count: TaskProgressCount) => void;
       onDispatched?: (meta: {
         taskId: string;
         taskFilePath: string;
@@ -763,12 +801,30 @@ export class AgentHub extends EventEmitter {
     // Mode 3: On-demand manual wake (for GUI chat agents like WorkBuddy / Cursor / Antigravity)
     // Task is queued cleanly without requiring any background polling!
     const timeoutMs = Math.max(120, options?.timeoutSec ?? 1800) * 1000;
+    if (options?.onProgress) {
+      const progressFilePath = path.join(this.getAgentBridgeDir(agentId), 'replies', `${task.taskId}.progress.json`);
+      task.progressFilePath = progressFilePath;
+      task.prompt += [
+        '',
+        '',
+        `【可选进展回报】有阶段性进展时，可以用 chatroom progress "简短进展" --agent "${agentId}" --task ${task.taskId}，或调用 chatroom_progress。`,
+        `也可用 UTF-8 写入 ${progressFilePath}，例如 {"message":"已完成初稿"}，下一次回报时覆盖文件。`,
+        '有可核对的总量时才提供 completed 和 total。最终结果仍通过原有的回复方式提交。',
+      ].join('\n');
+    }
 
     return new Promise<string>((resolve, reject) => {
       const cleanup = () => {
         const wasActive = entry.activeTask?.task.taskId === task.taskId;
         entry.pendingDispatches.delete(task.taskId);
         this.removeBridgeTaskFile(agentId, task.taskId);
+        if (task.progressFilePath) {
+          try {
+            fs.rmSync(task.progressFilePath, { force: true });
+          } catch {
+            // The task is no longer pending, so a leftover progress file is ignored.
+          }
+        }
         // FIFO: the oldest still-pending task becomes the active one (Map keeps insertion order)
         const nextRemaining = entry.pendingDispatches.values().next().value;
         entry.activeTask = nextRemaining;
@@ -816,6 +872,7 @@ export class AgentHub extends EventEmitter {
           reject(err);
         },
         onLog: options?.onLog,
+        onProgress: options?.onProgress,
         onClaimed: options?.onClaimed,
         onUsage: options?.onUsage,
         claimed: false,
@@ -868,34 +925,46 @@ export class AgentHub extends EventEmitter {
     agentId: string,
     timeoutSec = 240,
     signal?: AbortSignal,
-  ): Promise<{ task: AgentTask | null; timeout: boolean; stopped?: boolean; reason?: string }> {
+    options?: { continuous?: boolean; startedAt?: number },
+  ): Promise<StandbyResult> {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) {
       throw new Error('Agent 未注册，请先调用 chatroom join 或 POST /api/agent/join');
     }
+    if (signal?.aborted) return { task: null, timeout: true, stopped: false };
+    const stoppedAt = Date.parse(entry.info.standbyStoppedAt || '');
+    if (!entry.info.online || (options?.startedAt !== undefined && options.startedAt <= stoppedAt)) {
+      return { task: null, timeout: false, stopped: true, reason: '聊天室已停止这次保活。' };
+    }
 
     const nowIso = new Date().toISOString();
-    entry.info.online = true;
     entry.info.lastSeenAt = nowIso;
     entry.info.lastListenAt = nowIso;
+    if (options?.continuous && options.startedAt !== undefined && !this.isListening(agentId) &&
+        options.startedAt > Date.parse(entry.info.standbySince || '1970-01-01')) {
+      entry.info.standbySince = new Date(options.startedAt).toISOString();
+    }
     entry.info.standbySince ??= nowIso;
 
-    if (signal?.aborted) return { task: null, timeout: true, stopped: false };
     const immediate = this.claimActiveTask(entry, 'wait');
     if (immediate) {
       entry.info.lastTaskAt = nowIso;
+      entry.info.lastStandbyEnd = { at: nowIso, reason: 'task' };
       this.notify();
       return { task: immediate, timeout: false, stopped: false };
     }
 
     // Every empty return makes the agent's model spend a turn calling wait again; after hours with no
     // work, stop the standby instead of letting it burn quota overnight.
-    const idleSince = Date.parse(entry.info.lastTaskAt || entry.info.standbySince);
+    const standbyStart = Date.parse(entry.info.standbySince);
+    const lastTaskTime = Date.parse(entry.info.lastTaskAt || '');
+    const idleSince = Number.isFinite(lastTaskTime) ? Math.max(standbyStart, lastTaskTime) : standbyStart;
     if (!entry.activeTask && Number.isFinite(idleSince) && Date.now() - idleSince > this.standbyIdleLimitMs) {
       entry.info.standbySince = undefined;
       entry.info.listening = false;
       entry.info.standbyAutoStoppedAt = nowIso;
+      entry.info.lastStandbyEnd = { at: nowIso, reason: 'idle_limit' };
       this.notify();
       return {
         task: null,
@@ -915,7 +984,7 @@ export class AgentHub extends EventEmitter {
         this.waiters.set(agentId, set);
       }
 
-      const finish = (task: AgentTask | null, timeout: boolean, stopped = false) => {
+      const finish = (task: AgentTask | null, reason: 'task' | 'timeout' | 'disconnected' | 'stopped') => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -924,14 +993,17 @@ export class AgentHub extends EventEmitter {
         if (set!.size === 0) {
           this.waiters.delete(agentId);
           entry.info.listening = false;
+          const at = new Date().toISOString();
+          if (reason === 'disconnected') entry.info.lastListenAt = at;
+          if (!options?.continuous || reason !== 'timeout') entry.info.lastStandbyEnd = { at, reason };
           this.notify();
         }
-        resolve({ task, timeout, stopped });
+        resolve({ task, timeout: reason === 'timeout' || reason === 'disconnected', stopped: reason === 'stopped' });
       };
 
       const onWake = (reason: 'task' | 'stop') => {
         if (reason === 'stop') {
-          finish(null, false, true);
+          finish(null, 'stopped');
           return;
         }
         const nextTask = this.claimActiveTask(entry, 'wait');
@@ -940,22 +1012,22 @@ export class AgentHub extends EventEmitter {
           entry.info.lastSeenAt = ts;
           entry.info.lastListenAt = ts;
           entry.info.lastTaskAt = ts;
-          finish(nextTask, false, false);
+          finish(nextTask, 'task');
         }
       };
 
-      const onAbort = () => finish(null, true, false);
+      const onAbort = () => finish(null, 'disconnected');
       const timer = setTimeout(() => {
         const ts = new Date().toISOString();
         entry.info.lastSeenAt = ts;
         entry.info.lastListenAt = ts;
-        entry.info.idleWakeups = (entry.info.idleWakeups || 0) + 1;
-        finish(null, true, false);
+        if (!options?.continuous) entry.info.idleWakeups = (entry.info.idleWakeups || 0) + 1;
+        finish(null, 'timeout');
       }, waitMs);
 
       if (signal) {
         if (signal.aborted) {
-          finish(null, true, false);
+          finish(null, 'disconnected');
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
@@ -963,6 +1035,7 @@ export class AgentHub extends EventEmitter {
 
       set.add(onWake);
       entry.info.listening = true;
+      entry.info.standbyAutoStoppedAt = undefined;
       this.notify();
     });
   }
@@ -981,17 +1054,21 @@ export class AgentHub extends EventEmitter {
     return task;
   }
 
-  reportProgress(agentId: string, message: string): boolean {
+  reportProgress(agentId: string, update: string | AgentProgressReport): boolean {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) return false;
+    const report = typeof update === 'string' ? { message: update } : update;
+    const dispatch = report.taskId ? entry.pendingDispatches.get(report.taskId) : entry.activeTask;
+    if (report.taskId && !dispatch) return false;
     entry.info.online = true;
     entry.info.lastSeenAt = new Date().toISOString();
-    if (entry.activeTask) {
-      this.markClaimed(entry.activeTask, 'progress');
-    }
-    if (entry.activeTask?.onLog && message.trim()) {
-      entry.activeTask.onLog(`[${entry.info.name}] ${message.trim()}\n`);
+    this.markClaimed(dispatch, 'progress');
+    const { count } = report;
+    if (count) dispatch?.onProgress?.(count);
+    const text = report.message.trim() || (count ? `进度 ${count.completed}/${count.total}` : '');
+    if (text) {
+      dispatch?.onLog?.(`[${entry.info.name}] ${text}\n`);
     }
     return true;
   }

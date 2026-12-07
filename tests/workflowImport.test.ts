@@ -34,6 +34,60 @@ describe('workflow import', () => {
     assert.deepEqual(r.warnings, []);
   });
 
+  test('one JSON block inside a pasted AI reply is accepted without guessing between multiple blocks', () => {
+    const content = wf([input, { id: 'draft', name: '起草节点', type: 'llm', dependsOn: ['req'] }]);
+    const block = '```JSON\r\n' + content + '\r\n```';
+    const result = parseWorkflowImport('这是给你生成的工作流：\r\n\r\n' + block + '\r\n\r\n导入后选择成员。');
+    assert.ok(result.ok);
+    assert.equal(result.workflow.nodes[1].title, '起草节点');
+    assert.equal(result.workflow.nodes[1].kind, 'llm');
+    const ambiguous = parseWorkflowImport(block + '\r\n\r\n或者使用：\r\n' + block);
+    assert.equal(ambiguous.ok, false);
+    if (!ambiguous.ok) assert.match(ambiguous.error, /多段 JSON/);
+  });
+
+  test('edge-only imports keep execution order and preserve conditional handles', () => {
+    const result = parseWorkflowImport(wf([
+      input,
+      { id: 'branch', kind: 'condition' },
+      { id: 'draft', kind: 'llm', providerId: 'doubao' },
+    ], {
+      edges: [
+        { source: 'req', target: 'branch' },
+        { id: 'accepted', source: 'branch', target: 'draft', sourceHandle: 'true', label: '继续' },
+        { source: 'missing', target: 'draft' },
+      ],
+    }));
+    assert.ok(result.ok);
+    assert.deepEqual(result.workflow.nodes.map((node) => node.dependsOn), [[], ['req'], ['branch']]);
+    assert.equal(result.workflow.edges.length, 2);
+    assert.ok(result.workflow.edges[0].id);
+    assert.equal(result.workflow.edges[1].id, 'accepted');
+    assert.equal(result.workflow.edges[1].sourceHandle, 'true');
+    assert.equal(result.workflow.edges[1].label, '继续');
+    assert.ok(result.warnings.some((entry) => /补齐 2 条执行依赖/.test(entry)));
+  });
+
+  test('adding execution dependencies from edges still rejects cycles', () => {
+    const result = parseWorkflowImport(wf([input, llm('draft', '', ['req'])], {
+      edges: [{ source: 'draft', target: 'req' }],
+    }));
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /循环/);
+  });
+
+  test('malformed reviewer and fallback references do not break the import preview', () => {
+    const result = parseWorkflowImport(wf([
+      input,
+      { ...llm('review', ' doubao '), kind: 'review_loop', fixProviderId: { name: 'tester' }, fallbackProviderId: 17 },
+    ]));
+    assert.ok(result.ok);
+    assert.deepEqual(memberRefs(result.workflow), [{ id: 'doubao', nodes: ['review'] }]);
+    assert.equal(result.workflow.nodes[1].fixProviderId, undefined);
+    assert.equal(result.workflow.nodes[1].fallbackProviderId, undefined);
+    assert.ok(result.warnings.some((entry) => entry.includes('fixProviderId')));
+  });
+
   test('wrapped templates must contain a node array', () => {
     for (const data of [{ workflow: { nodes: {} } }, { templates: [{ workflow: { name: 'Missing nodes' } }] }]) {
       const result = parseWorkflowImport(JSON.stringify(data));

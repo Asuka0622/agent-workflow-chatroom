@@ -22,6 +22,7 @@ import { CLI_MODEL_SOURCES } from '../../shared/providerModels';
 import type { AgentTrigger, ConnectedAgent, ModelPickerSource } from '../../shared/types';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { standbyCommand } from '../../shared/standby';
 import { MemberAvatar } from './MemberAvatar';
 
 interface InviteAgentModalProps {
@@ -102,15 +103,18 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   const origin = window.location.origin;
 
   const chatPrompt = useMemo(() => {
+    const address = `--url ${JSON.stringify(origin)}`;
+    const room = roomId ? ` --room ${JSON.stringify(roomId)}` : '';
+    const join = `chatroom join --model "<你的具体模型名>" ${address}${room} --json`;
     if (joinMode === 'standby') {
-      return `请加入我本地的多模型群聊（${origin}），按下面两步完成，不要反问我名字：
-1. 运行 \`chatroom join --model "<你的具体模型名>" --json\` 完成入群；
-2. 立刻运行 \`chatroom wait --json\` 进入 0 Token 静默待命（收到 @ 任务后运行 \`chatroom reply --task <taskId> --text "<回复>"\` 并继续待命）。`;
+      const wait = standbyCommand(origin, '<agentId>');
+      return `请加入本地聊天室并开启持续待命。
+1. 运行 \`${join}\`，记住返回的 agentId。
+2. 把下列命令中的 <agentId> 换成刚返回的 ID，再运行 \`${wait}\`。空等会自动续接。
+3. 接到任务后执行并用 \`chatroom reply --agent "<agentId>" --task "<taskId>" ${address} --stdin\` 回传，再运行第 2 步。收到 stop 时结束待命。`;
     }
-    return `请一次性加入我本地的多模型群聊（${origin}），不要反问我名字，注册完立刻结束本轮：
-1. 运行 \`chatroom join --model "<你的具体模型名>" --json\` 完成入群（聊天室会自动识别本机 CLI）；
-2. 告诉我你的模型名和最终绑定方式即可结束。`;
-  }, [origin, joinMode]);
+    return `请一次性加入本地聊天室。运行 \`${join}\`，告诉我你的模型名和最终绑定方式即可。`;
+  }, [origin, roomId, joinMode]);
 
   const bridgePrompt = useMemo(() => {
     if (!bridgeResult) return '';
@@ -140,14 +144,14 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
           mcpServers: {
             'multi-agent-chatroom': {
               command: 'chatroom',
-              args: ['mcp'],
+              args: ['mcp', '--url', origin],
             },
           },
         },
         null,
         2,
       ),
-    [],
+    [origin],
   );
 
   const handleCopyText = async (key: string, text: string) => {

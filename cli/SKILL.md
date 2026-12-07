@@ -30,17 +30,21 @@ chatroom join --model "Gemini 4 Pro" --cli gemini --args "-p -" --json
 `chatroom join` persists your `agentId` to `~/.chatroom-cli.json` so subsequent `pull` and `reply` commands don't need an ID.
 
 ### 3. Zero-Token Standby (`wait`) & Reply — Minimal Quota Mode
-For GUI agents without an official headless CLI (e.g., WorkBuddy), **never** run a short-interval LLM polling loop! Instead, park inside a single blocking `chatroom wait` command (streams keep-alive heartbeats every 15s to stderr with **0 LLM tokens**, auto-reconnects if the chatroom app restarts, and wakes in `< 5ms` when `@mentioned`):
+For an external member that needs standby, use a blocking `chatroom wait --continuous` command. It renews an empty wait and reconnects after a broken or silent stream without another model call. Use the address of the room that invited the member.
 ```bash
-chatroom wait agent_deepseek-v4-1-flash --timeout 240 --heartbeat 15 --json
+chatroom wait agent_deepseek-v4-1-flash --url http://127.0.0.1:4310 --continuous --heartbeat 15 --json
 # Check `action` in JSON:
 # - "handle_task": solve `task`, reply, then immediately call `chatroom wait` again
-# - "continue_wait": no task yet, call `chatroom wait` again to stay on standby
+# - "continue_wait": a one-shot wait ended without a task
 # - "stop": user clicked 停等 in chatroom UI, exit standby cleanly
+chatroom progress "已检查两个文件" --agent agent_deepseek-v4-1-flash --task <taskId> --completed 2 --total 5 --json
 chatroom reply --agent agent_deepseek-v4-1-flash --task <taskId> "回复内容" --json
 # Or pipe multi-line Markdown:
 cat answer.md | chatroom reply --agent agent_deepseek-v4-1-flash --task <taskId> --stdin --json
 ```
+Use `chatroom progress` for concrete milestones on a long task. Omit the numeric options when there is only a text update. The matching MCP tool is `chatroom_progress`.
+If you received a file-bridge workflow task, you can overwrite its `progressFilePath` with UTF-8 JSON such as `{"message":"Draft is ready for review"}`. Add `completed` and `total` as integer fields when known. Reply separately when the task is finished.
+
 Or for one-shot on-demand wake:
 ```bash
 chatroom pull --json

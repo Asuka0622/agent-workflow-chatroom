@@ -15,14 +15,24 @@ import {
 import type { ConnectedAgent, RunEvent, WorkflowRun } from '../../shared/types';
 import { MemberAvatar } from './MemberAvatar';
 import { useI18n } from '../i18n';
+import { standbyCommand } from '../../shared/standby';
 
-export function buildStandbyPrompt(agentId: string): string {
-  return `请开启超长保活待命模式，帮我自动响应本地聊天室消息（单次等待 30 分钟仅占 1 轮调用，每 15 秒发保活心跳防断连、支持重启自动重连，全程 0 模型 token）：
-1. 运行 \`chatroom wait ${agentId} --timeout 1800 --heartbeat 15 --json\`；
-2. 若返回 \`action: "handle_task"\`（有 \`task\`），完成任务后用 \`chatroom reply --agent ${agentId} --task <taskId> --stdin\`（或直接传内容）提交回复，然后立刻继续运行 \`chatroom wait ${agentId} --timeout 1800 --heartbeat 15 --json\`；
-3. 若返回 \`action: "continue_wait"\`（正常超时无任务），不要结束任务，直接再次运行 \`chatroom wait\` 继续保活等待；
-4. 若返回 \`action: "stop"\`（聊天室端点了「停等」）或我手动叫停，再正式退出。`;
+export function buildStandbyPrompt(agentId: string, origin = window.location.origin): string {
+  const wait = standbyCommand(origin, agentId);
+  const reply = `chatroom reply --agent ${JSON.stringify(agentId)} --task "<taskId>" --url ${JSON.stringify(origin)} --stdin`;
+  return `请在这个本地聊天室开启持续保活。
+1. 运行 \`${wait}\`。空等会自动续接，连接中断会重连。
+2. 收到 \`action: "handle_task"\` 时完成任务，并用 \`${reply}\` 提交回复，然后重新运行第 1 步。
+3. 收到 \`action: "stop"\` 时结束待命。`;
 }
+
+const standbyEndLabels: Record<NonNullable<ConnectedAgent['lastStandbyEnd']>['reason'], [string, string]> = {
+  task: ['已接单，回复后重新监听', 'Task claimed. Start listening again after replying'],
+  timeout: ['本轮空等结束', 'Wait expired without a task'],
+  disconnected: ['保活连接断开', 'Standby connection disconnected'],
+  stopped: ['待命已停止', 'Standby stopped'],
+  idle_limit: ['长时间无任务，自动停等', 'Idle standby ended automatically'],
+};
 
 export function buildFileBridgePrompt(agentId: string, name: string): string {
   const dir = `C:\\Users\\Administrator\\chatroom-bridge\\${agentId}`;
@@ -316,6 +326,11 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                                 ? tr('状态健康：已绑定本机 CLI，@ 它时后台直接自动执行。', 'Healthy: bound to local CLI and runs automatically when @mentioned.')
                                 : tr('成员当前处于离线状态，点击左侧栏头像可恢复在线。', 'Member is offline. Click its sidebar row to bring it online.')}
                         </div>
+                        {!isListening && a.lastStandbyEnd && (
+                          <div className="diag-agent-sub">
+                            {new Date(a.lastStandbyEnd.at).toLocaleTimeString()} · {tr(...standbyEndLabels[a.lastStandbyEnd.reason])}
+                          </div>
+                        )}
                       </div>
 
                       <div className="diag-agent-ops">
@@ -391,7 +406,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                 <div className="diag-faq-q">01 · 为什么刚才还能自动回，突然又提示「按需唤醒」了？</div>
                 <div className="diag-faq-a">
                   <strong>常见原因：</strong>① 上次点击了「仅单次唤醒」（只回 1 条就退出，不会续挂 `chatroom wait`）；② 外部客户端（如 WorkBuddy）单轮对话达到总步数/总时长上限自动结束了；③ 电脑休眠或旧版进程在重启时中断。<br />
-                  <strong>解决方法：</strong>在上方点该成员的<strong>「复制保活指令」</strong>发给对方即可恢复。新版 `chatroom wait --heartbeat 15` 已自带<strong>每 15 秒保活心跳（0 token）+ 服务重启 2 秒自动重连</strong>。
+                  在上方复制该成员的保活指令。<code>chatroom wait --continuous</code> 会自动续接空等和掉线。收到任务后，成员回复完再继续挂起保活。
                 </div>
               </div>
 

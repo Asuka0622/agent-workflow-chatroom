@@ -32,6 +32,8 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../../shared/types';
+import { runForWorkflowCanvas } from '../workflowRunView';
+import { useWorkflowActivityClock, WorkflowNodeLive } from './WorkflowNodeLive';
 import { MarkdownView } from './MarkdownView';
 import { MemberShare } from './MemberShare';
 
@@ -141,6 +143,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   onDeleteMaterial,
   onExportMarkdown,
 }) => {
+  const canvasRun = runForWorkflowCanvas(run, workflow);
   const [expandedStageId, setExpandedStageId] = useState<string | null>(null);
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
@@ -263,26 +266,29 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   );
 
   // Progress calculation
+  const progressNodes = (run?.workflow ?? workflow).nodes;
   const progressStats = useMemo(() => {
-    const activeNodes = workflow.nodes.filter((n) => n.enabled !== false);
-    const total = activeNodes.length || 1;
-    const completed = activeNodes.filter(
-      (n) => run?.nodes[n.id]?.status === 'completed',
-    ).length;
+    const activeNodes = progressNodes.filter((node) => node.enabled !== false && node.kind !== 'human_input');
+    const total = activeNodes.length;
+    const completed = activeNodes.filter((node) => {
+      const status = run?.nodes[node.id]?.status;
+      return status === 'completed' || status === 'skipped';
+    }).length;
     const running = activeNodes.find(
       (n) => run?.nodes[n.id]?.status === 'running',
     );
     const waiting = activeNodes.find(
       (n) => run?.nodes[n.id]?.status === 'waiting_approval',
     );
-    const pct = Math.round((completed / total) * 100);
+    const pct = total ? Math.round((completed / total) * 100) : 0;
     return { total, completed, pct, running, waiting };
-  }, [workflow, run]);
+  }, [progressNodes, run]);
+  const progressNow = useWorkflowActivityClock(activeTab === 'progress' && Boolean(progressStats.running));
 
   // Produced stage artifacts
   const stageArtifacts = useMemo(() => {
     if (!run) return [];
-    return workflow.nodes
+    return progressNodes
       .map((n) => {
         const st = run.nodes[n.id];
         if (!st?.output?.trim()) return null;
@@ -296,7 +302,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
-  }, [workflow, run, providerMap]);
+  }, [progressNodes, run, providerMap]);
 
   const manualMaterials = run?.materials || [];
 
@@ -415,7 +421,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           ? '任务进行中'
                           : '尚未启动板块流程'}
                 </span>
-                <span className="progress-pct">{progressStats.pct}%</span>
+                <span className="progress-pct">节点已处理 {progressStats.completed}/{progressStats.total}</span>
               </div>
 
               <div className="progress-bar-track">
@@ -453,12 +459,12 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
 
             {/* Visual Timeline */}
             <div className="timeline">
-              {workflow.nodes.map((node, idx) => {
+              {progressNodes.map((node, idx) => {
                 const disabled = node.enabled === false;
                 const st = run?.nodes[node.id];
                 const status = disabled ? 'skipped' : st?.status || 'idle';
                 const provName =
-                  st?.providerUsed ||
+                  (status === 'running' ? st?.activity?.memberName : undefined) || st?.providerUsed ||
                   (node.providerId === 'human'
                     ? '人工'
                     : providerMap.get(node.providerId)?.shortName || node.providerId);
@@ -495,11 +501,12 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                       </div>
 
                       <div className="tl-bottom">
-                        <span className="tl-meta">
-                          {status === 'completed' && st?.durationMs !== undefined
-                            ? `完成 · ${(st.durationMs / 1000).toFixed(1)}s`
-                            : status === 'running'
-                              ? '运行中...'
+                        {st && (status === 'running' || status === 'queued') ? (
+                          <WorkflowNodeLive state={st} now={progressNow} />
+                        ) : (
+                          <span className="tl-meta">
+                            {status === 'completed'
+                              ? st?.durationMs === undefined ? '已完成' : `完成 · ${(st.durationMs / 1000).toFixed(1)}s`
                               : status === 'waiting_approval'
                                 ? '等待拍板'
                                 : status === 'failed'
@@ -507,7 +514,8 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                                   : status === 'skipped'
                                     ? '已跳过'
                                     : '待执行'}
-                        </span>
+                          </span>
+                        )}
 
                         <div style={{ display: 'flex', gap: 4 }}>
                           {hasOutput && (
@@ -837,7 +845,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
               const isInput = node.kind === 'human_input' || index === 0;
               const isEnabled = node.enabled !== false;
               const isExpanded = expandedStageId === node.id;
-              const state = run?.nodes[node.id];
+              const state = canvasRun?.nodes[node.id];
               const prov = node.providerId ? providerMap.get(node.providerId) : undefined;
               const dotColor = !isEnabled
                 ? '#9ca3af'
@@ -1049,7 +1057,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           <span />
                         )}
                         <div style={{ display: 'flex', gap: 6 }}>
-                          {run && !isInput && run.requirement && (
+                          {canvasRun?.requirement && !isInput && (
                             <button
                               type="button"
                               className="btn btn-sm"

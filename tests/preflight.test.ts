@@ -27,13 +27,26 @@ describe('workflow preflight', () => {
     );
     assert.equal(nodeOf(r, 'a').level, 'ok');
     assert.equal(nodeOf(r, 'b').level, 'error');
-    assert.match(nodeOf(r, 'b').problems[0], /成员不存在.*改用模型池第一个成员「good」/);
+    assert.match(nodeOf(r, 'b').problems[0], /成员不存在.*重新选择成员/);
     assert.match(nodeOf(r, 'c').problems[0], /没有找到命令「definitely-not-a-command-xyz」/);
     assert.match(nodeOf(r, 'd').problems[0], /没填 API Key/);
-    assert.ok(nodeOf(r, 'b').suggestFallback, 'no fallback → suggest one');
+    assert.equal(nodeOf(r, 'b').suggestFallback, undefined, 'a missing assignment must be fixed first');
     assert.equal(r.level, 'error');
     assert.equal(r.live, false);
     assert.equal(r.members.find((m) => m.memberId === 'good')?.live, undefined, 'no model was called');
+  });
+
+  test('checks only assigned members and does not promise a fallback for a missing primary', async () => {
+    const r = await preflightWorkflow(wf([
+      llm('assigned', 'good'),
+      llm('missing', 'deleted-member', { fallbackProviderId: 'good' }),
+    ]));
+    assert.equal(nodeOf(r, 'assigned').level, 'ok');
+    const missing = nodeOf(r, 'missing');
+    assert.equal(missing.level, 'error');
+    assert.doesNotMatch(missing.problems.join('\n'), /改用|good/);
+    assert.deepEqual(missing.memberKeys, ['deleted-member']);
+    assert.deepEqual(r.members.map((m) => m.memberId), ['good', 'deleted-member']);
   });
 
   test('a working fallback turns a broken member into a warning', async () => {

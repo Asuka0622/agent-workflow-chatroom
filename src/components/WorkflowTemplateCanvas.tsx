@@ -76,8 +76,11 @@ import type {
 import { MarkdownView } from './MarkdownView';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { addParallelCollaboration, hasParallelCollaborators, parallelCollaborationGroups } from '../../shared/parallelCollaboration';
+import { runForWorkflowCanvas } from '../workflowRunView';
 import { WorkflowImportModal } from './WorkflowImportModal';
 import { PreflightPanel } from './PreflightPanel';
+import { WorkflowNodeLive } from './WorkflowNodeLive';
 
 type CanvasTab = 'canvas' | 'artifacts';
 
@@ -376,9 +379,6 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     status === 'running' && state?.startedAt
       ? Math.max(0, Math.floor(((nowTick || Date.now()) - new Date(state.startedAt).getTime()) / 1000))
       : null;
-  const latestLogLine =
-    state?.logs && state.logs.length > 0 ? state.logs[state.logs.length - 1] : '';
-
   const statusPill = (() => {
     switch (status) {
       case 'running':
@@ -531,19 +531,13 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
         </div>
       )}
 
-      {(status === 'running' || (status === 'failed' && state?.error)) && (
-        <div
-          className={`cc-node-live-log ${status === 'failed' ? 'is-err' : ''}`}
-          title={status === 'failed' ? state?.error : latestLogLine || tr('正在执行节点…', 'Running node…')}
-        >
-          {status === 'failed'
-            ? state?.error
-            : latestLogLine ||
-              tr(
-                `${state?.providerUsed || provider?.shortName || '模型'} 正在处理中…`,
-                `${state?.providerUsed || provider?.shortName || 'Model'} working…`,
-              )}
+      {state && (status === 'running' || status === 'queued') && (
+        <div className="cc-node-live-log">
+          <WorkflowNodeLive state={state} />
         </div>
+      )}
+      {status === 'failed' && state?.error && (
+        <div className="cc-node-live-log is-err" title={state.error}>{state.error}</div>
       )}
 
       <div className="cc-node-foot">
@@ -829,7 +823,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   workflow,
   workflowTemplates,
   providers,
-  run,
+  run: roomRun,
   theme,
   isFullscreen,
   onToggleFullscreen,
@@ -866,6 +860,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 }) => {
   const { isEn, tr } = useI18n();
   const { fitView } = useReactFlow();
+  const run = runForWorkflowCanvas(roomRun, workflow);
   // The parent hands us fresh save functions on every render; keep stable wrappers so node
   // callbacks (and so the memoised nodes) do not change each time the room updates.
   const saveWorkflowPropRef = useRef(onSaveWorkflowProp);
@@ -1225,7 +1220,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           };
         } else if (sig && (parentSigCounts.get(sig) || 0) >= 2) {
           flowHint = {
-            label: tr('并行盲跑（彼此看不到对方输出）', 'Blind parallel (isolated peers)'),
+            label: tr('本轮独立并行', 'Independent in this round'),
             tone: 'parallel',
           };
         } else if (deps.length === 1) {
@@ -1627,11 +1622,13 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     run?.status === 'running' ||
     workflow.nodes.some((n) => n.enabled !== false && run?.nodes[n.id]?.status === 'running');
   const enabledNodes = workflow.nodes.filter((n) => n.enabled !== false);
-  const progressDone = enabledNodes.filter(
-    (n) => run?.nodes[n.id]?.status === 'completed',
-  ).length;
-  const progressTotal = enabledNodes.length || 1;
-  const progressPct = Math.round((progressDone / progressTotal) * 100);
+  const executableNodes = enabledNodes.filter((node) => node.kind !== 'human_input');
+  const progressDone = executableNodes.filter((node) => {
+    const status = run?.nodes[node.id]?.status;
+    return status === 'completed' || status === 'skipped';
+  }).length;
+  const progressTotal = executableNodes.length;
+  const progressPct = progressTotal ? Math.round((progressDone / progressTotal) * 100) : 0;
   const activeRunNodes = enabledNodes
     .map((n) => ({ node: n, state: run?.nodes[n.id] }))
     .filter(
@@ -1639,6 +1636,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         Boolean(
           item.state &&
             (item.state.status === 'running' ||
+              item.state.status === 'queued' ||
               item.state.status === 'waiting_approval' ||
               item.state.status === 'failed'),
         ),
@@ -1665,6 +1663,27 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         !referencedAsUpstream.has(n.id),
     );
   }, [workflow.nodes]);
+
+  const collaborationGroups = useMemo(() => parallelCollaborationGroups(workflow), [workflow]);
+  const collaborationBranches = collaborationGroups.find((group) => group.some((node) => node.id === selectedNodeId))
+    ?? (collaborationGroups.length === 1 ? collaborationGroups[0] : undefined);
+  const canAddParallelCollaboration = Boolean(collaborationBranches && hasParallelCollaborators(collaborationBranches));
+
+  const handleAddParallelCollaboration = async () => {
+    if (!collaborationBranches) return;
+    const current = workflowRef.current;
+    const positioned = needsPixelLayout(current.nodes) ? {
+      ...current,
+      nodes: current.nodes.map((node) => ({ ...node, position: resolvedPositions[node.id] ?? node.position })),
+    } : current;
+    const next = addParallelCollaboration(positioned, collaborationBranches.map((node) => node.id));
+    if (!next) return;
+    await onSaveWorkflow(next, tr('已添加并行互审和协作汇总', 'Added parallel peer review and synthesis'));
+    setSelectedNodeId(null);
+    requestAnimationFrame(() => {
+      void fitView({ padding: 0.16, duration: 280 });
+    });
+  };
 
   const pickModelIdsForStarter = () => {
     const onlineFirst = providers
@@ -2159,7 +2178,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
             <button
               type="button"
               className={`cc-tool-btn ${showUsageGuide ? 'active' : ''}`}
-              title={tr('30 秒看懂串行 / 并行盲跑 / 双模型对抗三种画布用法', '30s guide: Serial / Blind Parallel / Dual Debate')}
+              title={tr('查看串行、并行协作和双模型对抗的连线规则', 'Wiring guide for serial work, parallel collaboration and debate')}
               onClick={() => setShowUsageGuide((v) => !v)}
             >
               <HelpCircle size={12} />
@@ -2457,11 +2476,11 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                 <li>
                   {isEn ? (
                     <>
-                      <strong>Parallel (A ‖ B)</strong>: A and B run simultaneously and <strong>cannot see each other</strong> (blind by design). Add a downstream <strong>Merge / Judge</strong> node to compare or score both.
+                      <strong>Parallel (A ‖ B)</strong> runs each branch on the shared inputs. <strong>Parallel collaboration</strong> adds a round where every member reads the finished branch outputs and revises their part before synthesis.
                     </>
                   ) : (
                     <>
-                      <strong>并行分支（A ‖ B）</strong>：A 与 B 同时跑且<strong>互相看不见对方输出</strong>（天然防偷看）；若想比对或判分，记得在下游接一个<strong>「汇总 / 裁判」节点</strong>把两路合起来。
+                      <strong>并行分支（A ‖ B）</strong>共享上游输入，各自完成本轮任务。点击<strong>「并行协作」</strong>可加一轮互审，让原成员读齐各分支产出、补充各自部分，再汇总。
                     </>
                   )}
                 </li>
@@ -2550,18 +2569,32 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               {!isWorkflowRunning && unmergedParallelLeaves.length >= 2 && (
                 <div className="cc-advice-bar is-warn">
                   <div className="cc-advice-text">
-                    <strong>{tr('提示：', 'Tip: ')}</strong>
                     <span>
                       {tr(
-                        `当前有 ${unmergedParallelLeaves.length} 个并行节点互不可见且下游未汇总，直接运行会各自独立作答（不会互相对战或合并）。`,
-                        `${unmergedParallelLeaves.length} parallel branches are blind to each other with no downstream merge — they will answer independently unless merged or chained.`,
+                        `当前有 ${unmergedParallelLeaves.length} 个分支尚未汇合。`,
+                        `${unmergedParallelLeaves.length} branches have no downstream merge.`,
                       )}
                     </span>
+                    {collaborationGroups.length > 0 && !canAddParallelCollaboration && (
+                      <span> {collaborationBranches
+                        ? tr('给每条分支选成员，至少选两位不同成员。', 'Assign every branch and use at least two different members.')
+                        : tr('点选一条分支来选择要协作的分组。', 'Select a branch to choose its collaboration group.')}</span>
+                    )}
                   </div>
                   <div className="cc-advice-actions">
+                    {collaborationGroups.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ink"
+                        disabled={!canAddParallelCollaboration}
+                        onClick={() => void handleAddParallelCollaboration()}
+                      >
+                        {tr('并行协作', 'Parallel collaboration')}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-sm btn-ink"
+                      className="btn btn-sm"
                       onClick={() => void handleAddMergeJudgeNode()}
                     >
                       {tr('+ 一键补下游汇总 / 裁判', '+ Add Merge / Judge')}
@@ -2624,11 +2657,11 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           ? 'is-failed'
                           : 'is-done'
                   }`}
-                  role="status"
-                  aria-live="polite"
+                  role="region"
+                  aria-label={tr('工作流实时进展', 'Workflow live progress')}
                 >
                   <div className="cc-rp-top">
-                    <div className="cc-rp-summary">
+                    <div className="cc-rp-summary" role="status">
                       <span className="cc-rp-dot" />
                       <strong>
                         {isWorkflowRunning
@@ -2643,7 +2676,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                               : tr('画布已全部完成', 'Canvas Completed')}
                       </strong>
                       <span className="cc-rp-count">
-                        {progressDone}/{progressTotal} {tr('步', 'steps')} ({progressPct}%)
+                        {tr(`节点已处理 ${progressDone}/${progressTotal}`, `${progressDone}/${progressTotal} nodes resolved`)}
                       </span>
                     </div>
 
@@ -2651,7 +2684,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                       <div className="cc-rp-track">
                         <div
                           className="cc-rp-fill"
-                          style={{ width: `${Math.max(progressPct, isWorkflowRunning ? 8 : 0)}%` }}
+                          style={{ width: `${progressPct}%` }}
                         />
                       </div>
                       {stageArtifacts.length > 0 && (
@@ -2671,20 +2704,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                   {activeRunNodes.length > 0 && (
                     <div className="cc-rp-nodes">
                       {activeRunNodes.map(({ node, state }) => {
-                        const sec =
-                          state.status === 'running' && state.startedAt
-                            ? Math.max(0, Math.floor((nowTick - new Date(state.startedAt).getTime()) / 1000))
-                            : state.durationMs !== undefined
-                              ? Math.round(state.durationMs / 1000)
-                              : 0;
-                        const lastLine =
-                          state.status === 'failed'
-                            ? state.error || '执行失败'
-                            : state.logs && state.logs.length > 0
-                              ? state.logs[state.logs.length - 1]
-                              : state.status === 'waiting_approval'
-                                ? '等待你点击「去拍板」确认'
-                                : '已派单，等待模型响应…';
+                        const live = state.status === 'running' || state.status === 'queued';
+                        const member = state.activity?.memberName ?? state.providerUsed;
                         return (
                           <button
                             key={node.id}
@@ -2695,17 +2716,21 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           >
                             {state.status === 'running' ? (
                               <Loader2 size={11} className="spin" />
+                            ) : state.status === 'queued' ? (
+                              <Loader2 size={11} />
                             ) : state.status === 'waiting_approval' ? (
                               <Hand size={11} />
                             ) : (
                               <AlertCircle size={11} />
                             )}
                             <span className="cc-rp-node-title">{node.title}</span>
-                            {state.providerUsed && (
-                              <span className="cc-rp-node-model">{state.providerUsed}</span>
+                            {member && <span className="cc-rp-node-model">{member}</span>}
+                            {live ? <WorkflowNodeLive state={state} now={nowTick} /> : (
+                              <span className="cc-rp-node-log">
+                                {state.status === 'failed' ? state.error || tr('执行失败', 'Failed') :
+                                  tr('等待审批', 'Awaiting approval')}
+                              </span>
                             )}
-                            <span className="cc-rp-node-log">{lastLine}</span>
-                            <span className="cc-rp-node-time">{sec}s</span>
                           </button>
                         );
                       })}
@@ -2774,8 +2799,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
             <div className="cc-canvas-hint">
               {tr(
-                `拖拽排版 · 从底部圆点拖线连下游 · 条件节点支持绿(满足)/橙(不满足)双出口 · 进度 ${progressDone}/${progressTotal}`,
-                `Drag to arrange · Connect bottom handle to downstream · Condition supports True/False · Progress ${progressDone}/${progressTotal}`,
+                '拖拽排版 · 从底部圆点拖线连下游 · 条件节点支持绿(满足)/橙(不满足)双出口',
+                'Drag to arrange · Connect bottom handle to downstream · Condition supports True/False',
               )}
             </div>
 

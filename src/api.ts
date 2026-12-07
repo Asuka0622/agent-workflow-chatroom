@@ -222,10 +222,11 @@ export const api = {
       method: 'POST',
     }),
 
-  preflightWorkflow: (payload: { workflow: WorkflowDefinition; repoPath?: string; live?: boolean }) =>
+  preflightWorkflow: (payload: { workflow: WorkflowDefinition; repoPath?: string; live?: boolean }, signal?: AbortSignal) =>
     request<{ report: PreflightReport }>('/api/workflow/preflight', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     }),
 
   discoverMcp: () =>

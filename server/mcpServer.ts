@@ -1,6 +1,8 @@
 import type { MemberQuotaConfig, TokenUsage } from '../shared/types.js';
 import { isCodexSetupName, isCodexSetupProvider, providerModelId } from '../shared/providerModels.js';
 import { agentHub } from './agentHub.js';
+import { standbyResponse } from '../shared/standby.js';
+import { readAgentProgressReport } from '../shared/workflowActivity.js';
 import { engine } from './engine.js';
 import { listRuns, loadProviders, updateMemberQuota } from './store.js';
 import { BROWSER_TOOLS, browserAvailable, callBrowserTool } from './sharedBrowser.js';
@@ -100,6 +102,21 @@ export const MCP_TOOLS = [
         },
       },
       required: ['agentId'],
+    },
+  },
+  {
+    name: 'chatroom_progress',
+    description: 'Report a milestone or actual completed and total work units for the current task before submitting its final reply.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'The registered agentId.' },
+        taskId: { type: 'string', description: 'The taskId from chatroom_wait or chatroom_pull.' },
+        message: { type: 'string', description: 'A short update about the work completed or underway.' },
+        completed: { type: 'integer', description: 'Completed units when the total is known.' },
+        total: { type: 'integer', description: 'Total units of work, provided together with completed.' },
+      },
+      required: ['agentId', 'taskId'],
     },
   },
   {
@@ -228,12 +245,17 @@ async function executeMcpTool(
           ? Math.min(3600, Math.max(5, Math.round(rawTimeout)))
           : 600;
       const result = await agentHub.waitForTask(agentId, timeoutSec, signal);
-      const action = result.stopped
-        ? 'stop'
-        : result.task
-          ? 'handle_task'
-          : 'continue_wait';
-      return wrap({ ...result, action, keepStandby: !result.stopped });
+      return wrap(standbyResponse(result));
+    }
+
+    if (name === 'chatroom_progress') {
+      const agentId = String(args.agentId || '').trim();
+      const report = readAgentProgressReport(args);
+      if (!agentId || !report.taskId || (!report.message && !report.count)) {
+        return wrap({ error: 'Provide agentId, taskId and a message or counts.' }, true);
+      }
+      const ok = agentHub.reportProgress(agentId, report);
+      return ok ? wrap({ ok }) : wrap({ ok, error: 'The task ended or is assigned to another member.' }, true);
     }
 
     if (name === 'chatroom_reply') {

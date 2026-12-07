@@ -1,0 +1,257 @@
+{
+  "id": "strict_review_acceptance",
+  "name": "执行与互认 · 严格验收版",
+  "description": "验收清单 → 执行与自检 → 独立审核及修订 → 回签与回归核验 → 互认门禁 → 人工验收或裁决。",
+  "maxParallelModels": 1,
+  "nodes": [
+    {
+      "id": "requirement",
+      "title": "需求输入",
+      "subtitle": "写清目标、范围、验收标准",
+      "lane": "human",
+      "kind": "human_input",
+      "providerId": "human",
+      "enabled": true,
+      "dependsOn": [],
+      "position": {
+        "x": 120,
+        "y": 0
+      }
+    },
+    {
+      "id": "acceptance_spec",
+      "title": "验收清单与风险预检",
+      "subtitle": "在执行前确定验收标准、边界和待确认事项",
+      "kind": "llm",
+      "lane": "release",
+      "providerId": "Doubao",
+      "enabled": true,
+      "dependsOn": [
+        "requirement"
+      ],
+      "inputMode": "full",
+      "promptTemplate": "你负责为本次任务定义可核对的验收标准。保留用户已给的范围和限制，不确定的要求单列为待确认。\n\n【任务需求】\n{{requirement}}\n\n{{#humanFeedback}}【人工打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n输出编号明确的清单。每项包含要求、验收方法、需要的证据或交付物，以及对后续步骤的限制。\n\n检查输入缺口、依赖和高风险边界。缺少信息时写明假设和需要用户确认的项。",
+      "position": {
+        "x": 120,
+        "y": 196
+      }
+    },
+    {
+      "id": "impl",
+      "title": "任务执行（成员A）",
+      "subtitle": "产出可用结果 + 交付清单",
+      "lane": "claude",
+      "kind": "llm",
+      "providerId": "DeepSeek",
+      "retries": 2,
+      "enabled": true,
+      "dependsOn": [
+        "acceptance_spec"
+      ],
+      "position": {
+        "x": 120,
+        "y": 392
+      },
+      "promptTemplate": "你是「执行成员」（当前模型：{{providerName}}），负责把需求真正做完，不是给建议。\n\n【需求】\n{{requirement}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【仓库路径】\n{{repoPath}}\n\n【仓库上下文】\n{{repoContext}}\n\n{{#humanFeedback}}\n【用户打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n要求：\n1. 直接产出可用结果（代码 / 文档 / 方案），避免只描述思路。\n2. 结尾固定输出三项：\n   - 产出物与改动点：\n   - 自测方式与结果：\n   - 已知风险与未做项：\n3. 不要自评「已通过审核」——审核由另一位成员独立负责。\n4. 按验收清单的编号标注交付位置、实际验证结果和待确认事项。",
+      "inputMode": "full"
+    },
+    {
+      "id": "evidence_check",
+      "title": "交付自检与证据核对",
+      "subtitle": "先验证交付物，再把证据交给审核员",
+      "kind": "llm",
+      "lane": "claude",
+      "providerId": "DeepSeek",
+      "enabled": true,
+      "dependsOn": [
+        "impl"
+      ],
+      "inputMode": "full",
+      "promptTemplate": "【任务需求】\n{{requirement}}\n\n{{#humanFeedback}}【人工打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【当前交付】\n{{outputs.impl}}\n\n你负责交付自检。核对完整性、边界、依赖和明示的格式要求，复核能够运行的测试或验收操作，并记录实际结果。\n\n按编号逐项核对，把已验证、未验证和失败分开写清。证据应包含可定位的文件、测试命令和结果、复现操作或对应原文。\n\n按「编号 | 检查结论 | 证据 | 剩余风险」出表。工具或资料不可用时，把对应项留在未验证清单。",
+      "position": {
+        "x": 120,
+        "y": 588
+      }
+    },
+    {
+      "id": "review",
+      "title": "独立审核（成员B）",
+      "subtitle": "外部审阅，最多 3 轮，不通过由A修复",
+      "lane": "release",
+      "kind": "review_loop",
+      "providerId": "Doubao",
+      "fixProviderId": "DeepSeek",
+      "maxRounds": 3,
+      "enabled": true,
+      "dependsOn": [
+        "impl",
+        "evidence_check"
+      ],
+      "position": {
+        "x": 120,
+        "y": 784
+      },
+      "promptTemplate": "你是独立审核员，正在审核第 {{round}} / {{maxRounds}} 轮。评估以当前版本和能核对的证据为准。\n\n【任务需求】\n{{requirement}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【本轮待审交付物】\n{{previousOutput}}\n\n【工作区变更摘要】\n{{gitSummary}}\n\n按编号逐项核对，把已验证、未验证和失败分开写清。证据应包含可定位的文件、测试命令和结果、复现操作或对应原文。\n\n第一行只填写 VERDICT: PASS 或 VERDICT: CHANGES_REQUESTED。必须项全部通过且有证据时才可通过。\n\n需修改项写清编号、优先级、位置、复现方法、期望结果和复测标准。把仍缺验证证据的必验项列入需修改清单。",
+      "fixPromptTemplate": "你是执行方，负责根据当轮审查意见更新完整交付物。\n\n【任务需求】\n{{requirement}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【当前待修版本】\n{{previousOutput}}\n\n【本轮审查意见】\n{{reviewFeedback}}\n\n按问题编号逐条处理，提交可直接进入下一轮的完整修订稿。结尾附上可复核的改动位置、复测结果和未关闭的问题。"
+    },
+    {
+      "id": "sign_back",
+      "title": "执行方回签（成员A）",
+      "subtitle": "逐条对账审核意见，输出 SIGN_OFF",
+      "lane": "claude",
+      "kind": "llm",
+      "providerId": "DeepSeek",
+      "inputMode": "full",
+      "enabled": true,
+      "dependsOn": [
+        "review"
+      ],
+      "position": {
+        "x": 120,
+        "y": 980
+      },
+      "promptTemplate": "你是执行方。用最新交付物和实际复测结果逐条回应审查意见。\n\n【任务需求】\n{{requirement}}\n\n{{#humanFeedback}}【人工打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【独立审核及修订记录】\n{{outputs.review}}\n\n按编号逐项核对，把已验证、未验证和失败分开写清。证据应包含可定位的文件、测试命令和结果、复现操作或对应原文。\n\n最后一行只填写 SIGN_OFF: ACCEPTED 或 SIGN_OFF: OPEN。仍有必验项未通过、未验证或有争议时填写 SIGN_OFF: OPEN。"
+    },
+    {
+      "id": "regression_check",
+      "title": "定稿回归核验",
+      "subtitle": "复测修订项，核对定稿与最初验收目标",
+      "kind": "llm",
+      "lane": "release",
+      "providerId": "Doubao",
+      "enabled": true,
+      "dependsOn": [
+        "sign_back"
+      ],
+      "inputMode": "full",
+      "promptTemplate": "你是最终回归核验员。优先复核被改动的功能和相邻边界，确认修订后的交付仍满足最初的验收清单。\n\n【任务需求】\n{{requirement}}\n\n{{#humanFeedback}}【人工打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【独立审核及修订记录】\n{{outputs.review}}\n\n【执行方逐条回签】\n{{outputs.sign_back}}\n\n【修改前自检证据】\n{{outputs.evidence_check}}\n\n按编号逐项核对，把已验证、未验证和失败分开写清。证据应包含可定位的文件、测试命令和结果、复现操作或对应原文。\n\n第一行只填写 QA_PASS 或 QA_HOLD。最后一轮独立审核明确通过、执行方已签收、所有必验项都有本轮可核对证据时才写 QA_PASS。\n\n其余情况写 QA_HOLD，列明待人工核实的发现、依据和复现所需条件。",
+      "position": {
+        "x": 120,
+        "y": 1176
+      }
+    },
+    {
+      "id": "mutual_confirm",
+      "title": "审核方终签（互认）",
+      "subtitle": "抽查回签真实性，输出 MUTUAL_PASS / HOLD",
+      "lane": "release",
+      "kind": "llm",
+      "providerId": "Doubao",
+      "inputMode": "full",
+      "enabled": true,
+      "dependsOn": [
+        "regression_check"
+      ],
+      "position": {
+        "x": 120,
+        "y": 1372
+      },
+      "promptTemplate": "你负责最终互认。把验收、审查、执行方回签和回归记录逐项对账，提供一份人工可以直接验收或裁决的摘要。\n\n【任务需求】\n{{requirement}}\n\n{{#humanFeedback}}【人工打回意见】\n{{humanFeedback}}\n{{/humanFeedback}}\n\n【验收清单】\n{{outputs.acceptance_spec}}\n\n【独立审核及修订记录】\n{{outputs.review}}\n\n【执行方逐条回签】\n{{outputs.sign_back}}\n\n【回归核验】\n{{outputs.regression_check}}\n\n第一行只填写 MUTUAL_PASS 或 MUTUAL_HOLD。所有必验项关闭、最后一轮审查通过、回签 ACCEPTED 且回归 QA_PASS 时填写 MUTUAL_PASS。\n\n正文列出交付物位置、实际检查证据、保留风险，以及需要人工裁决的未关闭项。"
+    },
+    {
+      "id": "gate",
+      "title": "验收门禁",
+      "subtitle": "独立审核、执行回签、回归核验和终签全部通过才标记为可验收",
+      "lane": "release",
+      "kind": "condition",
+      "providerId": "system",
+      "conditionMode": "regex",
+      "conditionPattern": "^### [^\\r\\n]+\\n(?:(?!\\n\\n---\\n\\n### [^\\r\\n]+\\n)[\\s\\S])*(?<=\\n)## 第 \\d+ 轮审查（[^\\r\\n]+）\\r?\\n\\r?\\nVERDICT:[ \\t]*PASS[ \\t]*(?=\\r?\\n|$)(?:(?!\\n\\n---\\n\\n### [^\\r\\n]+\\n|\\r?\\n## 第 \\d+ 轮(?:审查|自动修复)（[^\\r\\n]+）)[\\s\\S])*\\n\\n---\\n\\n### [^\\r\\n]+\\n(?:(?:(?!\\n\\n---\\n\\n### [^\\r\\n]+\\n)[\\s\\S])*\\r?\\n)?SIGN_OFF:[ \\t]*ACCEPTED[ \\t]*\\n\\n---\\n\\n### [^\\r\\n]+\\nQA_PASS[ \\t]*(?=\\r?\\n|$)(?:(?!\\n\\n---\\n\\n### [^\\r\\n]+\\n)[\\s\\S])*\\n\\n---\\n\\n### [^\\r\\n]+\\nMUTUAL_PASS[ \\t]*(?=\\r?\\n|$)(?:(?!\\n\\n---\\n\\n### [^\\r\\n]+\\n)[\\s\\S])*$",
+      "enabled": true,
+      "dependsOn": [
+        "review",
+        "sign_back",
+        "regression_check",
+        "mutual_confirm"
+      ],
+      "position": {
+        "x": 120,
+        "y": 1568
+      }
+    },
+    {
+      "id": "human_final",
+      "title": "人工验收或裁决",
+      "subtitle": "查看验收门禁和终签报告，通过验收或填写打回意见",
+      "lane": "human",
+      "kind": "human_gate",
+      "providerId": "human",
+      "enabled": true,
+      "dependsOn": [
+        "gate"
+      ],
+      "position": {
+        "x": 120,
+        "y": 1764
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge_requirement_acceptance_spec",
+      "source": "requirement",
+      "target": "acceptance_spec"
+    },
+    {
+      "id": "edge_acceptance_spec_impl",
+      "source": "acceptance_spec",
+      "target": "impl"
+    },
+    {
+      "id": "edge_impl_evidence_check",
+      "source": "impl",
+      "target": "evidence_check"
+    },
+    {
+      "id": "edge_evidence_check_review",
+      "source": "evidence_check",
+      "target": "review"
+    },
+    {
+      "id": "edge_impl_review",
+      "source": "impl",
+      "target": "review"
+    },
+    {
+      "id": "edge_review_sign_back",
+      "source": "review",
+      "target": "sign_back"
+    },
+    {
+      "id": "edge_sign_back_regression_check",
+      "source": "sign_back",
+      "target": "regression_check"
+    },
+    {
+      "id": "edge_regression_check_mutual_confirm",
+      "source": "regression_check",
+      "target": "mutual_confirm"
+    },
+    {
+      "id": "edge_review_gate",
+      "source": "review",
+      "target": "gate"
+    },
+    {
+      "id": "edge_sign_back_gate",
+      "source": "sign_back",
+      "target": "gate"
+    },
+    {
+      "id": "edge_regression_check_gate",
+      "source": "regression_check",
+      "target": "gate"
+    },
+    {
+      "id": "edge_mutual_confirm_gate",
+      "source": "mutual_confirm",
+      "target": "gate"
+    },
+    {
+      "id": "edge_gate_human_final",
+      "source": "gate",
+      "target": "human_final",
+      "label": "交由人工确认"
+    }
+  ]
+}

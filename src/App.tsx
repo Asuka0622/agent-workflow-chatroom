@@ -59,7 +59,6 @@ import type {
   ModelPickerSource,
   ProviderConfig,
   ProviderHealth,
-  PreflightReport,
   ThinkingLevel,
   TokenUsage,
   WorkbenchConfig,
@@ -75,6 +74,7 @@ import {
   getThinkingLabel,
 } from '../shared/thinkingOptions';
 import { api, subscribeAgents, subscribeAssistant, subscribeRun } from './api';
+import { isSameWorkflowCanvas, useWorkflowPreflight, type WorkflowPreflightScope } from './useWorkflowPreflight';
 import { ApprovalModal } from './components/ApprovalModal';
 import { InviteAgentModal } from './components/InviteAgentModal';
 import { MarkdownView } from './components/MarkdownView';
@@ -206,10 +206,7 @@ interface PaidGuard {
   firstInRoom: boolean;
 }
 
-interface WorkflowRunRequest {
-  workflow: WorkflowDefinition;
-  roomId: string | undefined;
-  repoPath: string;
+interface WorkflowRunRequest extends WorkflowPreflightScope {
   text: string;
   attachments: ChatAttachment[];
 }
@@ -310,13 +307,16 @@ export const App: React.FC = () => {
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
-  const [showPreflight, setShowPreflight] = useState(false);
-  const [preflight, setPreflight] = useState<PreflightReport | null>(null);
-  const [preflightBusy, setPreflightBusy] = useState<'quick' | 'live' | null>(null);
-  const [preflightError, setPreflightError] = useState('');
+  const {
+    scope: workflowCanvas,
+    view: workflowPreflight,
+    run: runWorkflowPreflight,
+    close: dismissWorkflowPreflight,
+    isCurrent: isCurrentWorkflow,
+  } = useWorkflowPreflight(workflow, repoPath, activeRun?.id);
+  const preflightBusy = workflowPreflight?.busy ?? null;
   const [pendingWorkflowRun, setPendingWorkflowRun] = useState<WorkflowRunRequest | null>(null);
-  const preflightInProgress = useRef(false);
-  const checkedWorkflow = useRef<{ workflow: WorkflowDefinition; repoPath: string } | null>(null);
+  const runPendingOnCanvas = isSameWorkflowCanvas(pendingWorkflowRun, workflowCanvas);
   const activeRoomId = useRef(activeRun?.id);
   // the next chat send stops the replies still running first ("interrupt and change direction")
   const interruptNextSend = useRef(false);
@@ -1762,43 +1762,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const runWorkflowPreflight = async (live: boolean, target = workflow, workspace = repoPath) => {
-    if (!target || preflightInProgress.current) return null;
-    preflightInProgress.current = true;
-    checkedWorkflow.current = { workflow: target, repoPath: workspace };
-    setShowPreflight(true);
-    setPreflightBusy(live ? 'live' : 'quick');
-    setPreflightError('');
-    try {
-      const { report } = await api.preflightWorkflow({ workflow: target, repoPath: workspace, live });
-      setPreflight(report);
-      return report;
-    } catch (err) {
-      setPreflight(null);
-      setPreflightError(err instanceof Error ? err.message : String(err));
-      return null;
-    } finally {
-      preflightInProgress.current = false;
-      setPreflightBusy(null);
-    }
-  };
-
   const checkAndRunWorkflow = async (request: WorkflowRunRequest) => {
-    if (preflightInProgress.current) return;
+    if (preflightBusy) return;
     setPendingWorkflowRun(null);
-    const report = await runWorkflowPreflight(false, request.workflow, request.repoPath);
-    if (request.roomId !== activeRoomId.current) return;
+    const report = await runWorkflowPreflight(false, request);
+    if (report === undefined || !isCurrentWorkflow(request)) return;
     if (!report || report.level === 'error') {
       setPendingWorkflowRun(request);
       openWorkflowCanvas();
       return;
     }
-    if (report.level === 'ok') setShowPreflight(false);
+    if (report.level === 'ok') dismissWorkflowPreflight();
     await handleSend('workflow', undefined, false, false, request);
   };
 
   const handleRunWorkflow = async (promptText?: string, dryRun = false) => {
-    if (!workflow || preflightInProgress.current) return;
+    if (!workflow || preflightBusy) return;
     const text = (promptText ?? input).trim();
     const attachments = promptText === undefined ? pendingAttachments : [];
     if (!text && attachments.length === 0) return;
@@ -1811,14 +1790,14 @@ export const App: React.FC = () => {
   };
 
   const closeWorkflowPreflight = () => {
-    setShowPreflight(false);
+    dismissWorkflowPreflight();
     setPendingWorkflowRun(null);
   };
 
   const continueWorkflowRun = () => {
-    if (!pendingWorkflowRun || !workflow || pendingWorkflowRun.roomId !== activeRun?.id || preflightInProgress.current) return;
-    const request = { ...pendingWorkflowRun, workflow, repoPath };
-    if (checkedWorkflow.current?.workflow !== workflow || checkedWorkflow.current.repoPath !== repoPath) {
+    if (!pendingWorkflowRun || !workflowCanvas || !runPendingOnCanvas || preflightBusy) return;
+    const request = { ...pendingWorkflowRun, ...workflowCanvas };
+    if (!workflowPreflight) {
       void checkAndRunWorkflow(request);
       return;
     }
@@ -1919,9 +1898,9 @@ export const App: React.FC = () => {
 
   const handleSetWorkflowFallback = async (id: string, memberId: string) => {
     const node = workflow?.nodes.find((item) => item.id === id);
-    if (!node || preflightInProgress.current) return;
+    if (!node || !workflowCanvas || preflightBusy) return;
     const saved = await saveWorkflowNode({ ...node, fallbackProviderId: memberId });
-    if (saved) await runWorkflowPreflight(false, saved);
+    if (saved) await runWorkflowPreflight(false, { ...workflowCanvas, workflow: saved });
   };
 
   const handleSaveWorkflow = async (updatedWf: WorkflowDefinition, toastMsg?: string) => {
@@ -5599,11 +5578,11 @@ export const App: React.FC = () => {
               onSaveAsTemplate={handleSaveAsWorkflowTemplate}
               onCreateBlankCanvas={handleCreateBlankCanvas}
               onImportWorkflow={handleImportWorkflow}
-              preflight={preflight}
-              showPreflight={showPreflight}
+              preflight={workflowPreflight?.report ?? null}
+              showPreflight={workflowPreflight !== null}
               preflightBusy={preflightBusy}
-              preflightError={preflightError}
-              runPending={pendingWorkflowRun !== null && pendingWorkflowRun.roomId === activeRun?.id}
+              preflightError={workflowPreflight?.error ?? ''}
+              runPending={runPendingOnCanvas}
               onPreflight={(live) => void runWorkflowPreflight(live)}
               onClosePreflight={closeWorkflowPreflight}
               onContinueWorkflow={continueWorkflowRun}
