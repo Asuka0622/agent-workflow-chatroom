@@ -488,6 +488,17 @@ export class WorkflowEngine extends EventEmitter {
     return run;
   }
 
+  /** Persist a new workspace directory on a room so refreshing never reverts to a deleted temp path. */
+  updateRunRepoPath(runId: string, repoPath: string): WorkflowRun | null {
+    const run = this.getRun(runId);
+    if (!run) return null;
+    const next = repoPath.trim();
+    if (!next) return run;
+    run.repoPath = next;
+    this.emitUpdate(run);
+    return run;
+  }
+
   /** Rooms deleted while something was still running: never saved again. */
   private deletedRuns = new Set<string>();
 
@@ -1894,9 +1905,39 @@ ${promptBody}${editHint}`;
             this.emitUpdate(run);
           } else if (now.every((s) => s.status === 'completed' || s.status === 'skipped')) {
             run.status = 'completed';
+            const wfName = run.workflow?.name || '当前工作流';
+            const wfNodes = run.workflow?.nodes || [];
+            const executableStates = now.filter((s) => {
+              const cfg = wfNodes.find((n) => n.id === s.nodeId);
+              return cfg && cfg.kind !== 'human_input';
+            });
+            const doneCount = executableStates.filter((s) => s.status === 'completed').length;
+            const skippedCount = executableStates.filter((s) => s.status === 'skipped').length;
+            const startedTimes = executableStates
+              .map((s) => (s.startedAt ? Date.parse(s.startedAt) : NaN))
+              .filter((t) => Number.isFinite(t));
+            const totalSec =
+              startedTimes.length > 0
+                ? Math.max(1, Math.round((Date.now() - Math.min(...startedTimes)) / 1000))
+                : undefined;
+            const statsParts = [
+              `完成 **${doneCount}** 步`,
+              skippedCount > 0 ? `跳过 ${skippedCount} 步` : '',
+              totalSec !== undefined ? `总耗时 **${totalSec}s**` : '',
+            ].filter(Boolean);
+            this.pushMessage(run, {
+              role: 'system',
+              senderId: 'system',
+              senderName: '工作流助手',
+              accentColor: '#10b981',
+              stageTitle: '工作流完成',
+              content: `✅ 工作流「**${wfName}**」已全部执行完成（${statsParts.join(' · ')}）。\n\n所有阶段产物已保存到本地，可在右侧「**产出**」标签页查看汇总或一键导出 Markdown 报告。`,
+              logs: [],
+              status: 'done',
+            });
             this.emitUpdate(run, {
               type: 'run_completed',
-              message: '全流程执行完成！所有节点产物已保存在本地 data/runs 目录。',
+              message: `工作流「${wfName}」执行完成（${statsParts.join(' · ')}）`,
             });
           } else {
             const blocked = now.filter((s) => s.status === 'idle' || s.status === 'queued').map((s) => s.nodeId);

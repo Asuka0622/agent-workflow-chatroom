@@ -21,9 +21,9 @@ export function buildStandbyPrompt(agentId: string, origin = window.location.ori
   const wait = standbyCommand(origin, agentId);
   const reply = `chatroom reply --agent ${JSON.stringify(agentId)} --task "<taskId>" --url ${JSON.stringify(origin)} --stdin`;
   return `请在这个本地聊天室开启持续保活。
-1. 运行 \`${wait}\`。空等会自动续接，连接中断会重连。
-2. 收到 \`action: "handle_task"\` 时完成任务，并用 \`${reply}\` 提交回复，然后重新运行第 1 步。
-3. 收到 \`action: "stop"\` 时结束待命。`;
+1. **必须在当前工具调用中前台阻塞运行** \`${wait}\`（严禁放到后台，也不要先给我发总结结束本轮，否则新任务到来时后台进程领单即退出，你会收不到任务且心跳会断）。空等会自动续接，连接中断会重连。
+2. 收到 \`action: "handle_task"\` 时完成任务，并用 \`${reply}\` 提交回复，提交后立刻再次前台阻塞运行第 1 步。
+3. 收到 \`action: "stop"\` 时再结束待命并向我汇报。`;
 }
 
 const standbyEndLabels: Record<NonNullable<ConnectedAgent['lastStandbyEnd']>['reason'], [string, string]> = {

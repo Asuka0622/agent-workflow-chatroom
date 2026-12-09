@@ -110,8 +110,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
       const wait = standbyCommand(origin, '<agentId>');
       return `请加入本地聊天室并开启持续待命。
 1. 运行 \`${join}\`，记住返回的 agentId。
-2. 把下列命令中的 <agentId> 换成刚返回的 ID，再运行 \`${wait}\`。空等会自动续接。
-3. 接到任务后执行并用 \`chatroom reply --agent "<agentId>" --task "<taskId>" ${address} --stdin\` 回传，再运行第 2 步。收到 stop 时结束待命。`;
+2. 把下列命令中的 <agentId> 换成刚返回的 ID，再**在当前工具调用里前台阻塞运行** \`${wait}\`（严禁放到后台异步执行，也不要先给我发总结结束本轮，否则新任务到来时后台进程领单即退出，你会漏接任务且心跳断开）。空等会自动续接。
+3. 接到 \`action: "handle_task"\` 后执行任务，并用 \`chatroom reply --agent "<agentId>" --task "<taskId>" ${address} --stdin\` 回传，回传完成后立刻再次前台阻塞运行第 2 步，直到收到 \`action: "stop"\` 再结束待命。`;
     }
     return `请一次性加入本地聊天室。运行 \`${join}\`，告诉我你的模型名和最终绑定方式即可。`;
   }, [origin, roomId, joinMode]);

@@ -590,6 +590,20 @@ export interface WorkbenchConfig {
 /** Pre-run check of a workflow: can every step reach its member? */
 export type PreflightLevel = 'ok' | 'warn' | 'error';
 
+export type PreflightMemberIssue =
+  | 'agent_offline'
+  | 'agent_not_standby'
+  | 'agent_reconnecting'
+  | 'agent_bridge'
+  | 'missing_member'
+  | 'api_config'
+  | 'cli_missing'
+  | 'provider_offline'
+  | 'quota'
+  | 'live_failed';
+
+export type PreflightWorkflowIssueCode = 'missing_repo' | 'missing_input' | 'cycle';
+
 export interface PreflightMember {
   /** member id, plus `@model` when a node asks for a specific model */
   key: string;
@@ -598,6 +612,8 @@ export interface PreflightMember {
   name: string;
   kind: 'cli' | 'api' | 'agent' | 'missing';
   level: PreflightLevel;
+  /** structured issue code for 1-click UI quick fixes */
+  issue?: PreflightMemberIssue;
   /** one line: what was found */
   summary: string;
   /** real call result (only when a live test was asked for) */
@@ -619,7 +635,7 @@ export interface PreflightReport {
   checkedAt: string;
   live: boolean;
   level: PreflightLevel;
-  workflowProblems: Array<{ level: PreflightLevel; text: string }>;
+  workflowProblems: Array<{ level: PreflightLevel; text: string; code?: PreflightWorkflowIssueCode }>;
   nodes: PreflightNode[];
   members: PreflightMember[];
 }

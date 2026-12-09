@@ -310,7 +310,18 @@ async function executeMcpTool(
           engine.postAgentMessage(fallbackRoom, agentId, content);
         }
       }
-      return wrap({ ok: true, resolvedTask: resolved });
+      const keepStandby = agentHub.shouldResumeStandby(agentId);
+      return wrap({
+        ok: true,
+        resolvedTask: resolved,
+        ...(keepStandby
+          ? {
+              keepStandby: true,
+              nextAction: 'resume_wait',
+              note: '回复已提交。你当前处于持续保活待命模式，请立刻再次前台调用 chatroom_wait 等待下一条任务，不要结束本轮对话。',
+            }
+          : {}),
+      });
     }
 
     return wrap({ error: `Unknown MCP tool: ${name}` }, true);

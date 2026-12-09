@@ -1,11 +1,11 @@
 import React, { useMemo } from 'react';
+import { ArrowRight, ChevronRight, FolderOpen, Layers, Sparkles } from 'lucide-react';
 import type { WorkflowRun } from '../../shared/types';
 import { BRAND } from '../brand';
 import { useI18n } from '../i18n';
 import { RinneMascot } from './RinneMascot';
-import { EventHorizonEye } from './EventHorizonEye';
 
-/** One "issue" of the journal = one chat room */
+/** Room summary shown on the welcome screen */
 export interface CoverIssue {
   no: number;
   title: string;
@@ -16,7 +16,7 @@ export interface CoverIssue {
   requirement?: string;
 }
 
-/** A workflow step, listed as a contents line */
+/** A workflow step listed in the pipeline card */
 export interface CoverStep {
   id: string;
   title: string;
@@ -29,6 +29,7 @@ interface QuickAction {
 }
 
 interface JournalCoverProps {
+  appMode?: 'simple' | 'pro';
   showRinne: boolean;
   issue: CoverIssue;
   workflowName: string;
@@ -42,34 +43,8 @@ interface JournalCoverProps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const CJK = /[㐀-鿿豈-﫿]/;
 
-function dateStamp(iso?: string) {
-  const d = iso ? new Date(iso) : new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
-}
-
-/** Fit the masthead: shrink long titles, allow two lines for very long ones */
-function mastheadFit(title: string) {
-  const isCjk = CJK.test(title);
-  const len = Array.from(title).length;
-  // Characters that fit one line at full size (Song ≈ 1em per glyph, Bodoni ≈ 0.6em)
-  const perLine = isCjk ? 5.6 : 7.6;
-  const lines = len > perLine * 1.9 ? 2 : 1;
-  // Two-line titles get a little extra headroom so the cover stays on one screen
-  const room = perLine * lines * (lines === 2 ? 0.86 : 1);
-  const scale = Math.max(0.3, Math.min(1, room / Math.max(1, len)));
-  return { isCjk, scale };
-}
-
-/** Short vertical tagline from the workflow name (drop parenthetical notes) */
-function verticalTag(name: string) {
-  const clean = name.replace(/[（(].*?[）)]/g, '').trim();
-  return clean && Array.from(clean).length <= 10 ? clean : BRAND.vertical;
-}
-
-/** FIG.2 numbers: messages per day over the last 7 days, across every room */
+/** 7-day message activity sparkline data across rooms */
 function useDaily(runs: WorkflowRun[]) {
   return useMemo(() => {
     const today = new Date();
@@ -86,92 +61,119 @@ function useDaily(runs: WorkflowRun[]) {
   }, [runs]);
 }
 
-/** FIG.1 — this issue's lineup: how many workflow steps each member owns */
-const LineupPlate: React.FC<{ steps: CoverStep[] }> = ({ steps }) => {
-  const { tr } = useI18n();
-  const owners = useMemo(() => {
-    const m = new Map<string, number>();
-    steps.forEach((s) => m.set(s.owner, (m.get(s.owner) || 0) + 1));
-    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-  }, [steps]);
-  const max = Math.max(1, ...owners.map(([, n]) => n));
-  return (
-    <figure className="jr-plate is-tilt-l">
-      <div className="jr-plate-art">
-        {owners.length === 0 ? (
-          <p className="jr-plate-empty">{tr('还没有配置工作流步骤。', 'No workflow steps configured yet.')}</p>
-        ) : (
-          <svg viewBox="0 0 240 104" className="jr-chart">
-            {owners.map(([name, n], i) => {
-              const y = 6 + i * 20;
-              const w = (n / max) * 150;
-              return (
-                <g key={name}>
-                  <text x="0" y={y + 9} className="jr-chart-label">
-                    {name.length > 9 ? `${name.slice(0, 8)}…` : name}
-                  </text>
-                  <line x1="70" y1={y + 6} x2="226" y2={y + 6} className="jr-chart-track" />
-                  <rect x="70" y={y + 2} width={Math.max(2, w)} height="8" className="jr-chart-bar" />
-                  <text x={74 + w} y={y + 9.5} className="jr-chart-num">
-                    {n}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
-        )}
-      </div>
-      <figcaption>
-        <b>FIG.1</b> {tr('本期阵容', 'Lineup')} <span>steps per member</span>
-      </figcaption>
-    </figure>
-  );
-};
+const QUICK_TONES = ['is-blue', 'is-indigo', 'is-green', 'is-amber'] as const;
 
-/** FIG.2 — columns, messages per day over the last 7 days */
-const DailyPlate: React.FC<{ days: { t: number; n: number }[] }> = ({ days }) => {
-  const { tr } = useI18n();
-  const max = Math.max(1, ...days.map((d) => d.n));
-  const label = (t: number) => {
-    const d = new Date(t);
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  };
-  return (
-    <figure className="jr-plate is-tilt-r">
-      <div className="jr-plate-art">
-        <svg viewBox="0 0 240 104" className="jr-chart">
-          <line x1="0" y1="84" x2="240" y2="84" className="jr-chart-axis" />
-          {days.map((d, i) => {
-            const h = (d.n / max) * 66;
-            const x = 8 + i * 33;
-            return (
-              <g key={d.t}>
-                <rect x={x} y={84 - Math.max(1, h)} width="18" height={Math.max(1, h)} className="jr-chart-bar" />
-                {d.n > 0 && (
-                  <text x={x + 9} y={80 - h} textAnchor="middle" className="jr-chart-num">
-                    {d.n}
-                  </text>
-                )}
-                <text x={x + 9} y="98" textAnchor="middle" className="jr-chart-label">
-                  {label(d.t)}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      <figcaption>
-        <b>FIG.2</b> {tr('近 7 日消息量', '7-Day Activity')} <span>messages per day</span>
-      </figcaption>
-    </figure>
-  );
-};
+/** Bespoke Apple SF-Symbol hierarchical / layered glyphs for Welcome Screen tiles */
+const ApGlyphAgent: React.FC = () => (
+  <svg className="ap-sf-glyph" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
+    {/* Soft translucent '+' badge disc */}
+    <circle cx="17.8" cy="7.4" r="4.1" fill="#ffffff" fillOpacity="0.28" />
+    {/* Crisp rounded '+' */}
+    <path
+      d="M17.8 5.55v3.7M15.95 7.4h3.7"
+      stroke="#ffffff"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+    />
+    {/* Filled SF-style person head */}
+    <circle cx="9.6" cy="8.2" r="3.45" fill="#ffffff" fillOpacity="0.96" />
+    {/* Filled SF-style rounded shoulders */}
+    <path
+      d="M3.6 18.4c0-2.95 2.68-5.15 6-5.15s6 2.2 6 5.15c0 .72-.58 1.3-1.3 1.3H4.9c-.72 0-1.3-.58-1.3-1.3Z"
+      fill="#ffffff"
+      fillOpacity="0.96"
+    />
+  </svg>
+);
+
+const ApGlyphSpark: React.FC = () => (
+  <svg className="ap-sf-glyph" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
+    {/* Primary Apple Intelligence 4-point star */}
+    <path
+      d="M10.6 3.1c.52 3.82 1.98 5.28 5.8 5.8-3.82.52-5.28 1.98-5.8 5.8-.52-3.82-1.98-5.28-5.8-5.8 3.82-.52 5.28-1.98 5.8-5.8Z"
+      fill="#ffffff"
+      fillOpacity="0.98"
+    />
+    {/* Secondary companion star */}
+    <path
+      d="M17.3 12.6c.29 2.02 1.08 2.81 3.1 3.1-2.02.29-2.81 1.08-3.1 3.1-.29-2.02-1.08-2.81-3.1-3.1 2.02-.29 2.81-1.08 3.1-3.1Z"
+      fill="#ffffff"
+      fillOpacity="0.72"
+    />
+    {/* Subtle accent sparkle */}
+    <path
+      d="M6.4 15.8c.17 1.15.62 1.6 1.77 1.77-1.15.17-1.6.62-1.77 1.77-.17-1.15-.62-1.6-1.77-1.77 1.15-.17 1.6-.62 1.77-1.77Z"
+      fill="#ffffff"
+      fillOpacity="0.46"
+    />
+  </svg>
+);
+
+const ApGlyphBolt: React.FC = () => (
+  <svg className="ap-sf-glyph" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
+    {/* Soft radial energy halo */}
+    <circle cx="12" cy="12" r="8.4" fill="#ffffff" fillOpacity="0.16" />
+    {/* Sculpted SF bolt.fill */}
+    <path
+      d="M13.68 3.65c.46-.65 1.48-.24 1.36.55l-.85 5.45h3.56c.66 0 1.04.76.64 1.29l-7.07 9.41c-.46.65-1.48.24-1.36-.55l.85-5.45H7.25c-.66 0-1.04-.76-.64-1.29l7.07-9.41Z"
+      fill="#ffffff"
+      fillOpacity="0.98"
+    />
+  </svg>
+);
+
+const ApGlyphCanvas: React.FC = () => (
+  <svg className="ap-sf-glyph" viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
+    {/* Bottom isometric layer (40% opacity) */}
+    <path
+      d="M4.55 15.82c-.68-.34-.68-1.3 0-1.64l1.35-.68 5.26 2.63c.53.27 1.15.27 1.68 0l5.26-2.63 1.35.68c.68.34.68 1.3 0 1.64l-6.61 3.31c-.53.27-1.15.27-1.68 0l-6.61-3.31Z"
+      fill="#ffffff"
+      fillOpacity="0.4"
+    />
+    {/* Middle isometric layer (70% opacity) */}
+    <path
+      d="M4.55 12.62c-.68-.34-.68-1.3 0-1.64l1.35-.68 5.26 2.63c.53.27 1.15.27 1.68 0l5.26-2.63 1.35.68c.68.34.68 1.3 0 1.64l-6.61 3.31c-.53.27-1.15.27-1.68 0l-6.61-3.31Z"
+      fill="#ffffff"
+      fillOpacity="0.7"
+    />
+    {/* Top crisp isometric diamond tile (98% opacity) */}
+    <path
+      d="M11.16 4.78c.53-.27 1.15-.27 1.68 0l6.61 3.31c.68.34.68 1.3 0 1.64l-6.61 3.31c-.53.27-1.15.27-1.68 0L4.55 9.73c-.68-.34-.68-1.3 0-1.64l6.61-3.31Z"
+      fill="#ffffff"
+      fillOpacity="0.98"
+    />
+  </svg>
+);
+
+const ApGlyphBrandLoop: React.FC = () => (
+  <svg className="ap-sf-glyph" viewBox="0 0 36 36" width="30" height="30" fill="none" aria-hidden="true">
+    {/* Translucent back infinity loop */}
+    <path
+      d="M12.2 12.4c-3.1 0-5.6 2.5-5.6 5.6s2.5 5.6 5.6 5.6c2.6 0 4.2-1.8 5.8-5.6 1.6-3.8 3.2-5.6 5.8-5.6 3.1 0 5.6 2.5 5.6 5.6s-2.5 5.6-5.6 5.6c-2.6 0-4.2-1.8-5.8-5.6-1.6-3.8-3.2-5.6-5.8-5.6Z"
+      stroke="#ffffff"
+      strokeOpacity="0.34"
+      strokeWidth="5.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    {/* Crisp front luminous infinity ribbon */}
+    <path
+      d="M12.2 12.4c-3.1 0-5.6 2.5-5.6 5.6s2.5 5.6 5.6 5.6c2.6 0 4.2-1.8 5.8-5.6 1.6-3.8 3.2-5.6 5.8-5.6 3.1 0 5.6 2.5 5.6 5.6s-2.5 5.6-5.6 5.6c-2.6 0-4.2-1.8-5.8-5.6-1.6-3.8-3.2-5.6-5.8-5.6Z"
+      stroke="#ffffff"
+      strokeOpacity="0.96"
+      strokeWidth="2.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 /**
- * Empty-room hero as a journal cover. Each room is one issue: the room name is the masthead,
- * the active workflow's steps are the contents, and the plates show real numbers.
+ * Apple macOS Sequoia style empty-room welcome view.
+ * Clean centered hero, macOS grouped quick-action cards, and a System-Settings-inspired workflow card.
  */
 export const JournalCover: React.FC<JournalCoverProps> = ({
+  appMode = 'pro',
   showRinne,
   issue,
   workflowName,
@@ -184,122 +186,164 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
 }) => {
   const { isEn, tr } = useI18n();
   const days = useDaily(runs);
-  const fit = mastheadFit(issue.title);
-  const issueNo = `No.${String(issue.no).padStart(2, '0')}`;
+  const total7d = days.reduce((sum, d) => sum + d.n, 0);
+  const maxDay = Math.max(1, ...days.map((d) => d.n));
   const brief = issue.requirement?.trim();
+  const isDefaultTitle =
+    !issue.title || issue.title === '新协作会话' || issue.title === 'New Session' || issue.title === BRAND.title;
 
   return (
-    <section className="jr-cover has-rinne">
-      {showRinne ? (
-        <RinneMascot variant="hero" onClick={onTalkToRinne} badge={rinneBadge} />
-      ) : (
-        <div className="rinne rinne-hero is-eye-only" aria-hidden="true">
-          <EventHorizonEye className="rinne-halo" />
+    <section className="ap-welcome" aria-label={tr('工作台欢迎页', 'Studio Welcome')}>
+      {/* Centered Hero */}
+      <div className="ap-welcome-hero">
+        {showRinne ? (
+          <div className="ap-rinne-opt">
+            <RinneMascot variant="hero" onClick={onTalkToRinne} badge={rinneBadge} />
+          </div>
+        ) : (
+          <div className="ap-app-icon" aria-hidden="true">
+            <ApGlyphBrandLoop />
+          </div>
+        )}
+
+        <h1 className="ap-welcome-title">
+          {isDefaultTitle
+            ? tr('多模型本地协作工作台', 'Multi-Agent Local Studio')
+            : issue.title}
+        </h1>
+
+        <p className="ap-welcome-sub">
+          {brief
+            ? brief
+            : tr(
+                '将 Claude、DeepSeek、Gemini、Codex 与本地模型汇于一处，随时并行讨论、协作改码或运行可视化工作流。',
+                'Bring Claude, DeepSeek, Gemini, Codex, and local models into one calm, private workspace.',
+              )}
+        </p>
+
+        <div className="ap-welcome-pills">
+          <span className="ap-meta-pill">
+            <span className="ap-meta-pill-dot" />
+            {tr('纯本地运行 · 零上传', 'Localhost Only')}
+          </span>
+          {appMode === 'pro' && (
+            <span className="ap-meta-pill">
+              <FolderOpen size={12} />
+              {issue.workspace}
+            </span>
+          )}
+          {onTalkToRinne && (
+            <button
+              type="button"
+              className="ap-assistant-pill"
+              onClick={onTalkToRinne}
+              title={tr('打开常驻助手 Rinne', 'Open Rinne Assistant')}
+            >
+              <Sparkles size={12} />
+              <span>{tr('Rinne 助手', 'Rinne Assistant')}</span>
+              {rinneBadge && <span className="ap-meta-pill-dot" style={{ background: 'var(--ap-red)' }} />}
+            </button>
+          )}
         </div>
-      )}
-
-      <header className="jr-folio">
-        <span className="jr-folio-brand">{BRAND.title}</span>
-        <span className="jr-folio-sep">—</span>
-        <span>{issueNo}</span>
-        <span className="jr-folio-sep">—</span>
-        <span>{dateStamp(issue.createdAt)}</span>
-        <span className="jr-folio-sep">—</span>
-        <span className="jr-folio-mid">{issue.workspace}</span>
-      </header>
-
-      <h1
-        className={`jr-masthead ${fit.isCjk ? 'is-cjk' : ''}`}
-        style={{ '--mh-scale': fit.scale } as React.CSSProperties}
-        title={issue.title}
-      >
-        {issue.title}
-      </h1>
-
-      <div className="jr-issue">
-        <span>
-          {workflowName} · {isEn ? `${steps.length} stages` : `${steps.length} 个板块`}
-        </span>
-        <span>
-          {issue.statusLabel} · {isEn ? `${issue.messageCount} messages` : `${issue.messageCount} 条消息`}
-        </span>
       </div>
 
-      <div className="jr-body">
-        <div className="jr-lead">
-          <span className="jr-kicker">
-            {brief ? tr('本期需求 · BRIEF', 'CURRENT BRIEF') : BRAND.kicker}
+      {/* Quick Actions Grid */}
+      <div className="ap-quick-grid">
+        {quickActions.map((action, idx) => {
+          const tone = QUICK_TONES[idx % QUICK_TONES.length];
+          const Glyph = idx === 0 ? ApGlyphAgent : idx === 1 ? ApGlyphSpark : ApGlyphBolt;
+          return (
+            <button
+              key={action.label}
+              type="button"
+              className="ap-quick-card"
+              onClick={action.onPick}
+            >
+              <span className={`ap-quick-icon ${tone}`}>
+                <Glyph />
+              </span>
+              <div className="ap-quick-body">
+                <div className="ap-quick-title">{action.label}</div>
+                <div className="ap-quick-hint">
+                  {idx === 0
+                    ? tr('连接本机 CLI、IDE 或桌面 AI', 'Connect CLI, IDE, or desktop AI')
+                    : tr('填入提示词并立即开始协作', 'Prefill prompt and start collaborating')}
+                </div>
+              </div>
+              <ChevronRight size={15} className="ap-quick-arrow" />
+            </button>
+          );
+        })}
+        <button type="button" className="ap-quick-card" onClick={onOpenSteps}>
+          <span className="ap-quick-icon is-amber">
+            <ApGlyphCanvas />
           </span>
-          {brief ? (
-            <p className="jr-brief">{brief}</p>
-          ) : (
-            <>
-              <h2 className="jr-headline">
-                {isEn ? (
-                  <>
-                    One local room,
-                    <br />
-                    every model in sync.
-                  </>
-                ) : (
-                  <>
-                    {BRAND.headline[0]}
-                    <br />
-                    {BRAND.headline[1]}
-                  </>
-                )}
-              </h2>
-              <p className="jr-dek">
-                {isEn
-                  ? 'Mention models in parallel, run visual multi-step DAGs, and keep all code & keys strictly on localhost.'
-                  : BRAND.dek}
-              </p>
-            </>
-          )}
-          <div className="jr-quick">
-            <span className="jr-quick-label">{tr('快速开始', 'Quick Start')}</span>
-            {quickActions.map((a) => (
-              <button key={a.label} type="button" className="jr-quick-btn" onClick={a.onPick}>
-                {a.label}
+          <div className="ap-quick-body">
+            <div className="ap-quick-title">
+              {appMode === 'simple'
+                ? tr('打开快捷步骤流', 'Open Step Workflow')
+                : tr('打开可视化画布', 'Open Workflow Canvas')}
+            </div>
+            <div className="ap-quick-hint">
+              {isEn ? `${steps.length} active stages` : `当前模板 · ${steps.length} 个步骤`}
+            </div>
+          </div>
+          <ChevronRight size={15} className="ap-quick-arrow" />
+        </button>
+      </div>
+
+      {/* Active Workflow Grouped Card (macOS Settings style — Pro mode) */}
+      {appMode === 'pro' && (
+      <div className="ap-pipeline-card">
+        <div className="ap-pipeline-head">
+          <div className="ap-pipeline-title-wrap">
+            <Layers size={14} style={{ color: 'var(--ap-accent)', flexShrink: 0 }} />
+            <span className="ap-pipeline-title">{workflowName}</span>
+            <span className="ap-pipeline-badge">
+              {isEn ? `${steps.length} stages` : `${steps.length} 步`}
+            </span>
+          </div>
+          <button type="button" className="ap-pipeline-link" onClick={onOpenSteps}>
+            <span>{tr('编排画布', 'Edit Canvas')}</span>
+            <ArrowRight size={13} />
+          </button>
+        </div>
+
+        {steps.length === 0 ? (
+          <div className="ap-pipeline-foot">
+            <span>{tr('尚未配置工作流步骤，点击右上角「编排画布」开始创建。', 'No stages yet. Click Edit Canvas to build one.')}</span>
+          </div>
+        ) : (
+          <div className="ap-pipeline-list">
+            {steps.map((step, i) => (
+              <button key={step.id} type="button" className="ap-pipeline-row" onClick={onOpenSteps}>
+                <span className="ap-step-idx">{i + 1}</span>
+                <span className="ap-step-name">{step.title}</span>
+                <span className="ap-step-owner">{step.owner}</span>
               </button>
             ))}
           </div>
-        </div>
+        )}
 
-        <nav className="jr-contents" aria-label={tr('工作流步骤', 'Workflow Steps')}>
-          <button
-            type="button"
-            className="jr-contents-head"
-            onClick={onOpenSteps}
-            title={tr('在画布中打开工作流', 'Open workflow in canvas')}
-          >
-            {tr('本期 · CONTENTS', 'STEPS · CONTENTS')} <span>{tr('打开画布 →', 'Open Canvas →')}</span>
-          </button>
-          {steps.map((step, i) => (
-            <button key={step.id} type="button" className="jr-step" onClick={onOpenSteps}>
-              <span className="jr-step-no">{String(i + 1).padStart(2, '0')}</span>
-              <span className="jr-step-title">{step.title}</span>
-              <span className="jr-step-leader" aria-hidden="true" />
-              <span className="jr-step-owner">{step.owner}</span>
-            </button>
-          ))}
-        </nav>
-
-        <aside className="jr-aside" aria-hidden="true">
-          <div className="jr-vertical">{verticalTag(workflowName)}</div>
-          <div className="jr-barcode">
-            <span />
-            <em>
-              {issueNo} {dateStamp(issue.createdAt).replace(/\./g, '')}
-            </em>
+        <div className="ap-pipeline-foot">
+          <span>
+            {tr(`近 7 日共 ${total7d} 条协作消息`, `${total7d} messages in last 7 days`)}
+          </span>
+          <div className="ap-sparkline" title={tr('近 7 日活跃度', '7-day activity')}>
+            {days.map((d) => (
+              <span
+                key={d.t}
+                className="ap-spark-bar"
+                style={{
+                  height: `${Math.max(18, Math.round((d.n / maxDay) * 100))}%`,
+                  opacity: d.n > 0 ? 0.85 : 0.18,
+                }}
+              />
+            ))}
           </div>
-        </aside>
+        </div>
       </div>
-
-      <div className="jr-plates">
-        <LineupPlate steps={steps} />
-        <DailyPlate days={days} />
-      </div>
+      )}
     </section>
   );
 };

@@ -1,6 +1,6 @@
 import cors from 'cors';
 import express from 'express';
-import { standbyResponse, STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
+import { standbyCommand, standbyResponse, STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
 import { readAgentProgressReport } from '../shared/workflowActivity.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -187,6 +187,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     });
     const streamWait = acceptsStream && !Array.isArray(body) && rpc?.method === 'tools/call' &&
       rpc.id !== undefined && rpc.params?.name === 'chatroom_wait';
+    const waitAgentId =
+      streamWait && rpc?.params?.arguments && typeof rpc.params.arguments === 'object'
+        ? String((rpc.params.arguments as Record<string, unknown>).agentId || '').trim()
+        : '';
     let ping: ReturnType<typeof setInterval> | undefined;
     if (streamWait) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -195,13 +199,29 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.flushHeaders();
       res.write(': standby\n\n');
       ping = setInterval(() => {
-        if (!res.destroyed && !res.writableEnded) res.write(': ping\n\n');
+        if (res.destroyed || res.writableEnded || res.socket?.destroyed) {
+          clearInterval(ping);
+          ac.abort();
+          return;
+        }
+        try {
+          res.write(': ping\n\n');
+          if (waitAgentId) agentHub.touchHeartbeat(waitAgentId);
+        } catch {
+          clearInterval(ping);
+          ac.abort();
+        }
       }, STANDBY_HEARTBEAT_SECONDS * 1000);
     }
     // `req` emits 'close' as soon as a POST body has been read, which cancelled every chatroom_wait at
     // once. The response's 'close' before it finished is the real "client went away".
     res.on('close', () => {
+      clearInterval(ping);
       if (!res.writableEnded) ac.abort();
+    });
+    res.on('error', () => {
+      clearInterval(ping);
+      ac.abort();
     });
 
     try {
@@ -376,23 +396,40 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ agents: agentHub.listAgents() });
   });
 
-  app.get('/api/agents/stream', (req, res) => {
+  app.get('/api/agents/stream', (_req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
 
-    const send = (agents: ReturnType<typeof agentHub.listAgents>) => {
-      res.write(`data: ${JSON.stringify({ agents })}\n\n`);
-    };
-    send(agentHub.listAgents());
-    const onChanged = (agents: ReturnType<typeof agentHub.listAgents>) => send(agents);
-    agentHub.on('changed', onChanged);
-    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
-    res.once('close', () => {
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(ping);
       agentHub.off('changed', onChanged);
-    });
+    };
+    const safeWrite = (chunk: string) => {
+      if (closed || res.destroyed || res.writableEnded || res.socket?.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+    const send = (agents: ReturnType<typeof agentHub.listAgents>) => {
+      safeWrite(`data: ${JSON.stringify({ agents })}\n\n`);
+    };
+    const onChanged = (agents: ReturnType<typeof agentHub.listAgents>) => send(agents);
+    const ping = setInterval(() => safeWrite(': ping\n\n'), 15000);
+    agentHub.on('changed', onChanged);
+    send(agentHub.listAgents());
+    res.once('close', cleanup);
+    res.once('error', cleanup);
   });
 
   app.post('/api/agent/join', async (req, res) => {
@@ -580,6 +617,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       if (hbTimer) clearInterval(hbTimer);
       if (!res.writableEnded) ac.abort();
     });
+    res.once('error', () => {
+      if (hbTimer) clearInterval(hbTimer);
+      ac.abort();
+    });
 
     if (isStream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -589,9 +630,18 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.flushHeaders();
       res.write(`${JSON.stringify({ type: 'ready', agentId: req.params.agentId, timeoutSec, heartbeatSec })}\n`);
       hbTimer = setInterval(() => {
-        if (!res.destroyed && !res.writableEnded) {
+        if (res.destroyed || res.writableEnded || res.socket?.destroyed) {
+          if (hbTimer) clearInterval(hbTimer);
+          ac.abort();
+          return;
+        }
+        try {
           const elapsedSec = Math.round((Date.now() - startMs) / 1000);
           res.write(`${JSON.stringify({ type: 'heartbeat', elapsedSec, ts: new Date().toISOString() })}\n`);
+          agentHub.touchHeartbeat(req.params.agentId);
+        } catch {
+          if (hbTimer) clearInterval(hbTimer);
+          ac.abort();
         }
       }, heartbeatSec * 1000);
     }
@@ -778,7 +828,21 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           engine.postAgentMessage(fallbackRoom, req.params.agentId, content);
         }
       }
-      res.json({ ok: true, resolvedTask: resolved });
+      const keepStandby = agentHub.shouldResumeStandby(req.params.agentId);
+      const reqHost = req.get('host') || `${host}:${options?.portHint ?? 4310}`;
+      const origin = `${req.protocol || 'http'}://${reqHost}`;
+      res.json({
+        ok: true,
+        resolvedTask: resolved,
+        ...(keepStandby
+          ? {
+              keepStandby: true,
+              nextAction: 'resume_wait',
+              nextCommand: standbyCommand(origin, req.params.agentId),
+              note: '回复已提交。请立刻在当前工具调用中前台阻塞运行 nextCommand 恢复心跳待命，不要放到后台或先结束本轮对话。',
+            }
+          : {}),
+      });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -1311,16 +1375,20 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.patch('/api/runs/:id', (req, res) => {
-    const { title } = (req.body || {}) as { title?: string };
-    if (typeof title !== 'string' || !title.trim()) {
-      res.status(400).json({ error: '会话名不能为空' });
+    const { title, repoPath } = (req.body || {}) as { title?: string; repoPath?: string };
+    const hasTitle = typeof title === 'string' && Boolean(title.trim());
+    const hasRepo = typeof repoPath === 'string' && Boolean(repoPath.trim());
+    if (!hasTitle && !hasRepo) {
+      res.status(400).json({ error: '请提供要更新的会话名或工作区目录' });
       return;
     }
-    const run = engine.renameRun(req.params.id, title);
+    let run = engine.getRun(req.params.id);
     if (!run) {
       res.status(404).json({ error: '运行记录不存在' });
       return;
     }
+    if (hasTitle) run = engine.renameRun(req.params.id, title!) || run;
+    if (hasRepo) run = engine.updateRunRepoPath(req.params.id, repoPath!) || run;
     res.json({ run });
   });
 

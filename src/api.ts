@@ -184,6 +184,8 @@ export const api = {
   listRuns: () => request<{ runs: WorkflowRun[] }>('/api/runs'),
   renameRun: (id: string, title: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
+  updateRunRepoPath: (id: string, repoPath: string) =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}`, { method: 'PATCH', body: JSON.stringify({ repoPath }) }),
 
   createRun: (payload: CreateRunPayload) =>
     request<{ run: WorkflowRun }>('/api/runs', {
@@ -560,48 +562,134 @@ export const api = {
     ),
 };
 
+/** Resilient EventSource wrapper that auto-recovers after local server restarts or tab sleep. */
+function subscribeEventStream(
+  url: string,
+  onMessage: (data: string) => void,
+  onReconnect?: () => void,
+): () => void {
+  let closed = false;
+  let es: EventSource | null = null;
+  let retryTimer: number | null = null;
+  let retryMs = 1200;
+  let openedOnce = false;
+
+  const clearRetry = () => {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const connect = () => {
+    if (closed) return;
+    clearRetry();
+    if (es) {
+      es.close();
+      es = null;
+    }
+    const current = new EventSource(url);
+    es = current;
+    current.onopen = () => {
+      if (closed || es !== current) return;
+      retryMs = 1200;
+      if (openedOnce) onReconnect?.();
+      openedOnce = true;
+    };
+    current.onmessage = (ev) => {
+      if (closed || es !== current) return;
+      onMessage(ev.data);
+    };
+    current.onerror = () => {
+      if (closed || es !== current) return;
+      // Close explicitly and manage bounded retry so restarts never leave EventSource permanently CLOSED
+      current.close();
+      es = null;
+      clearRetry();
+      const wait = retryMs;
+      retryMs = Math.min(4000, Math.round(retryMs * 1.4));
+      retryTimer = window.setTimeout(connect, wait);
+    };
+  };
+
+  const onVisibleOrFocus = () => {
+    if (closed) return;
+    if (document.visibilityState === 'hidden') return;
+    if (!es || es.readyState === EventSource.CLOSED) {
+      retryMs = 1200;
+      connect();
+    } else {
+      onReconnect?.();
+    }
+  };
+
+  connect();
+  window.addEventListener('focus', onVisibleOrFocus);
+  document.addEventListener('visibilitychange', onVisibleOrFocus);
+
+  return () => {
+    closed = true;
+    clearRetry();
+    window.removeEventListener('focus', onVisibleOrFocus);
+    document.removeEventListener('visibilitychange', onVisibleOrFocus);
+    es?.close();
+    es = null;
+  };
+}
+
 /** RINNE's live channel: her state when a watched room changes or a daily task runs, and notices. */
 export function subscribeAssistant(onEvent: (e: { view?: AssistantView; notice?: string }) => void): () => void {
-  const source = new EventSource('/api/assistant/stream');
-  source.onmessage = (ev) => {
+  return subscribeEventStream('/api/assistant/stream', (raw) => {
     try {
-      onEvent(JSON.parse(ev.data));
+      onEvent(JSON.parse(raw));
     } catch {
       // ignore malformed
     }
-  };
-  return () => source.close();
+  });
 }
 
 export function subscribeAgents(
   onUpdate: (agents: ConnectedAgent[]) => void,
 ): () => void {
-  const es = new EventSource('/api/agents/stream');
-  es.onmessage = (event) => {
-    try {
-      const parsed = JSON.parse(event.data) as { agents?: ConnectedAgent[] };
-      if (Array.isArray(parsed.agents)) {
-        onUpdate(parsed.agents);
-      }
-    } catch {
-      // ignore
-    }
+  const pullFresh = () => {
+    void api.listAgents().then((res) => {
+      if (Array.isArray(res.agents)) onUpdate(res.agents);
+    }).catch(() => {});
   };
-  return () => es.close();
+  const unsub = subscribeEventStream(
+    '/api/agents/stream',
+    (raw) => {
+      try {
+        const parsed = JSON.parse(raw) as { agents?: ConnectedAgent[] };
+        if (Array.isArray(parsed.agents)) {
+          onUpdate(parsed.agents);
+        }
+      } catch {
+        // ignore
+      }
+    },
+    pullFresh,
+  );
+  // Belt-and-suspenders local refresh while tab is visible (0 overhead on loopback)
+  const safetyTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') pullFresh();
+  }, 8000);
+  return () => {
+    window.clearInterval(safetyTimer);
+    unsub();
+  };
 }
 
 export function subscribeRun(
   runId: string,
   onUpdate: (run: WorkflowRun) => void,
 ): () => void {
-  const es = new EventSource(`/api/runs/${runId}/stream`);
-  es.onmessage = (event) => {
+  return subscribeEventStream(`/api/runs/${runId}/stream`, (raw) => {
     try {
-      const parsed = JSON.parse(event.data) as WorkflowRun;
+      const parsed = JSON.parse(raw) as WorkflowRun;
       onUpdate(parsed);
     } catch {
       // ignore malformed heartbeat
     }
-  };
-  return () => es.close();
+  });
 }

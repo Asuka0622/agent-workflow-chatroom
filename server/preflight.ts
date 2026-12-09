@@ -57,14 +57,33 @@ async function checkMember(
   const agent = agentHub.getAgent(memberId);
   if (agent) {
     const name = agent.name;
-    if (!agent.online) return { ...base, name, kind: 'agent', level: 'error', summary: '外部成员离线：它那边没有连着聊天室' };
+    if (!agent.online) {
+      return { ...base, name, kind: 'agent', level: 'error', issue: 'agent_offline', summary: '外部成员离线：它那边没有连着聊天室' };
+    }
     const hint = agentHub.getConnectionHint(memberId);
     if (hint === 'listening') return { ...base, name, kind: 'agent', level: 'ok', summary: '在线，实时待命中' };
     if (hint === 'auto') return { ...base, name, kind: 'agent', level: 'ok', summary: '在线，有任务时自动拉起' };
-    if (hint === 'reconnecting') return { ...base, name, kind: 'agent', level: 'warn', summary: '正在重连待命，通常几十秒内恢复' };
-    if (hint === 'bridge')
-      return { ...base, name, kind: 'agent', level: 'warn', summary: '走文件桥接：需要它那边的监听脚本在运行，否则会一直等待接单' };
-    return { ...base, name, kind: 'agent', level: 'warn', summary: '没有待命：轮到它时要你手动唤醒，否则会一直等待接单' };
+    if (hint === 'reconnecting') {
+      return { ...base, name, kind: 'agent', level: 'warn', issue: 'agent_reconnecting', summary: '正在重连待命，通常几十秒内恢复' };
+    }
+    if (hint === 'bridge') {
+      return {
+        ...base,
+        name,
+        kind: 'agent',
+        level: 'warn',
+        issue: 'agent_bridge',
+        summary: '走文件桥接：需要它那边的监听脚本在运行，否则会一直等待接单',
+      };
+    }
+    return {
+      ...base,
+      name,
+      kind: 'agent',
+      level: 'warn',
+      issue: 'agent_not_standby',
+      summary: '没有待命：轮到它时要你手动唤醒，否则会一直等待接单',
+    };
   }
   const p = providers.find((x) => x.id === memberId);
   if (!p) {
@@ -73,41 +92,46 @@ async function checkMember(
       name: memberId,
       kind: 'missing',
       level: 'error',
+      issue: 'missing_member',
       summary: '成员不存在，请在该节点重新选择成员',
     };
   }
   const name = `${p.shortName}${model ? ` · ${model}` : ''}`;
-  const notes: Array<{ level: PreflightLevel; text: string }> = [];
-  if (p.offline) notes.push({ level: 'warn', text: '在模型池里设为离线' });
+  const notes: Array<{ level: PreflightLevel; text: string; issue?: PreflightMember['issue'] }> = [];
+  if (p.offline) notes.push({ level: 'warn', text: '在模型池里设为离线', issue: 'provider_offline' });
   if (p.forceMock) notes.push({ level: 'warn', text: '设为模拟，只会假装回复' });
   const quota = loadMemberUsage()[memberId]?.quota;
   if (quota && typeof quota.usedPercent === 'number' && quota.usedPercent >= 90) {
     const fresh = quota.balanceCheckedAt ? Date.now() - Date.parse(quota.balanceCheckedAt) < 5 * 3600_000 : false;
-    if (fresh) notes.push({ level: quota.usedPercent >= 98 ? 'error' : 'warn', text: `订阅额度已用 ${quota.usedPercent}%` });
+    if (fresh) notes.push({ level: quota.usedPercent >= 98 ? 'error' : 'warn', text: `订阅额度已用 ${quota.usedPercent}%`, issue: 'quota' });
   }
   if (quota && typeof quota.creditRemaining === 'number' && quota.creditRemaining <= 0) {
-    notes.push({ level: 'error', text: '余额 / 积分已用完' });
+    notes.push({ level: 'error', text: '余额 / 积分已用完', issue: 'quota' });
   }
   if (isApiProvider(p)) {
-    if (!p.apiKey?.trim()) notes.push({ level: 'error', text: '没填 API Key' });
-    if (!(model || p.model)?.trim()) notes.push({ level: 'error', text: '没填模型名' });
+    if (!p.apiKey?.trim()) notes.push({ level: 'error', text: '没填 API Key', issue: 'api_config' });
+    if (!(model || p.model)?.trim()) notes.push({ level: 'error', text: '没填模型名', issue: 'api_config' });
     const level = worst(notes.map((n) => n.level));
+    const topIssue = notes.find((n) => n.level === level && n.issue)?.issue ?? notes.find((n) => n.issue)?.issue;
     return {
       ...base,
       name,
       kind: 'api',
       level,
+      ...(topIssue ? { issue: topIssue } : {}),
       summary: notes.length ? notes.map((n) => n.text).join('；') : `API 已配置（${model || p.model}）`,
     };
   }
   const health = await checkSingleCommand(p.id, p.command);
-  if (!health.installed) notes.push({ level: 'error', text: `本机没有找到命令「${p.command}」：没安装，或不在 PATH 里` });
+  if (!health.installed) notes.push({ level: 'error', text: `本机没有找到命令「${p.command}」：没安装，或不在 PATH 里`, issue: 'cli_missing' });
   const level = worst(notes.map((n) => n.level));
+  const topIssue = notes.find((n) => n.level === level && n.issue)?.issue ?? notes.find((n) => n.issue)?.issue;
   return {
     ...base,
     name,
     kind: 'cli',
     level,
+    ...(topIssue ? { issue: topIssue } : {}),
     summary: notes.length ? notes.map((n) => n.text).join('；') : `命令行已安装${health.version ? `（${health.version.split('\n')[0].slice(0, 40)}）` : ''}`,
   };
 }
@@ -147,11 +171,22 @@ export async function preflightWorkflow(
 
   const repoPath = opts.repoPath?.trim() || '';
   const repoOk = Boolean(repoPath) && fs.existsSync(repoPath);
-  if (repoPath && !repoOk) workflowProblems.push({ level: 'error', text: `工作区目录不存在：${repoPath}` });
-  if (!nodes.some((n) => n.kind === 'human_input')) {
-    workflowProblems.push({ level: 'warn', text: '没有启用的「需求输入」节点：流程仍可运行，但无法通过此节点向下游传递需求' });
+  const needsWorkspace = nodes.some(
+    (n) => n.kind === 'shell' || n.kind === 'file_read' || n.kind === 'file_write' || Boolean(n.codeEdits),
+  );
+  if (repoPath && !repoOk) {
+    workflowProblems.push({
+      level: needsWorkspace ? 'error' : 'warn',
+      code: 'missing_repo',
+      text: needsWorkspace
+        ? `工作区目录不存在：${repoPath}`
+        : `工作区目录不存在（当前纯对话流程不受影响，运行时会自动回退到默认目录）：${repoPath}`,
+    });
   }
-  if (hasWorkflowCycle(wf.nodes)) workflowProblems.push({ level: 'error', text: '节点之间连成了环：请断开循环中的连线' });
+  if (!nodes.some((n) => n.kind === 'human_input')) {
+    workflowProblems.push({ level: 'warn', code: 'missing_input', text: '没有启用的「需求输入」节点：流程仍可运行，但无法通过此节点向下游传递需求' });
+  }
+  if (hasWorkflowCycle(wf.nodes)) workflowProblems.push({ level: 'error', code: 'cycle', text: '节点之间连成了环：请断开循环中的连线' });
 
   // members, each (member, model) pair checked once
   const auto = autoPick(providers);
@@ -181,7 +216,10 @@ export async function preflightWorkflow(
         .filter((m) => (m.kind === 'cli' || m.kind === 'api') && m.level !== 'error')
         .map(async (m) => {
           m.live = await liveTest(m, providers, cwd, opts.signal);
-          if (m.live && !m.live.ok) m.level = 'error';
+          if (m.live && !m.live.ok) {
+            m.level = 'error';
+            m.issue = 'live_failed';
+          }
         }),
     );
   }

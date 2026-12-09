@@ -6,7 +6,9 @@ import {
   Blocks,
   BookOpen,
   Brain,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -41,8 +43,6 @@ import {
   Trash2,
   Upload,
   UserPlus,
-  UserRound,
-  UserRoundX,
   Undo2,
   Wrench,
   X,
@@ -57,6 +57,7 @@ import type {
   MemberQuotaConfig,
   MemberUsageRecord,
   ModelPickerSource,
+  PreflightReport,
   ProviderConfig,
   ProviderHealth,
   ThinkingLevel,
@@ -105,6 +106,12 @@ import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './com
 import { RinneAssistant } from './components/RinneAssistant';
 import { FoldableContent, groupReplies, ReplyGroup } from './components/ReplyGroup';
 import { LiveProgress, StepsReview } from './components/LiveSteps';
+import {
+  AppleSkeletonList,
+  AppleSpinner,
+  AppleTypingDots,
+  useAppleTapPulse,
+} from './components/AppleMotion';
 import { SharedBrowserPanel } from './components/SharedBrowserPanel';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
@@ -183,7 +190,7 @@ function formatTokenTooltip(u: TokenUsage): string {
 }
 
 const SKINS = [
-  { id: 'journal', label: '期刊' },
+  { id: 'apple', label: 'Apple Sequoia' },
   { id: 'terminal', label: '复古终端' },
 ] as const;
 type SkinId = (typeof SKINS)[number]['id'];
@@ -218,14 +225,45 @@ export const App: React.FC = () => {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  // Visual skin: changes looks only, never layout or controls
+  // Visual skin: Apple macOS Sequoia is the new default; terminal remains available
   const [skin, setSkin] = useState<SkinId>(() => {
     const saved = localStorage.getItem('ag_chat_skin');
-    return SKINS.some((s) => s.id === saved) ? (saved as SkinId) : 'journal';
+    return SKINS.some((s) => s.id === saved) ? (saved as SkinId) : 'apple';
   });
 
-  // Mascot (Rinne) visibility, remembered across sessions
-  const [showRinne, setShowRinne] = useState(() => localStorage.getItem('ag_rinne_visible') !== '0');
+  // Global pointer-origin Apple Liquid Glass tap wave on buttons, cards & pills
+  useAppleTapPulse(skin !== 'terminal');
+  const [sendLaunching, setSendLaunching] = useState(false);
+  const [composerPulse, setComposerPulse] = useState(false);
+  const focusMainComposer = useCallback(() => {
+    setComposerPulse(true);
+    window.setTimeout(() => setComposerPulse(false), 750);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, []);
+
+  // Mascot (Rinne) floating art defaults to tucked away in Apple style (assistant remains 1-click in topbar)
+  const [showRinne, setShowRinne] = useState(() => localStorage.getItem('ag_rinne_visible_v2') === '1');
+  const [fontStyle, setFontStyle] = useState<'sans' | 'serif' | 'mono'>(() => {
+    const saved = localStorage.getItem('ag_chat_font');
+    return saved === 'serif' || saved === 'mono' ? saved : 'sans';
+  });
+  const [textSize, setTextSize] = useState<'compact' | 'standard' | 'comfortable'>(() => {
+    const saved = localStorage.getItem('ag_chat_text_size');
+    return saved === 'compact' || saved === 'comfortable' ? saved : 'standard';
+  });
+  const [appMode, setAppMode] = useState<'simple' | 'pro'>(() => {
+    const saved = localStorage.getItem('ag_app_mode_v1');
+    return saved === 'simple' ? 'simple' : 'pro';
+  });
+  const [chatReplyCompact, setChatReplyCompact] = useState<boolean>(() => {
+    return localStorage.getItem('ag_chat_reply_compact_v1') !== '0';
+  });
+  const isSimpleMode = appMode === 'simple';
+  const [showAppearanceMenu, setShowAppearanceMenu] = useState(false);
+  const appearanceMenuRef = useRef<HTMLDivElement | null>(null);
+  const appearanceTriggerRef = useRef<HTMLButtonElement | null>(null);
   // The main input box: drag its top edge for height, its sides for width; remembered, double-click resets
   const [composerSize, setComposerSize] = useState<{ h?: number; w?: number }>(() => {
     try {
@@ -299,6 +337,7 @@ export const App: React.FC = () => {
   const [activeRun, setActiveRun] = useState<WorkflowRun | null>(null);
 
   const [repoPath, setRepoPath] = useState('D:\\video');
+  const [defaultRepoPath, setDefaultRepoPath] = useState('D:\\video');
   // Paid-call confirmation waiting for the user's answer
   const [paidGuard, setPaidGuard] = useState<PaidGuard | null>(null);
   // Inline room rename in the sidebar (double-click a room title)
@@ -393,11 +432,12 @@ export const App: React.FC = () => {
   const [showApproval, setShowApproval] = useState(false);
   const [showThinkingMenu, setShowThinkingMenu] = useState(false);
   const [showQuickExtMenu, setShowQuickExtMenu] = useState(false);
-  const [showWorkflowPicker, setShowWorkflowPicker] = useState(false);
-  const [wfCategoryFilter, setWfCategoryFilter] = useState<'all' | 'dev' | 'review' | 'brainstorm' | 'writing' | 'custom'>('all');
-  const [showWfAiGen, setShowWfAiGen] = useState(false);
-  const [wfAiPrompt, setWfAiPrompt] = useState('');
-  const [wfAiBusy, setWfAiBusy] = useState(false);
+  const [showComposerWfMenu, setShowComposerWfMenu] = useState(false);
+  const [composerWfQuery, setComposerWfQuery] = useState('');
+  const [composerWfConfirmDelId, setComposerWfConfirmDelId] = useState<string | null>(null);
+  const [composerWfAiOpen, setComposerWfAiOpen] = useState(false);
+  const [composerWfAiPrompt, setComposerWfAiPrompt] = useState('');
+  const [composerWfAiBusy, setComposerWfAiBusy] = useState(false);
   const wfAiAbortRef = useRef<AbortController | null>(null);
   const [wfAiGeneratorId, setWfAiGeneratorId] = useState<string>(() => {
     try {
@@ -496,8 +536,116 @@ export const App: React.FC = () => {
   }, [skin]);
 
   useEffect(() => {
-    localStorage.setItem('ag_rinne_visible', showRinne ? '1' : '0');
+    document.documentElement.setAttribute('data-font', fontStyle);
+    localStorage.setItem('ag_chat_font', fontStyle);
+  }, [fontStyle]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-text-size', textSize);
+    localStorage.setItem('ag_chat_text_size', textSize);
+  }, [textSize]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-app-mode', appMode);
+    localStorage.setItem('ag_app_mode_v1', appMode);
+  }, [appMode]);
+
+  useEffect(() => {
+    localStorage.setItem('ag_chat_reply_compact_v1', chatReplyCompact ? '1' : '0');
+  }, [chatReplyCompact]);
+
+  const handleSwitchAppMode = useCallback(
+    (next: 'simple' | 'pro') => {
+      if (next === appMode) return;
+      setAppMode(next);
+      if (next === 'simple') {
+        setShowProjectWorkspace(false);
+        setShowWorkspace(false);
+        setShowSharedBrowser(false);
+        setWorkbenchTab(null);
+        setShowQuickExtMenu(false);
+        setShowThinkingMenu(false);
+        setEditMode(false);
+        flash(tr('已切换至简洁模式（纯净群聊 + 线性步骤）', 'Switched to Simple Mode (Clean Chat + Steps)'));
+      } else {
+        flash(tr('已切换至专业模式（自由流程图画布 + 完整工作台）', 'Switched to Pro Mode (Flow Canvas + Full Studio)'));
+      }
+    },
+    [appMode, tr],
+  );
+
+  useEffect(() => {
+    localStorage.setItem('ag_rinne_visible_v2', showRinne ? '1' : '0');
   }, [showRinne]);
+
+  // Unified Escape & click-outside dismissal for composer popovers and topbar Control Center
+  const closeAllComposerPopovers = useCallback(() => {
+    setAttachMenuMode('closed');
+    setShowQuickExtMenu(false);
+    setShowThinkingMenu(false);
+    setShowRelayMenu(false);
+    setShowComposerWfMenu(false);
+    setComposerWfConfirmDelId(null);
+  }, []);
+
+  const toggleComposerPopover = useCallback(
+    (target: 'attach' | 'ext' | 'thinking' | 'relay' | 'workflow') => {
+      setShowAppearanceMenu(false);
+      setAttachMenuMode((cur) => (target === 'attach' ? (cur === 'closed' ? 'menu' : 'closed') : 'closed'));
+      setShowQuickExtMenu((cur) => (target === 'ext' ? !cur : false));
+      setShowThinkingMenu((cur) => (target === 'thinking' ? !cur : false));
+      setShowRelayMenu((cur) => (target === 'relay' ? !cur : false));
+      setShowComposerWfMenu((cur) => (target === 'workflow' ? !cur : false));
+      setComposerWfConfirmDelId(null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const anyComposerPopover =
+      attachMenuMode !== 'closed' ||
+      showQuickExtMenu ||
+      showThinkingMenu ||
+      showRelayMenu ||
+      showComposerWfMenu;
+    if (!anyComposerPopover && !showAppearanceMenu) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (anyComposerPopover && composerCardRef.current && !composerCardRef.current.contains(target)) {
+        closeAllComposerPopovers();
+      }
+      if (
+        showAppearanceMenu &&
+        appearanceMenuRef.current &&
+        !appearanceMenuRef.current.contains(target) &&
+        !(appearanceTriggerRef.current && appearanceTriggerRef.current.contains(target))
+      ) {
+        setShowAppearanceMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeAllComposerPopovers();
+        setShowAppearanceMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    attachMenuMode,
+    showQuickExtMenu,
+    showThinkingMenu,
+    showRelayMenu,
+    showComposerWfMenu,
+    showAppearanceMenu,
+    closeAllComposerPopovers,
+  ]);
 
   const [rinneNotice, setRinneNotice] = useState('');
   const rinneOpenRef = useRef(rinneOpen);
@@ -647,6 +795,7 @@ export const App: React.FC = () => {
       agentsRes.agents.filter((a) => a.online).map((a) => a.id),
     );
     const defaultCwd = healthRes.cwd || 'D:\\video';
+    setDefaultRepoPath(defaultCwd);
     setRepoPath(defaultCwd);
 
     if (runsRes.runs.length > 0) {
@@ -681,9 +830,21 @@ export const App: React.FC = () => {
     return unsub;
   }, [flash]);
 
+  const lastRoomStatusRef = useRef<Record<string, string>>({});
+
   useEffect(() => {
     if (!activeRun?.id) return;
     const unsub = subscribeRun(activeRun.id, (updated) => {
+      const prevStatus = lastRoomStatusRef.current[updated.id];
+      lastRoomStatusRef.current[updated.id] = updated.status;
+      if (prevStatus && prevStatus !== 'completed' && updated.status === 'completed') {
+        flash(
+          tr(
+            `🎉 工作流「${updated.workflow?.name || '当前工作流'}」已全部完成！可在右侧查看「产出」或导出 Markdown`,
+            `🎉 Workflow "${updated.workflow?.name || 'Workflow'}" completed! View Output or export Markdown on the right`,
+          ),
+        );
+      }
       setActiveRun(updated);
       setRuns((prev) => {
         const exists = prev.some((r) => r.id === updated.id);
@@ -794,13 +955,14 @@ export const App: React.FC = () => {
         presence: (busyMemberIds.has(a.id) ? 'working' : 'idle') as MemberPresence,
         listening: Boolean(a.listening),
         bridgeActive: Boolean(a.lastBridgeAt),
+        needsWake: (!a.trigger || a.trigger.type === 'manual') && !a.listening && !a.lastBridgeAt,
         subtitle: a.listening
           ? '零耗长连接监听待命中（@后秒回）'
           : a.lastBridgeAt
             ? '文件夹桥接模式已连通（自动回执）'
             : a.trigger?.type === 'cli'
               ? `外部 CLI · ${a.trigger.command}`
-              : '外部接入模型',
+              : '未在监听（发送后需在对方窗口唤醒）',
         thinkingLevel: a.thinkingLevel || ('default' as ThinkingLevel),
         thinkingOptions: getNativeThinkingOptions({
           modelName: a.modelName || a.name,
@@ -817,6 +979,7 @@ export const App: React.FC = () => {
         presence: (busyMemberIds.has(p.id) ? 'working' : 'idle') as MemberPresence,
         listening: false,
         bridgeActive: false,
+        needsWake: false,
         subtitle: p.connectionType && p.connectionType !== 'cli'
           ? `直连 API · ${p.model || p.id}`
           : `本地订阅 CLI · ${providerModelId(p) || p.command}`,
@@ -842,6 +1005,7 @@ export const App: React.FC = () => {
         presence: 'offline' as MemberPresence,
         listening: false,
         bridgeActive: false,
+        needsWake: false,
         subtitle: a.trigger?.type === 'cli' ? `外部 CLI · ${a.trigger.command}` : '外部接入模型',
         thinkingLevel: a.thinkingLevel || ('default' as ThinkingLevel),
         kind: 'agent' as const,
@@ -854,6 +1018,7 @@ export const App: React.FC = () => {
         presence: 'offline' as MemberPresence,
         listening: false,
         bridgeActive: false,
+        needsWake: false,
         subtitle: p.connectionType && p.connectionType !== 'cli'
           ? `直连 API · ${p.model || p.id}`
           : `本地订阅 CLI · ${p.model || p.command}`,
@@ -862,10 +1027,14 @@ export const App: React.FC = () => {
       })),
     ];
 
-    const rank: Record<MemberPresence, number> = { working: 0, idle: 1, offline: 2 };
-    return [...activeMembers, ...offlineList].sort(
-      (a, b) => rank[a.presence] - rank[b.presence],
-    );
+    const tierOf = (m: (typeof activeMembers)[number] | (typeof offlineList)[number]) => {
+      if (m.presence === 'working') return 0;
+      if (m.presence === 'offline') return 4;
+      if (m.listening) return 1;
+      if (!m.needsWake) return 2;
+      return 3;
+    };
+    return [...activeMembers, ...offlineList].sort((a, b) => tierOf(a) - tierOf(b));
   }, [activeMembers, offlineAgents, offlineProviders]);
 
   const memberProfileMap = useMemo(() => {
@@ -1706,14 +1875,20 @@ export const App: React.FC = () => {
 
     let roomId = activeRun?.id;
     if (!roomId) {
-      const { run } = await api.createRun({
-        repoPath: workspace,
-        executionMode: runExecMode,
-        startWorkflow: false,
-      });
-      setRuns((prev) => [run, ...prev]);
-      setActiveRun(run);
-      roomId = run.id;
+      try {
+        const { run } = await api.createRun({
+          repoPath: workspace,
+          executionMode: runExecMode,
+          startWorkflow: false,
+        });
+        setRuns((prev) => [run, ...prev]);
+        setActiveRun(run);
+        roomId = run.id;
+        activeRoomId.current = roomId;
+      } catch (err) {
+        flash(err instanceof Error ? err.message : tr('创建协作会话失败', 'Failed to create room'));
+        return;
+      }
     }
 
     // what to put back if sending fails (only what came from the composer)
@@ -1741,6 +1916,14 @@ export const App: React.FC = () => {
       // the user may have switched rooms while this was on its way: update the list, not the view
       if (activeRoomId.current === roomId) setActiveRun(run);
       else setRuns((prev) => prev.map((r) => (r.id === run.id ? run : r)));
+      if (mode === 'workflow') {
+        lastRoomStatusRef.current[roomId] = run.status;
+        flash(
+          dryRun
+            ? tr(`🧪 已开始演练工作流「${workflowToRun?.name || '当前工作流'}」`, `🧪 Dry-run started for "${workflowToRun?.name || 'Workflow'}"`)
+            : tr(`🚀 已启动工作流「${workflowToRun?.name || '当前工作流'}」`, `🚀 Workflow "${workflowToRun?.name || 'Workflow'}" started`),
+        );
+      }
       if (paidConfirmed && paid.length > 0) {
         const prev = readPaidAck()[roomId];
         writePaidAck(roomId, {
@@ -1763,13 +1946,22 @@ export const App: React.FC = () => {
   };
 
   const checkAndRunWorkflow = async (request: WorkflowRunRequest) => {
-    if (preflightBusy) return;
+    if (preflightBusy) {
+      flash(tr('正在运行前检查，请稍候…', 'Pre-run check in progress…'));
+      return;
+    }
     setPendingWorkflowRun(null);
     const report = await runWorkflowPreflight(false, request);
     if (report === undefined || !isCurrentWorkflow(request)) return;
     if (!report || report.level === 'error') {
       setPendingWorkflowRun(request);
       openWorkflowCanvas();
+      flash(
+        tr(
+          '运行前检查发现阻塞问题，已在右侧面板展示详情（修复或点「依然运行」）',
+          'Pre-run check found issues — inspect on the right or click Run anyway',
+        ),
+      );
       return;
     }
     if (report.level === 'ok') dismissWorkflowPreflight();
@@ -1777,11 +1969,27 @@ export const App: React.FC = () => {
   };
 
   const handleRunWorkflow = async (promptText?: string, dryRun = false) => {
-    if (!workflow || preflightBusy) return;
+    if (templateApplyPromiseRef.current) {
+      await templateApplyPromiseRef.current.catch(() => undefined);
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    }
+    const activeWf = latestWorkflowRef.current;
+    if (!activeWf) {
+      flash(tr('当前尚未加载工作流模板', 'No active workflow loaded'));
+      return;
+    }
+    if (preflightBusy) {
+      flash(tr('正在检查工作流配置，请稍候…', 'Checking workflow configuration…'));
+      return;
+    }
     const text = (promptText ?? input).trim();
-    const attachments = promptText === undefined ? pendingAttachments : [];
-    if (!text && attachments.length === 0) return;
-    const request = { workflow, roomId: activeRun?.id, repoPath, text, attachments };
+    const attachments = pendingAttachments;
+    if (!text && attachments.length === 0) {
+      focusMainComposer();
+      flash(tr('请先在输入框填写任务内容或添加附件，再点击「开始运行」', 'Enter a task or attach files first, then click Run'));
+      return;
+    }
+    const request = { workflow: activeWf, roomId: activeRoomId.current, repoPath, text, attachments };
     if (dryRun) {
       await handleSend('workflow', undefined, true, false, request);
     } else {
@@ -1896,21 +2104,107 @@ export const App: React.FC = () => {
     await saveWorkflowNode(updatedNode);
   };
 
+  const announcePreflightResult = (report: PreflightReport | null | undefined, fromFix = false) => {
+    if (!report) return;
+    if (report.level === 'ok') {
+      flash(
+        tr(
+          `✅ 检查全部通过！${report.nodes.length} 个步骤已就绪${pendingWorkflowRun ? '，可点「立即继续运行」' : ''}`,
+          `✅ All ${report.nodes.length} steps passed preflight and are ready to run`,
+        ),
+      );
+    } else if (fromFix && report.level === 'warn') {
+      flash(
+        tr(
+          '✅ 阻塞问题已解决（剩余项为提醒），现在可点「继续运行」启动工作流',
+          '✅ Blocking issues resolved — click Continue to start the workflow',
+        ),
+      );
+    }
+  };
+
   const handleSetWorkflowFallback = async (id: string, memberId: string) => {
     const node = workflow?.nodes.find((item) => item.id === id);
     if (!node || !workflowCanvas || preflightBusy) return;
     const saved = await saveWorkflowNode({ ...node, fallbackProviderId: memberId });
-    if (saved) await runWorkflowPreflight(false, { ...workflowCanvas, workflow: saved });
+    if (saved) {
+      setPendingWorkflowRun((prev) => (prev ? { ...prev, workflow: saved } : prev));
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const rep = await runWorkflowPreflight(false, { ...workflowCanvas, workflow: saved });
+      announcePreflightResult(rep, true);
+    }
+  };
+
+  const handleReplaceWorkflowMember = async (id: string, memberId: string) => {
+    const node = workflow?.nodes.find((item) => item.id === id);
+    if (!node || !workflowCanvas || preflightBusy) return;
+    const saved = await saveWorkflowNode({ ...node, providerId: memberId });
+    if (saved) {
+      setPendingWorkflowRun((prev) => (prev ? { ...prev, workflow: saved } : prev));
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const rep = await runWorkflowPreflight(false, { ...workflowCanvas, workflow: saved });
+      announcePreflightResult(rep, true);
+    }
+  };
+
+  const persistRepoPath = async (clean: string) => {
+    setRepoPath(clean);
+    setPendingWorkflowRun((prev) => (prev ? { ...prev, repoPath: clean } : prev));
+    const roomId = activeRoomId.current;
+    if (roomId) {
+      try {
+        const { run } = await api.updateRunRepoPath(roomId, clean);
+        setRuns((prev) => prev.map((r) => (r.id === run.id ? run : r)));
+        setActiveRun((prev) => (prev?.id === run.id ? run : prev));
+      } catch {
+        // local state already updated; ignore transient save errors
+      }
+    }
+  };
+
+  const handleFixWorkflowRepoPath = async (nextPath: string) => {
+    const clean = nextPath.trim();
+    if (!clean) return;
+    await persistRepoPath(clean);
+    flash(`已切换并保存工作区目录：${clean}`);
+    if (workflowCanvas) {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const rep = await runWorkflowPreflight(false, { ...workflowCanvas, repoPath: clean });
+      announcePreflightResult(rep, true);
+    }
+  };
+
+  const handlePickFolderForPreflight = async () => {
+    if (!window.desktopApi?.isDesktop) return;
+    const picked = await window.desktopApi.pickFolder(defaultRepoPath || repoPath);
+    if (picked) {
+      await handleFixWorkflowRepoPath(picked);
+    }
   };
 
   const handleSaveWorkflow = async (updatedWf: WorkflowDefinition, toastMsg?: string) => {
     await saveWorkflowOptimistic(updatedWf, toastMsg);
   };
 
+  const latestWorkflowRef = useRef<WorkflowDefinition | null>(workflow);
+  latestWorkflowRef.current = workflow;
+  const templateApplyPromiseRef = useRef<Promise<void> | null>(null);
+
   const handleApplyWorkflowTemplate = async (templateId: string) => {
-    const res = await api.applyWorkflowTemplate(templateId);
-    setWorkflow(res.workflow);
-    flash(`已切换工作流模板「${res.template.name}」`);
+    const task = (async () => {
+      const res = await api.applyWorkflowTemplate(templateId);
+      latestWorkflowRef.current = res.workflow;
+      setWorkflow(res.workflow);
+      flash(`已切换工作流模板「${res.template.name}」`);
+    })();
+    templateApplyPromiseRef.current = task;
+    try {
+      await task;
+    } finally {
+      if (templateApplyPromiseRef.current === task) {
+        templateApplyPromiseRef.current = null;
+      }
+    }
   };
 
   const handleAutoAssignWorkflowModels = async () => {
@@ -1980,7 +2274,6 @@ export const App: React.FC = () => {
       wfAiAbortRef.current.abort();
       wfAiAbortRef.current = null;
     }
-    setWfAiBusy(false);
     flash('已取消等待 AI 设计，可改选「本地规则秒生」或重新生成');
   };
 
@@ -1993,7 +2286,6 @@ export const App: React.FC = () => {
     const ac = new AbortController();
     wfAiAbortRef.current = ac;
     const chosenId = overrideGeneratorId ?? wfAiGeneratorId;
-    setWfAiBusy(true);
     try {
       const res = await api.generateWorkflow(
         {
@@ -2006,8 +2298,6 @@ export const App: React.FC = () => {
         ac.signal,
       );
       setWorkflow(res.workflow);
-      setWfAiPrompt('');
-      setShowWfAiGen(false);
       if (res.fallbackReason) {
         flash(`${res.fallbackReason}：${res.workflow.name}`);
       } else {
@@ -2020,16 +2310,20 @@ export const App: React.FC = () => {
       if (wfAiAbortRef.current === ac) {
         wfAiAbortRef.current = null;
       }
-      setWfAiBusy(false);
     }
   };
 
-  const handleSaveAsWorkflowTemplate = async (name: string, description: string) => {
-    if (!workflow) return;
+  const handleSaveAsWorkflowTemplate = async (
+    name: string,
+    description: string,
+    sourceWorkflow?: WorkflowDefinition,
+  ) => {
+    const wfToSave = sourceWorkflow || workflow;
+    if (!wfToSave) return;
     const res = await api.saveWorkflowTemplate({
       name,
       description,
-      workflow,
+      workflow: wfToSave,
     });
     setWorkflowTemplates(res.templates);
     setWorkflow(res.template.workflow);
@@ -2063,8 +2357,12 @@ export const App: React.FC = () => {
   };
 
   const handleCreateBlankCanvas = async () => {
-    const customCount = workflowTemplates.filter((t) => !t.builtin).length + 1;
-    const name = `新建画布 ${customCount}`;
+    const takenNames = new Set(workflowTemplates.map((t) => t.name));
+    let nextNum = Math.max(1, workflowTemplates.filter((t) => !t.builtin).length + 1);
+    while (takenNames.has(`新建画布 ${nextNum}`)) {
+      nextNum += 1;
+    }
+    const name = `新建画布 ${nextNum}`;
     const blankWorkflow: WorkflowDefinition = {
       id: `wf_blank_${Date.now().toString(36)}`,
       name,
@@ -2125,8 +2423,8 @@ export const App: React.FC = () => {
     if (!window.desktopApi?.isDesktop) return;
     const picked = await window.desktopApi.pickFolder(repoPath);
     if (picked) {
-      setRepoPath(picked);
-      flash(`已切换目录：${picked}`);
+      await persistRepoPath(picked);
+      flash(`已切换并保存目录：${picked}`);
     }
   };
 
@@ -2156,7 +2454,7 @@ export const App: React.FC = () => {
   const openWorkflowCanvas = useCallback(() => {
     setShowWorkspace(false);
     setShowProjectWorkspace(false);
-    setShowWorkflowPicker(false);
+    setShowSharedBrowser(false);
     setShowCanvas(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1180) {
       setSidebarCollapsed(true);
@@ -2167,7 +2465,7 @@ export const App: React.FC = () => {
   const openProjectWorkspace = useCallback(() => {
     setShowWorkspace(false);
     setShowCanvas(false);
-    setShowWorkflowPicker(false);
+    setShowSharedBrowser(false);
     setShowProjectWorkspace(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1180) {
       setSidebarCollapsed(true);
@@ -2175,9 +2473,23 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const toggleSharedBrowser = useCallback(() => {
+    setShowSharedBrowser((v) => {
+      const next = !v;
+      if (next) {
+        setShowWorkspace(false);
+        setShowCanvas(false);
+        setShowProjectWorkspace(false);
+        setCanvasFullscreen(false);
+      }
+      return next;
+    });
+  }, []);
+
   const closeRightSplitPane = useCallback(() => {
     setShowCanvas(false);
     setShowProjectWorkspace(false);
+    setShowSharedBrowser(false);
     setCanvasFullscreen(false);
     setSidebarCollapsed(false);
   }, []);
@@ -2264,16 +2576,16 @@ export const App: React.FC = () => {
   };
 
   const messages = activeRun?.messages || [];
-  const hasStreamingWakeMsg = useMemo(
-    () => messages.some((m) => m.status === 'streaming' && Boolean(m.wakePrompt)),
+  const hasStreamingMsg = useMemo(
+    () => messages.some((m) => m.role === 'assistant' && m.status === 'streaming'),
     [messages],
   );
   useEffect(() => {
-    if (!hasStreamingWakeMsg) return;
+    if (!hasStreamingMsg) return;
     setWakeNowTick(Date.now());
     const id = window.setInterval(() => setWakeNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasStreamingWakeMsg]);
+  }, [hasStreamingMsg]);
   const realMessages = messages.filter((m) => m.role !== 'system');
 
   // Who a message goes to when nobody is picked or @-mentioned:
@@ -2313,7 +2625,9 @@ export const App: React.FC = () => {
   const hasWorkflowActivity = Boolean(activeRun?.requirement);
   const totalConnectedCount = onlineAgents.length + readyProviders.length;
   const workingCount = activeMembers.filter((m) => m.presence === 'working').length;
-  const idleCount = activeMembers.filter((m) => m.presence === 'idle').length;
+  const readyIdleCount = activeMembers.filter((m) => m.presence === 'idle' && !m.needsWake).length;
+  const unmonitoredCount = activeMembers.filter((m) => m.presence === 'idle' && m.needsWake).length;
+  const readyLiveCount = workingCount + readyIdleCount;
   const offlineCount = sidebarMembers.filter((m) => m.presence === 'offline').length;
 
   // Mascot mood follows the room: approval > error > working > nobody online > listening > done > idle
@@ -2440,7 +2754,32 @@ export const App: React.FC = () => {
 
         {/* Single Unified Smooth Scroll Body (No fighting nested scrollbars!) */}
         <div className="studio-sidebar-scroll">
-          {/* Accordion 1: Workbench (expands to 01-06 list, collapses to sleek 6-icon quick dock) */}
+          {isSimpleMode ? (
+            <section className="sb-section">
+              <div className="studio-workbench-nav">
+                <button
+                  type="button"
+                  className={`wb-nav-btn ${showCanvas ? 'active' : ''}`}
+                  onClick={() => {
+                    if (showCanvas) closeRightSplitPane();
+                    else openWorkflowCanvas();
+                  }}
+                  title={tr('打开步骤式快捷工作流', 'Open simple step workflow')}
+                >
+                  <Layers size={13} />
+                  <span className="wb-nav-label">{tr('快捷工作流', 'Step Workflow')}</span>
+                  <span className="wb-nav-count">
+                    {workflow
+                      ? isEn
+                        ? `${workflow.nodes.length} steps`
+                        : `${workflow.nodes.length}步`
+                      : tr('步骤', 'Steps')}
+                  </span>
+                </button>
+              </div>
+            </section>
+          ) : (
+          /* Accordion 1: Workbench (expands to 01-06 list, collapses to sleek 6-icon quick dock) */
           <section className="sb-section">
             <div className="sb-section-head">
               <button
@@ -2458,7 +2797,6 @@ export const App: React.FC = () => {
                 </span>
                 <span>{tr('工作台', 'Workbench')}</span>
               </button>
-              <span className="sb-section-meta">06</span>
             </div>
 
             {sidebarSections.workbench ? (
@@ -2627,6 +2965,7 @@ export const App: React.FC = () => {
               </div>
             )}
           </section>
+          )}
 
           {/* Accordion 2: Sessions / Threads */}
           <section className="sb-section">
@@ -2729,22 +3068,24 @@ export const App: React.FC = () => {
                 <span>{tr('成员', 'Members')}</span>
                 {totalConnectedCount > 0 && (
                   <span className="sb-section-count">
-                    {isEn ? `${totalConnectedCount} online` : `${totalConnectedCount}在线`}
+                    {isEn ? `${readyLiveCount} ready` : `${readyLiveCount}就绪`}
                   </span>
                 )}
               </button>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                <button
-                  type="button"
-                  className="mini-icon-btn"
-                  title={tr(
-                    '会话日志与连接诊断',
-                    'Session Logs & Connection Diagnostics',
-                  )}
-                  onClick={() => setShowTroubleshoot(true)}
-                >
-                  <Wrench size={12} />
-                </button>
+                {!isSimpleMode && (
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    title={tr(
+                      '会话日志与连接诊断',
+                      'Session Logs & Connection Diagnostics',
+                    )}
+                    onClick={() => setShowTroubleshoot(true)}
+                  >
+                    <Wrench size={12} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="mini-icon-btn"
@@ -2764,7 +3105,7 @@ export const App: React.FC = () => {
                       key={m.id}
                       type="button"
                       className={`member-compact-btn ${selectedTargets.includes(m.id) ? 'active' : ''}`}
-                      title={`${m.name} (${m.listening ? tr('⚡ 监听待命', '⚡ Listening') : m.bridgeActive ? tr('📁 文件桥接', '📁 File-Bridge') : m.presence === 'working' ? tr('工作中', 'Working') : m.presence === 'offline' ? tr('离线', 'Offline') : tr('在线 · 空闲', 'Online · Idle')})`}
+                      title={`${m.name} (${m.listening ? tr('⚡ 监听待命', '⚡ Listening') : m.bridgeActive ? tr('📁 文件桥接', '📁 File-Bridge') : m.presence === 'working' ? tr('工作中', 'Working') : m.presence === 'offline' ? tr('离线', 'Offline') : m.needsWake ? tr('未监听 · 需唤醒', 'Not listening · Wake') : tr('就绪 · 可直连', 'Ready')})`}
                       onClick={() => {
                         if (m.presence !== 'offline') mentionMemberQuick(m.id, m.name);
                       }}
@@ -2791,10 +3132,18 @@ export const App: React.FC = () => {
                         {isEn ? `${workingCount} working` : `${workingCount} 工作中`}
                       </span>
                     )}
-                    <span className="status-sum-chip is-idle">
-                      <span className="presence-dot idle" />
-                      {isEn ? `${idleCount} idle` : `${idleCount} 空闲`}
-                    </span>
+                    {readyIdleCount > 0 && (
+                      <span className="status-sum-chip is-idle">
+                        <span className="presence-dot idle" />
+                        {isEn ? `${readyIdleCount} ready` : `${readyIdleCount} 就绪`}
+                      </span>
+                    )}
+                    {unmonitoredCount > 0 && (
+                      <span className="status-sum-chip is-standby">
+                        <span className="presence-dot standby" />
+                        {isEn ? `${unmonitoredCount} unmonitored` : `${unmonitoredCount} 未监听`}
+                      </span>
+                    )}
                     {offlineCount > 0 && (
                       <span className="status-sum-chip is-offline">
                         <span className="presence-dot offline" />
@@ -2842,7 +3191,16 @@ export const App: React.FC = () => {
                             ? tr('⚡ 监听待命', '⚡ Listening')
                             : m.bridgeActive
                               ? tr('📁 文件桥接', '📁 File-Bridge')
-                              : tr('在线 · 空闲', 'Online · Idle');
+                              : m.needsWake
+                                ? tr('未监听 · 需唤醒', 'Not listening')
+                                : tr('就绪 · 可直连', 'Ready');
+                      const dotClass = isWorking
+                        ? 'working'
+                        : isOffline
+                          ? 'offline'
+                          : m.needsWake
+                            ? 'standby'
+                            : 'idle';
                       const isExpanded = expandedMemberId === m.id;
                       const usageRec = memberUsage[m.id];
                       const q = usageRec?.quota;
@@ -2959,13 +3317,13 @@ export const App: React.FC = () => {
                               color={m.color}
                               size={24}
                               radius={7}
-                              status={isWorking ? 'busy' : isOffline ? 'off' : 'on'}
+                              status={isWorking ? 'busy' : isOffline || m.needsWake ? 'off' : 'on'}
                             />
                             <div className="studio-member-body">
                               <span className="studio-member-name">{m.name}</span>
                               <div className="studio-member-sub">
-                                <span className={`presence-text is-${m.presence}`}>
-                                  <span className={`presence-dot ${m.presence}`} />
+                                <span className={`presence-text is-${dotClass}`}>
+                                  <span className={`presence-dot ${dotClass}`} />
                                   {statusLabel}
                                 </span>
                                 {m.listening && !isWorking && (
@@ -3166,14 +3524,16 @@ export const App: React.FC = () => {
             <UserPlus size={14} />
             <span>{tr('邀请模型入群', 'Invite Agent')}</span>
           </button>
-          <button
-            type="button"
-            className="sidebar-ghost-btn"
-            onClick={() => setShowProviders(true)}
-          >
-            <Settings2 size={14} />
-            <span>{tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')}</span>
-          </button>
+          {!isSimpleMode && (
+            <button
+              type="button"
+              className="sidebar-ghost-btn"
+              onClick={() => setShowProviders(true)}
+            >
+              <Settings2 size={14} />
+              <span>{tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')}</span>
+            </button>
+          )}
           <button type="button" className="sidebar-ghost-btn" onClick={() => setGuideTab('start')}>
             <BookOpen size={14} />
             <span>{tr('使用说明与平台规则', 'Guide & Platform Rules')}</span>
@@ -3221,21 +3581,27 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <AmbientStage
-          compact={showCanvas || showProjectWorkspace}
-          reading={!isFreshRoom}
-          quietBottom={!isFreshRoom && showRinne}
-          eyeDocked={isFreshRoom}
-          mood={
-            rinneState === 'approval'
-              ? 'approval'
-              : rinneState === 'error'
-                ? 'error'
-                : rinneState === 'working'
-                  ? 'busy'
-                  : 'idle'
-          }
-        />
+        {skin === 'terminal' && (
+          <AmbientStage
+            compact={showCanvas || showProjectWorkspace}
+            reading={!isFreshRoom}
+            quietBottom={!isFreshRoom && showRinne}
+            eyeDocked={isFreshRoom}
+            mood={
+              rinneState === 'approval'
+                ? 'approval'
+                : rinneState === 'error'
+                  ? 'error'
+                  : rinneState === 'working'
+                    ? 'busy'
+                    : 'idle'
+            }
+          />
+        )}
+
+        {(isRunning || uploadingFiles || loadingWsFiles) && (
+          <div className="ap-activity-bar" role="progressbar" aria-label={tr('正在处理', 'Processing')} />
+        )}
 
         <header className="studio-topbar">
           <div className="studio-topbar-left">
@@ -3250,30 +3616,154 @@ export const App: React.FC = () => {
             <span className="studio-thread-heading">
               {activeRun?.title || '新协作会话'}
             </span>
-            <button
-              type="button"
-              className={`studio-repo-chip ${showProjectWorkspace ? 'active' : ''}`}
-              onClick={() => {
-                if (showProjectWorkspace) {
-                  closeRightSplitPane();
-                } else {
-                  openProjectWorkspace();
-                }
-              }}
-              title={`打开 / 收起工作区：${repoPath}`}
-            >
-              <FolderOpen size={12} />
-              <span>{repoPath.split(/[/\\]/).filter(Boolean).pop() || repoPath}</span>
-            </button>
+            {!isSimpleMode && (
+              <button
+                type="button"
+                className={`studio-repo-chip ${showProjectWorkspace ? 'active' : ''}`}
+                onClick={() => {
+                  if (showProjectWorkspace) {
+                    closeRightSplitPane();
+                  } else {
+                    openProjectWorkspace();
+                  }
+                }}
+                title={`打开 / 收起工作区：${repoPath}`}
+              >
+                <FolderOpen size={12} />
+                <span>{repoPath.split(/[/\\]/).filter(Boolean).pop() || repoPath}</span>
+              </button>
+            )}
           </div>
 
           <div className="studio-topbar-right">
+            {/* Group 0: Global Simple / Pro Mode Switch */}
+            <div
+              className="ap-mode-switch"
+              style={{ '--seg-idx': isSimpleMode ? 0 : 1 } as React.CSSProperties}
+              role="group"
+              aria-label={tr('工作模式切换', 'Mode Switch')}
+              title={tr('一键切换简洁模式（纯净群聊+步骤）与专业模式（自由流程图+完整工作台）', 'Switch between Simple Mode and Pro Studio')}
+            >
+              <span className="ap-seg-slider" aria-hidden="true" />
+              <button
+                type="button"
+                className={isSimpleMode ? 'active' : ''}
+                aria-pressed={isSimpleMode}
+                onClick={() => handleSwitchAppMode('simple')}
+              >
+                {tr('简洁', 'Simple')}
+              </button>
+              <button
+                type="button"
+                className={!isSimpleMode ? 'active' : ''}
+                aria-pressed={!isSimpleMode}
+                onClick={() => handleSwitchAppMode('pro')}
+              >
+                {tr('专业', 'Pro')}
+              </button>
+            </div>
+
+            <span className="ap-tb-sep" aria-hidden="true" />
+
+            {/* Group 1: Split Views (mutually exclusive) */}
+            {!isSimpleMode && (
+              <button
+                type="button"
+                className={`studio-canvas-toggle ${showProjectWorkspace ? 'active' : ''}`}
+                title={`${tr('打开 / 收起本地项目工作区', 'Toggle Local Workspace')}: ${repoPath}`}
+                onClick={() => {
+                  if (showProjectWorkspace) {
+                    closeRightSplitPane();
+                  } else {
+                    openProjectWorkspace();
+                  }
+                }}
+              >
+                <FolderOpen size={13} />
+                <span>{tr('工作区', 'Workspace')}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`studio-canvas-toggle ${showCanvas ? 'active' : ''}`}
+              title={
+                isSimpleMode
+                  ? tr('打开 / 收起步骤式工作流面板', 'Toggle Step Workflow Pane')
+                  : tr('打开 / 收起可视化工作流画布（支持分屏拖拽与全屏）', 'Toggle Visual Workflow Canvas')
+              }
+              onClick={() => {
+                if (showCanvas) {
+                  closeRightSplitPane();
+                } else {
+                  openWorkflowCanvas();
+                }
+              }}
+            >
+              <Layers size={13} />
+              <span>{isSimpleMode ? tr('步骤流', 'Steps') : tr('画布', 'Canvas')}</span>
+            </button>
+
+            {!isSimpleMode && window.desktopApi?.browser && (
+              <button
+                type="button"
+                className={`studio-canvas-toggle ${showSharedBrowser ? 'active' : ''}`}
+                title={tr('共用浏览器：你和成员看同一个网页，成员操作时你能看到、随时接手', 'Shared browser: you and the members see the same page')}
+                onClick={toggleSharedBrowser}
+              >
+                <Globe size={13} />
+                <span>{tr('浏览器', 'Browser')}</span>
+              </button>
+            )}
+
+            {!isSimpleMode && (
+              <button
+                type="button"
+                className={`studio-icon-btn ${showWorkspace ? 'active' : ''}`}
+                title={tr('任务进度、资料库与列表编排', 'Task Progress, Materials & List View')}
+                onClick={() => {
+                  setShowWorkspace((v) => {
+                    const next = !v;
+                    if (next) {
+                      setShowCanvas(false);
+                      setShowProjectWorkspace(false);
+                      setShowSharedBrowser(false);
+                      setCanvasFullscreen(false);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <PanelRight size={15} />
+              </button>
+            )}
+
+            <span className="ap-tb-sep" aria-hidden="true" />
+
+            {/* Group 2: Discreet Rinne Assistant */}
+            <button
+              type="button"
+              className={`studio-icon-btn ${rinneOpen ? 'active' : ''}`}
+              style={{ position: 'relative' }}
+              title={tr('打开 / 收起 Rinne 常驻助手', 'Toggle Rinne Assistant')}
+              aria-pressed={rinneOpen}
+              onClick={() => setRinneOpen((v) => !v)}
+            >
+              <Sparkles size={15} />
+              {rinneMissed > 0 && !rinneOpen && <span className="ap-rinne-dot" />}
+            </button>
+
+            <span className="ap-tb-sep" aria-hidden="true" />
+
+            {/* Group 3: Sliding Language Segmented Control, Theme Morph & Appearance Control Center */}
             <div
               className="studio-lang-switch"
+              style={{ '--seg-idx': locale === 'en' ? 1 : 0 } as React.CSSProperties}
               role="group"
               aria-label={tr('语言切换', 'Language Switch')}
               title={tr('切换界面语言（简体中文 / English）', 'Switch UI Language (简体中文 / English)')}
             >
+              <span className="ap-seg-slider" aria-hidden="true" />
               {LOCALE_OPTIONS.map((opt) => (
                 <button
                   key={opt.code}
@@ -3302,99 +3792,225 @@ export const App: React.FC = () => {
               }
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+              <span key={theme} className="ap-icon-morph">
+                {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+              </span>
             </button>
 
             <button
+              ref={appearanceTriggerRef}
               type="button"
-              className="studio-icon-btn"
-              title={`切换皮肤（当前：${SKINS.find((s) => s.id === skin)?.label}）`}
+              className={`studio-icon-btn ${showAppearanceMenu ? 'active' : ''}`}
+              title={tr('外观与显示设置', 'Appearance & Display')}
+              aria-expanded={showAppearanceMenu}
               onClick={() => {
-                const i = SKINS.findIndex((s) => s.id === skin);
-                const next = SKINS[(i + 1) % SKINS.length];
-                setSkin(next.id);
-                flash(`皮肤：${next.label}`);
+                closeAllComposerPopovers();
+                setShowAppearanceMenu((v) => !v);
               }}
             >
               <Palette size={15} />
             </button>
-
-            <button
-              type="button"
-              className={`studio-icon-btn ${showRinne ? 'active' : ''}`}
-              title={showRinne ? tr('隐藏看板娘', 'Hide Mascot Rinne') : tr('显示看板娘', 'Show Mascot Rinne')}
-              aria-pressed={showRinne}
-              onClick={() => {
-                setShowRinne((v) => !v);
-                flash(showRinne ? tr('看板娘已隐藏', 'Mascot hidden') : tr('看板娘已显示', 'Mascot shown'));
-              }}
-            >
-              {showRinne ? <UserRound size={15} /> : <UserRoundX size={15} />}
-            </button>
-
-            <button
-              type="button"
-              className={`studio-canvas-toggle ${showProjectWorkspace ? 'active' : ''}`}
-              title={`${tr('打开 / 收起本地项目工作区', 'Toggle Local Workspace')}: ${repoPath}`}
-              onClick={() => {
-                if (showProjectWorkspace) {
-                  closeRightSplitPane();
-                } else {
-                  openProjectWorkspace();
-                }
-              }}
-            >
-              <FolderOpen size={13} />
-              <span>{tr('工作区', 'Workspace')}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`studio-canvas-toggle ${showCanvas ? 'active' : ''}`}
-              title={tr('打开 / 收起可视化工作流画布（支持分屏拖拽与全屏）', 'Toggle Visual Workflow Canvas')}
-              onClick={() => {
-                if (showCanvas) {
-                  closeRightSplitPane();
-                } else {
-                  openWorkflowCanvas();
-                }
-              }}
-            >
-              <Layers size={13} />
-              <span>{tr('画布', 'Canvas')}</span>
-            </button>
-
-            {window.desktopApi?.browser && (
-              <button
-                type="button"
-                className={`studio-canvas-toggle ${showSharedBrowser ? 'active' : ''}`}
-                title={tr('共用浏览器：你和成员看同一个网页，成员操作时你能看到、随时接手', 'Shared browser: you and the members see the same page')}
-                onClick={() => setShowSharedBrowser((v) => !v)}
-              >
-                <Globe size={13} />
-                <span>{tr('浏览器', 'Browser')}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className={`studio-icon-btn ${showWorkspace ? 'active' : ''}`}
-              title={tr('任务进度、资料库与列表编排', 'Task Progress, Materials & List View')}
-              onClick={() => {
-                setShowWorkspace((v) => {
-                  const next = !v;
-                  if (next) {
-                    setShowCanvas(false);
-                    setShowProjectWorkspace(false);
-                    setCanvasFullscreen(false);
-                  }
-                  return next;
-                });
-              }}
-            >
-              <PanelRight size={15} />
-            </button>
           </div>
+
+          {showAppearanceMenu && (
+            <div
+              ref={appearanceMenuRef}
+              className="ap-ctrl-popover"
+              role="dialog"
+              aria-label={tr('外观设置', 'Appearance Settings')}
+            >
+              <div className="ap-ctrl-title">{tr('外观与显示', 'Appearance')}</div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('工作模式', 'Mode')}</span>
+                <div
+                  className="ap-ctrl-seg"
+                  style={{ '--seg-idx': isSimpleMode ? 0 : 1 } as React.CSSProperties}
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={isSimpleMode ? 'active' : ''}
+                    onClick={() => handleSwitchAppMode('simple')}
+                  >
+                    {tr('简洁', 'Simple')}
+                  </button>
+                  <button
+                    type="button"
+                    className={!isSimpleMode ? 'active' : ''}
+                    onClick={() => handleSwitchAppMode('pro')}
+                  >
+                    {tr('专业', 'Pro')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('明暗模式', 'Theme')}</span>
+                <div
+                  className="ap-ctrl-seg"
+                  style={{ '--seg-idx': theme === 'dark' ? 1 : 0 } as React.CSSProperties}
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={theme === 'light' ? 'active' : ''}
+                    onClick={() => setTheme('light')}
+                  >
+                    {tr('浅色', 'Light')}
+                  </button>
+                  <button
+                    type="button"
+                    className={theme === 'dark' ? 'active' : ''}
+                    onClick={() => setTheme('dark')}
+                  >
+                    {tr('深色', 'Dark')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('界面风格', 'Style')}</span>
+                <div
+                  className="ap-ctrl-seg"
+                  style={{ '--seg-idx': skin === 'terminal' ? 1 : 0 } as React.CSSProperties}
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  {SKINS.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={skin === s.id ? 'active' : ''}
+                      onClick={() => {
+                        if (skin !== s.id) {
+                          setSkin(s.id);
+                          flash(tr(`界面风格：${s.label}`, `Style: ${s.label}`));
+                        }
+                      }}
+                    >
+                      {s.id === 'apple' ? 'Apple' : tr('终端', 'CRT')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('字体风格', 'Font')}</span>
+                <div
+                  className="ap-ctrl-seg is-3way"
+                  style={
+                    {
+                      '--seg-idx': fontStyle === 'sans' ? 0 : fontStyle === 'serif' ? 1 : 2,
+                    } as React.CSSProperties
+                  }
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={fontStyle === 'sans' ? 'active' : ''}
+                    onClick={() => setFontStyle('sans')}
+                  >
+                    {tr('黑体', 'Sans')}
+                  </button>
+                  <button
+                    type="button"
+                    className={fontStyle === 'serif' ? 'active' : ''}
+                    onClick={() => setFontStyle('serif')}
+                  >
+                    {tr('衬线', 'Serif')}
+                  </button>
+                  <button
+                    type="button"
+                    className={fontStyle === 'mono' ? 'active' : ''}
+                    onClick={() => setFontStyle('mono')}
+                  >
+                    {tr('等宽', 'Mono')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('字号显示', 'Text Size')}</span>
+                <div
+                  className="ap-ctrl-seg is-3way"
+                  style={
+                    {
+                      '--seg-idx': textSize === 'compact' ? 0 : textSize === 'standard' ? 1 : 2,
+                    } as React.CSSProperties
+                  }
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={textSize === 'compact' ? 'active' : ''}
+                    onClick={() => setTextSize('compact')}
+                  >
+                    {tr('紧凑', 'Small')}
+                  </button>
+                  <button
+                    type="button"
+                    className={textSize === 'standard' ? 'active' : ''}
+                    onClick={() => setTextSize('standard')}
+                  >
+                    {tr('标准', 'Default')}
+                  </button>
+                  <button
+                    type="button"
+                    className={textSize === 'comfortable' ? 'active' : ''}
+                    onClick={() => setTextSize('comfortable')}
+                  >
+                    {tr('舒展', 'Large')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('回复展示', 'Replies')}</span>
+                <div
+                  className="ap-ctrl-seg"
+                  style={{ '--seg-idx': chatReplyCompact ? 0 : 1 } as React.CSSProperties}
+                >
+                  <span className="ap-seg-slider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={chatReplyCompact ? 'active' : ''}
+                    onClick={() => {
+                      setChatReplyCompact(true);
+                      flash(tr('长回复将先展示简洁摘要，点击可展开详情', 'Long replies now show a concise brief first'));
+                    }}
+                  >
+                    {tr('简洁摘要', 'Brief')}
+                  </button>
+                  <button
+                    type="button"
+                    className={!chatReplyCompact ? 'active' : ''}
+                    onClick={() => {
+                      setChatReplyCompact(false);
+                      flash(tr('回复将默认展开完整全文', 'Replies now expand in full by default'));
+                    }}
+                  >
+                    {tr('完整全文', 'Full')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ap-ctrl-row">
+                <span className="ap-ctrl-label">{tr('看板娘立绘', 'Mascot Portrait')}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showRinne}
+                  className={`pill-switch ${showRinne ? 'on' : ''}`}
+                  onClick={() => {
+                    setShowRinne((v) => !v);
+                    flash(showRinne ? tr('立绘已收起', 'Portrait hidden') : tr('立绘已显示', 'Portrait shown'));
+                  }}
+                >
+                  <span className="pill-switch-thumb" />
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
         {hasWorkflowActivity && workflow && activeRun && (
@@ -3424,7 +4040,7 @@ export const App: React.FC = () => {
 
         {/* Editorial Centered Conversation Feed */}
         <div className="studio-feed">
-          <div className="studio-feed-inner">
+          <div key={activeRun?.id || 'fresh'} className="studio-feed-inner ap-room-enter">
             {!isFreshRoom && (
               <header className="jr-running-head" aria-label={tr('当前会话', 'Current Session')}>
                 <span className="jr-rh-brand">{BRAND.title}</span>
@@ -3433,10 +4049,31 @@ export const App: React.FC = () => {
                 <span className="jr-rh-count">
                   {isEn ? `${realMessages.length} messages` : `${realMessages.length} 条消息`}
                 </span>
+                <button
+                  type="button"
+                  className={`jr-rh-brief-toggle ${chatReplyCompact ? 'is-active' : ''}`}
+                  title={
+                    chatReplyCompact
+                      ? tr('当前：真实聊天室风格（长回复先显示简洁版，点击展开详情）。点击切换为默认全文展开', 'Brief mode: long replies show a concise summary first. Click for full text')
+                      : tr('当前：默认完整展开。点击切换为聊天室简洁版（长回复折叠，点开看详情）', 'Full mode: replies show in full. Click for concise chatroom briefs')
+                  }
+                  onClick={() => {
+                    const next = !chatReplyCompact;
+                    setChatReplyCompact(next);
+                    flash(
+                      next
+                        ? tr('已切换为聊天室简洁版：长回复先看摘要，点「展开详情」看全文', 'Switched to concise chatroom briefs')
+                        : tr('已切换为完整全文模式', 'Switched to full reply display'),
+                    );
+                  }}
+                >
+                  {chatReplyCompact ? tr('简洁气泡', 'Brief') : tr('全文模式', 'Full')}
+                </button>
               </header>
             )}
             {isFreshRoom ? (
               <JournalCover
+                appMode={appMode}
                 showRinne={showRinne}
                 onTalkToRinne={() => setRinneOpen((v) => !v)}
                 rinneBadge={rinneMissed > 0 && !rinneOpen}
@@ -3608,7 +4245,12 @@ export const App: React.FC = () => {
                           </details>
                         )}
 
-                        <FoldableContent chars={msg.content.length} disabled={msg.status === 'error'}>
+                        <FoldableContent
+                          content={msg.content}
+                          compact={chatReplyCompact}
+                          streaming={msg.status === 'streaming'}
+                          disabled={msg.status === 'error'}
+                        >
                           <MarkdownView content={msg.content} />
                         </FoldableContent>
 
@@ -3724,10 +4366,16 @@ export const App: React.FC = () => {
                         <div className="studio-turn-actions">
                           <button
                             type="button"
-                            className="turn-action-btn"
+                            className={`turn-action-btn ${copiedId === msg.id ? 'is-copied' : ''}`}
                             onClick={() => void handleCopyMsg(msg)}
                           >
-                            <Copy size={12} />
+                            {copiedId === msg.id ? (
+                              <span className="ap-copy-check">
+                                <Check size={12} />
+                              </span>
+                            ) : (
+                              <Copy size={12} />
+                            )}
                             {copiedId === msg.id ? tr('已复制', 'Copied') : tr('复制', 'Copy')}
                           </button>
                           <button
@@ -3821,44 +4469,76 @@ export const App: React.FC = () => {
                             Boolean(liveAgent?.lastBridgeAt) ||
                             Boolean(msg.stageTitle?.includes('文件桥接'));
                           const createdMs = new Date(msg.createdAt).getTime();
+                          const liveNowMs = Math.max(wakeNowTick, createdMs);
                           const elapsedSec = Number.isFinite(createdMs)
-                            ? Math.max(0, (wakeNowTick - createdMs) / 1000)
+                            ? Math.max(0, (liveNowMs - createdMs) / 1000)
                             : 0;
+                          const elapsedWhole = Math.floor(elapsedSec);
+                          const elapsedLabel =
+                            elapsedWhole >= 60
+                              ? `${Math.floor(elapsedWhole / 60)}m ${elapsedWhole % 60}s`
+                              : `${elapsedWhole}s`;
                           const lastListenAgeSec = liveAgent?.lastListenAt
                             ? Math.max(
                                 0,
-                                (wakeNowTick - new Date(liveAgent.lastListenAt).getTime()) / 1000,
+                                (liveNowMs - new Date(liveAgent.lastListenAt).getTime()) / 1000,
                               )
                             : Infinity;
+                          const isClaimed =
+                            !msg.wakePrompt &&
+                            Boolean(
+                              msg.stageTitle?.includes('已接单') ||
+                                msg.logs.some((l) => l.includes('已接单') || l.includes('实时监听直达')),
+                            );
+                          const latestProgressLog = [...msg.logs]
+                            .reverse()
+                            .find(
+                              (l) =>
+                                l.trim() &&
+                                !l.startsWith('[上下文]') &&
+                                !l.startsWith('[按需待唤醒]') &&
+                                !l.startsWith('[实时监听直达]'),
+                            );
                           const inReconnectGrace =
-                            !isBridgeAgent && lastListenAgeSec < 120 && elapsedSec < 12;
+                            !isBridgeAgent && !isClaimed && lastListenAgeSec < 30 && elapsedSec < 8;
                           const showWakeHelper =
                             Boolean(msg.wakePrompt) && !isNowListening && !inReconnectGrace;
-                          const isStalledWaiting = !isBridgeAgent && elapsedSec >= 35;
+                          const isStalledClaimed =
+                            isClaimed && !isBridgeAgent && !latestProgressLog && elapsedSec >= 45;
+                          const isStalledWaiting =
+                            (!isClaimed && !isBridgeAgent && elapsedSec >= 25) || isStalledClaimed;
                           const canManualPaste = Boolean(liveAgent);
                           const wakeExpanded = Boolean(expandedWakeIds[msg.id]);
 
-                          const statusText = isStalledWaiting
-                            ? tr(
-                                '等待较久：可能成员端弹出了确认框，请切过去点允许，或点右侧跳过 / 手动粘贴回复',
-                                'Waiting long: check if the member popped a confirmation dialog, or skip / paste reply',
-                              )
-                            : isNowListening
-                              ? msg.logs.length > 0
-                                ? msg.logs[msg.logs.length - 1]
-                                : tr('已接单，正在生成回复…', 'Claimed — generating reply…')
-                              : inReconnectGrace
-                                ? tr('正在接单处理中…', 'Claiming task…')
+                          const statusText = latestProgressLog
+                            ? latestProgressLog
+                            : isStalledClaimed
+                              ? tr(
+                                  '已接单但超过 45s 无回复：对方可能卡在确认框，或后台 wait 脱离对话，可点右侧跳过 / 手动粘贴',
+                                  'Claimed with no reply for >45s: member may be stuck or detached — skip or paste manually',
+                                )
+                              : isClaimed
+                                ? tr('已接单，等待模型生成并回传…', 'Claimed — awaiting model reply…')
                                 : isBridgeAgent
                                   ? tr(
-                                      '等待本轮回复（粘贴问题后 1 秒自动回执）',
-                                      'Waiting for bridge reply (auto-ingests in 1s)',
+                                      '已写入本地桥接目录，等待回执…',
+                                      'Written to local bridge folder — awaiting reply…',
                                     )
-                                  : msg.wakePrompt
-                                    ? tr('任务已就绪，等待接单…', 'Task ready — awaiting claim…')
-                                    : msg.logs.length > 0
-                                      ? msg.logs[msg.logs.length - 1]
-                                      : tr('正在思考与生成…', 'Thinking & generating…');
+                                  : isStalledWaiting
+                                    ? tr(
+                                        '尚未接单：对方当前未在监听，请切去成员端唤醒或点右侧跳过 / 手动粘贴',
+                                        'Not claimed yet: member is not listening — wake it, skip, or paste manually',
+                                      )
+                                    : msg.wakePrompt
+                                      ? isNowListening
+                                        ? tr('已推送给待命成员，等待接单…', 'Pushed to listening member…')
+                                        : inReconnectGrace
+                                          ? tr('任务已入队，等待成员拉取…', 'Queued — waiting for member to pull…')
+                                          : tr(
+                                              '任务已入队，对方当前未监听（可点右侧复制指令）',
+                                              'Queued — member not listening (copy prompt on right)',
+                                            )
+                                      : tr('模型生成中…', 'Generating reply…');
 
                           return (
                             <div
@@ -3882,11 +4562,12 @@ export const App: React.FC = () => {
                                 </div>
 
                                 <div className="lpt-status">
-                                  <Loader2 size={12} className="spin" />
+                                  {!isStalledWaiting && <AppleSpinner size={13} />}
                                   <span className="lpt-status-text" title={statusText}>
                                     {statusText}
                                   </span>
-                                  <span className="lpt-elapsed">{Math.floor(elapsedSec)}s</span>
+                                  {!isStalledWaiting && <AppleTypingDots />}
+                                  <span className="lpt-elapsed">{elapsedLabel}</span>
                                 </div>
 
                                 <div className="lpt-actions">
@@ -4270,7 +4951,7 @@ export const App: React.FC = () => {
             <CollabBar runId={activeRun.id} collab={activeRun.collab} onRun={setActiveRun} />
           )}
           <div
-            className="studio-composer-card"
+            className={`studio-composer-card ${composerPulse ? 'is-focus-pulse' : ''}`}
             ref={composerCardRef}
             style={composerSize.w ? { maxWidth: composerSize.w } : undefined}
           >
@@ -4401,8 +5082,12 @@ export const App: React.FC = () => {
                     </div>
                     <div className="attach-ws-list">
                       {loadingWsFiles ? (
-                        <div className="attach-ws-empty">
-                          <Loader2 size={13} className="spin" /> {tr('扫描工作区文件...', 'Scanning workspace...')}
+                        <div className="ap-ws-loading">
+                          <div className="ap-ws-loading-head">
+                            <AppleSpinner size={12} />
+                            <span>{tr('扫描工作区文件...', 'Scanning workspace...')}</span>
+                          </div>
+                          <AppleSkeletonList rows={4} />
                         </div>
                       ) : wsFiles.length === 0 ? (
                         <div className="attach-ws-empty">{tr('未找到匹配文件', 'No matching files')}</div>
@@ -4709,316 +5394,6 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {showWorkflowPicker && workflow && (() => {
-              const catTabs: Array<{
-                key: 'all' | 'dev' | 'review' | 'brainstorm' | 'writing' | 'custom';
-                label: string;
-              }> = [
-                { key: 'all', label: tr('全部', 'All') },
-                { key: 'review', label: tr('评审', 'Review') },
-                { key: 'dev', label: tr('研发', 'Dev') },
-                { key: 'brainstorm', label: tr('脑暴', 'Brainstorm') },
-                { key: 'writing', label: tr('写作', 'Writing') },
-                { key: 'custom', label: tr('自定义', 'Custom') },
-              ];
-              const filteredTemplates = workflowTemplates.filter((tpl) => {
-                if (wfCategoryFilter === 'all') return true;
-                if (wfCategoryFilter === 'custom') return !tpl.builtin;
-                return tpl.category === wfCategoryFilter;
-              });
-              const depKeyCounts = new Map<string, number>();
-              for (const n of workflow.nodes) {
-                if (n.kind === 'human_input' || n.enabled === false) continue;
-                const k = (n.dependsOn || []).slice().sort().join(',');
-                if (k) depKeyCounts.set(k, (depKeyCounts.get(k) || 0) + 1);
-              }
-              const onlineIdSet = new Set(activeMemberIds);
-              const fallbackProviders = combinedProviders.filter((p) => !onlineIdSet.has(p.id));
-
-              return (
-                <div className="wf-picker-popover">
-                  <div className="thinking-popover-head">
-                    <span>{tr('工作流模板与成员指派', 'Workflow Templates & Assignments')}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        className={`quick-ext-manage-link ${showWfAiGen ? 'active' : ''}`}
-                        onClick={() => setShowWfAiGen((v) => !v)}
-                        title={tr('输入一句话让 AI 生成或修改当前工作流模板', 'Describe a workflow in one line to generate or edit it with AI')}
-                      >
-                        <Sparkles size={11} />
-                        <span>{tr('AI 生成', 'AI Build')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="quick-ext-manage-link"
-                        onClick={() => void handleCreateBlankCanvas()}
-                        title={tr('新建一个空白工作流画布从零编排', 'Create a blank workflow canvas from scratch')}
-                      >
-                        <Plus size={11} />
-                        <span>{tr('新建画布', 'New Canvas')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="quick-ext-manage-link"
-                        onClick={openWorkflowCanvas}
-                      >
-                        {tr('画布编排 →', 'Open Canvas →')}
-                      </button>
-                      <button
-                        type="button"
-                        className="mini-icon-btn"
-                        onClick={() => setShowWorkflowPicker(false)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-
-                  {showWfAiGen && (
-                    <div className="wf-ai-inline-bar">
-                      <select
-                        className="input wf-ai-gen-select"
-                        title={tr('选择负责设计工作流的 AI 模型或成员', 'Select which AI model or online member designs the workflow')}
-                        value={wfAiGeneratorId}
-                        disabled={wfAiBusy}
-                        onChange={(e) => handleChangeWfAiGeneratorId(e.target.value)}
-                      >
-                        <option value="auto">{tr('✨ 自动选择 AI', '✨ Auto Select AI')}</option>
-                        {wfAiGeneratorOptions.some((o) => o.group === 'agent') && (
-                          <optgroup label={tr('在线成员（实时调用）', 'Online Members (Live)')}>
-                            {wfAiGeneratorOptions
-                              .filter((o) => o.group === 'agent')
-                              .map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.label}
-                                </option>
-                              ))}
-                          </optgroup>
-                        )}
-                        {wfAiGeneratorOptions.some((o) => o.group === 'api') && (
-                          <optgroup label={tr('模型池 API', 'Model Pool API')}>
-                            {wfAiGeneratorOptions
-                              .filter((o) => o.group === 'api')
-                              .map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.label}
-                                </option>
-                              ))}
-                          </optgroup>
-                        )}
-                        <option value="local">{tr('⚡ 本地秒生（0 消耗）', '⚡ Local Instant (0 tokens)')}</option>
-                      </select>
-                      <input
-                        className="input"
-                        style={{ flex: 1, minWidth: 120, padding: '5px 8px', fontSize: 12 }}
-                        autoFocus
-                        placeholder={tr(
-                          '一句话描述流程，如：3模型短视频脚本策划流，最后加人工拍板',
-                          'Describe workflow, e.g. 3-model video script pipeline with human approval',
-                        )}
-                        value={wfAiPrompt}
-                        disabled={wfAiBusy}
-                        onChange={(e) => setWfAiPrompt(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !wfAiBusy && wfAiPrompt.trim()) {
-                            void handleGenerateWorkflowFromPrompt(wfAiPrompt);
-                          }
-                        }}
-                      />
-                      {wfAiBusy ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0 }}
-                          title={tr('若成员端弹出了确认框，可先切去点允许，或点此立即取消等待', 'Approve the dialog in the agent window or cancel waiting')}
-                          onClick={handleCancelWorkflowGenerate}
-                        >
-                          <Loader2 size={12} className="spin" />
-                          {tr('取消等待', 'Cancel')}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-ink btn-sm"
-                          style={{ flexShrink: 0 }}
-                          disabled={!wfAiPrompt.trim()}
-                          onClick={() => void handleGenerateWorkflowFromPrompt(wfAiPrompt)}
-                        >
-                          <Sparkles size={12} />
-                          {tr('生成', 'Build')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Category Filter Tabs */}
-                  <div className="wf-cat-tabs">
-                    {catTabs.map((ct) => (
-                      <button
-                        key={ct.key}
-                        type="button"
-                        className={`wf-cat-tab ${wfCategoryFilter === ct.key ? 'active' : ''}`}
-                        onClick={() => setWfCategoryFilter(ct.key)}
-                      >
-                        {ct.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Categorized 2-Column Template Cards */}
-                  <div className="wf-tpl-card-grid">
-                    {filteredTemplates.length === 0 ? (
-                      <div className="wf-tpl-empty">
-                        {tr(
-                          '当前分类暂无模板，可点右上角「AI 生成」或去画布另存自定义模板。',
-                          'No templates in this category yet. Click "AI Build" or save a custom template from Canvas.',
-                        )}
-                      </div>
-                    ) : (
-                      filteredTemplates.map((tpl) => {
-                        const isActive = workflow.id === tpl.id;
-                        return (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            className={`wf-tpl-card ${isActive ? 'active' : ''}`}
-                            onClick={() => void handleApplyWorkflowTemplate(tpl.id)}
-                            title={tpl.description}
-                          >
-                            <div className="wf-tpl-card-head">
-                              <span className="wf-tpl-card-name">{tpl.name}</span>
-                              <span className="wf-picker-steps">
-                                {tr(`${tpl.workflow.nodes.length}步`, `${tpl.workflow.nodes.length} steps`)}
-                              </span>
-                            </div>
-                            <div className="wf-tpl-card-desc">{tpl.description}</div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Per-Node Model Assignment & Skip Toggle */}
-                  <div className="wf-nodes-toolbar">
-                    <span className="wf-nodes-toolbar-title">
-                      {workflow.name} · {tr('勾选启停或指派模型', 'Toggle steps or assign models')}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                      title={tr(
-                        '自动把当前在线成员轮换分配到各步骤（并行分支自动错开不同模型）',
-                        'Auto-assign online members across steps (parallel branches get distinct models)',
-                      )}
-                      onClick={() => void handleAutoAssignWorkflowModels()}
-                    >
-                      <Sparkles size={11} />
-                      {tr('一键分配在线模型', 'Auto-Assign Online')}
-                    </button>
-                  </div>
-
-                  <div className="wf-picker-nodes">
-                    {workflow.nodes
-                      .filter((n) => n.kind !== 'human_input')
-                      .map((node, idx) => {
-                        const isEnabled = node.enabled !== false;
-                        const isGate = node.kind === 'human_gate';
-                        const isShell = node.kind === 'shell';
-                        const isNonModel =
-                          isGate ||
-                          isShell ||
-                          node.kind === 'condition' ||
-                          node.kind === 'file_read' ||
-                          node.kind === 'file_write' ||
-                          node.kind === 'http' ||
-                          node.kind === 'delay';
-                        const depKey = (node.dependsOn || []).slice().sort().join(',');
-                        const isParallel = isEnabled && Boolean(depKey) && (depKeyCounts.get(depKey) || 0) >= 2;
-                        return (
-                          <div
-                            key={node.id}
-                            className={`wf-picker-node-row ${isEnabled ? '' : 'is-disabled'}`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isEnabled}
-                              title={isEnabled ? tr('取消勾选跳过此步骤', 'Uncheck to skip step') : tr('勾选启用此步骤', 'Check to enable step')}
-                              onChange={(e) =>
-                                void handleSaveNode({ ...node, enabled: e.target.checked })
-                              }
-                            />
-                            <span className="wf-picker-node-idx">{idx + 1}</span>
-                            <span className="wf-picker-node-title" title={node.subtitle}>
-                              {node.title}
-                            </span>
-                            {isParallel && <span className="wf-parallel-tag">{tr('并行', 'Parallel')}</span>}
-                            {isGate ? (
-                              <span className="sf-human-tag">{tr('人工拍板', 'Approval')}</span>
-                            ) : isShell ? (
-                              <span className="sf-human-tag">{tr('命令自检', 'Shell')}</span>
-                            ) : isNonModel ? (
-                              <span className="sf-human-tag">{node.kind}</span>
-                            ) : (
-                              <select
-                                className={`sf-model-select ${!node.providerId ? 'is-unassigned' : ''}`}
-                                style={{ maxWidth: 152 }}
-                                disabled={!isEnabled}
-                                value={node.providerId || ''}
-                                onChange={(e) =>
-                                  void handleSaveNode({ ...node, providerId: e.target.value })
-                                }
-                              >
-                                <option value="">{tr('选择模型（自动）', 'Auto Model')}</option>
-                                {activeMembers.length > 0 && (
-                                  <optgroup label={tr('当前在线成员', 'Online Members')}>
-                                    {activeMembers.map((m) => (
-                                      <option key={m.id} value={m.id}>
-                                        {m.name}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                                {fallbackProviders.length > 0 && (
-                                  <optgroup label={tr('其他模型池', 'Other Pool Models')}>
-                                    {fallbackProviders.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.shortName}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                              </select>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-
-                  <div className="wf-picker-foot">
-                    <span className="wf-picker-hint">
-                      {input.trim() || pendingAttachments.length > 0
-                        ? tr('就绪：点击右侧按钮立刻按此模板执行', 'Ready: click the button to launch this workflow')
-                        : tr('请先在下方聊天框输入任务需求', 'Enter your task in the composer below first')}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-ink btn-sm"
-                      disabled={preflightBusy !== null || (!input.trim() && pendingAttachments.length === 0)}
-                      onClick={() => {
-                        setShowWorkflowPicker(false);
-                        void handleRunWorkflow();
-                      }}
-                    >
-                      <Play size={11} />
-                      {tr('按此模板启动', 'Run Template')}
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-
             {showThinkingMenu && activeMembers.length > 0 && (
               <div className="thinking-popover">
                 <div className="thinking-popover-head">
@@ -5157,6 +5532,334 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {showComposerWfMenu && (() => {
+              const q = composerWfQuery.trim().toLowerCase();
+              const filtered = q
+                ? workflowTemplates.filter(
+                    (t) =>
+                      t.name.toLowerCase().includes(q) ||
+                      (t.description || '').toLowerCase().includes(q),
+                  )
+                : workflowTemplates;
+              const customList = filtered.filter((t) => !t.builtin);
+              const builtinList = filtered.filter((t) => t.builtin);
+              const activeStepCount = workflow
+                ? workflow.nodes.filter((n) => n.kind !== 'human_input' && n.enabled !== false).length
+                : 0;
+              const hasTaskPayload = Boolean(input.trim() || pendingAttachments.length > 0);
+              const renderTplRow = (tpl: WorkflowPresetTemplate) => {
+                const isActive = workflow?.id === tpl.id;
+                const stepsCount = tpl.workflow.nodes.filter(
+                  (n) => n.kind !== 'human_input' && n.enabled !== false,
+                ).length;
+                const confirmingDel = composerWfConfirmDelId === tpl.id;
+                return (
+                  <div
+                    key={tpl.id}
+                    className={`cwf-item ${isActive ? 'is-active' : ''}`}
+                    onClick={() => {
+                      if (confirmingDel) return;
+                      void handleApplyWorkflowTemplate(tpl.id);
+                    }}
+                    title={tpl.description || tpl.name}
+                  >
+                    <div className="cwf-item-main">
+                      <span className={`cwf-item-check ${isActive ? 'is-active' : ''}`}>
+                        {isActive ? <Check size={12} /> : <GitBranch size={11} />}
+                      </span>
+                      <div className="cwf-item-text">
+                        <div className="cwf-item-title-row">
+                          <span className="cwf-item-name">{tpl.name}</span>
+                          {tpl.builtin && <span className="cwf-badge">{tr('内置', 'Built-in')}</span>}
+                        </div>
+                        {tpl.description && <span className="cwf-item-desc">{tpl.description}</span>}
+                      </div>
+                    </div>
+                    <div className="cwf-item-right" onClick={(e) => e.stopPropagation()}>
+                      <span className="cwf-step-pill">{stepsCount} {tr('步', 'steps')}</span>
+                      {tpl.builtin ? (
+                        <button
+                          type="button"
+                          className="cwf-row-icon-btn"
+                          title={tr('复制为可编辑自定义工作流', 'Duplicate as editable custom workflow')}
+                          onClick={() => {
+                            void handleSaveAsWorkflowTemplate(
+                              `${tpl.name}（副本）`,
+                              tpl.description || '',
+                              tpl.workflow,
+                            );
+                          }}
+                        >
+                          <Copy size={12} />
+                        </button>
+                      ) : confirmingDel ? (
+                        <div className="cwf-del-confirm">
+                          <button
+                            type="button"
+                            className="cwf-del-yes"
+                            onClick={() => {
+                              setComposerWfConfirmDelId(null);
+                              void handleDeleteWorkflowTemplate(tpl.id);
+                            }}
+                          >
+                            {tr('确认', 'Delete')}
+                          </button>
+                          <button
+                            type="button"
+                            className="cwf-del-no"
+                            onClick={() => setComposerWfConfirmDelId(null)}
+                          >
+                            {tr('取消', 'Cancel')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cwf-row-icon-btn is-danger"
+                          title={tr('删除此自定义工作流', 'Delete custom workflow')}
+                          onClick={() => setComposerWfConfirmDelId(tpl.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
+                <div className="composer-wf-popover">
+                  <div className="cwf-head">
+                    <div className="cwf-head-title">
+                      <GitBranch size={14} />
+                      <span>{isSimpleMode ? tr('步骤流快捷面板', 'Steps Quick Menu') : tr('工作流快捷面板', 'Workflow Quick Menu')}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      onClick={() => {
+                        setShowComposerWfMenu(false);
+                        setComposerWfConfirmDelId(null);
+                      }}
+                      title={tr('关闭', 'Close')}
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  {/* Active workflow & immediate Run CTA */}
+                  <div className="cwf-current-card">
+                    <div className="cwf-current-info">
+                      <div className="cwf-current-eyebrow">
+                        <span>{tr('当前工作流', 'Active workflow')}</span>
+                        <span className="cwf-step-pill">{activeStepCount} {tr('步', 'steps')}</span>
+                        {pendingAttachments.length > 0 && (
+                          <span className="cwf-att-pill">
+                            <Paperclip size={10} />
+                            {pendingAttachments.length}
+                          </span>
+                        )}
+                      </div>
+                      <div className="cwf-current-name">{workflow?.name || tr('未命名工作流', 'Untitled')}</div>
+                    </div>
+                    <div className="cwf-current-btns">
+                      {!isSimpleMode && hasTaskPayload && (
+                        <button
+                          type="button"
+                          className="cwf-dry-btn"
+                          disabled={Boolean(preflightBusy)}
+                          title={tr('演练预跑（不调用真实模型，仅验证步骤链路）', 'Dry-run to verify graph without calling models')}
+                          onClick={() => {
+                            setShowComposerWfMenu(false);
+                            void handleRunWorkflow(undefined, true);
+                          }}
+                        >
+                          <Clock size={12} />
+                          <span>{tr('演练', 'Dry-run')}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`cwf-run-btn ${hasTaskPayload ? '' : 'is-needs-input'}`}
+                        disabled={Boolean(preflightBusy)}
+                        onClick={() => {
+                          if (!hasTaskPayload) {
+                            setShowComposerWfMenu(false);
+                            focusMainComposer();
+                            flash(tr('请先在输入框输入任务或上传附件，再运行工作流', 'Enter a task or attach files first to run the workflow'));
+                            return;
+                          }
+                          setShowComposerWfMenu(false);
+                          void handleRunWorkflow();
+                        }}
+                      >
+                        <Play size={12} fill="currentColor" />
+                        <span>{preflightBusy ? tr('检查中…', 'Checking…') : tr('开始运行', 'Run')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick workflow utility actions */}
+                  <div className="cwf-actions">
+                    <button
+                      type="button"
+                      className={`cwf-action-btn ${showCanvas ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setShowComposerWfMenu(false);
+                        if (showCanvas) closeRightSplitPane();
+                        else openWorkflowCanvas();
+                      }}
+                    >
+                      <Layers size={13} />
+                      <span>
+                        {showCanvas
+                          ? isSimpleMode
+                            ? tr('收起步骤', 'Hide Steps')
+                            : tr('收起画布', 'Hide Canvas')
+                          : isSimpleMode
+                            ? tr('编辑步骤', 'Edit Steps')
+                            : tr('打开画布', 'Open Canvas')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="cwf-action-btn"
+                      disabled={activeMemberIds.length === 0}
+                      title={
+                        activeMemberIds.length > 0
+                          ? tr(`按当前 ${activeMemberIds.length} 位在线成员自动分配步骤模型`, `Auto-assign ${activeMemberIds.length} online models to steps`)
+                          : tr('暂无在线成员可分配', 'No online models available')
+                      }
+                      onClick={() => void handleAutoAssignWorkflowModels()}
+                    >
+                      <Zap size={13} />
+                      <span>{tr('自动配模型', 'Auto-assign')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="cwf-action-btn"
+                      onClick={() => {
+                        setShowComposerWfMenu(false);
+                        void handleCreateBlankCanvas();
+                      }}
+                    >
+                      <Plus size={13} />
+                      <span>{tr('新建空白', 'New Blank')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`cwf-action-btn ${composerWfAiOpen ? 'is-active' : ''}`}
+                      onClick={() => setComposerWfAiOpen((v) => !v)}
+                    >
+                      <Sparkles size={13} />
+                      <span>{tr('AI 生成', 'AI Build')}</span>
+                    </button>
+                  </div>
+
+                  {/* Inline 1-sentence AI workflow generator */}
+                  {composerWfAiOpen && (
+                    <div className="cwf-ai-box">
+                      <input
+                        type="text"
+                        className="cwf-ai-input"
+                        placeholder={tr('一句话描述流程，如：双模型起草 → 互评 → 人工拍板', 'Describe a workflow, e.g. Draft → Review → Human Gate')}
+                        value={composerWfAiPrompt}
+                        disabled={composerWfAiBusy}
+                        onChange={(e) => setComposerWfAiPrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && composerWfAiPrompt.trim() && !composerWfAiBusy) {
+                            e.preventDefault();
+                            setComposerWfAiBusy(true);
+                            void handleGenerateWorkflowFromPrompt(composerWfAiPrompt).finally(() => {
+                              setComposerWfAiBusy(false);
+                              setComposerWfAiPrompt('');
+                              setComposerWfAiOpen(false);
+                            });
+                          }
+                        }}
+                      />
+                      {composerWfAiBusy ? (
+                        <button
+                          type="button"
+                          className="cwf-ai-go is-cancel"
+                          onClick={() => {
+                            handleCancelWorkflowGenerate();
+                            setComposerWfAiBusy(false);
+                          }}
+                        >
+                          <AppleSpinner size={11} />
+                          <span>{tr('取消', 'Stop')}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cwf-ai-go"
+                          disabled={!composerWfAiPrompt.trim()}
+                          onClick={() => {
+                            if (!composerWfAiPrompt.trim()) return;
+                            setComposerWfAiBusy(true);
+                            void handleGenerateWorkflowFromPrompt(composerWfAiPrompt).finally(() => {
+                              setComposerWfAiBusy(false);
+                              setComposerWfAiPrompt('');
+                              setComposerWfAiOpen(false);
+                            });
+                          }}
+                        >
+                          <Sparkles size={11} />
+                          <span>{tr('生成', 'Build')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Existing workflows list */}
+                  <div className="cwf-list-section">
+                    <div className="cwf-list-head">
+                      <span>{tr(`已有工作流 (${workflowTemplates.length})`, `Workflows (${workflowTemplates.length})`)}</span>
+                      {workflowTemplates.length > 4 && (
+                        <div className="cwf-search-wrap">
+                          <Search size={11} />
+                          <input
+                            type="text"
+                            className="cwf-search-input"
+                            placeholder={tr('搜索模板…', 'Filter…')}
+                            value={composerWfQuery}
+                            onChange={(e) => setComposerWfQuery(e.target.value)}
+                          />
+                          {composerWfQuery && (
+                            <button
+                              type="button"
+                              className="cwf-search-clear"
+                              onClick={() => setComposerWfQuery('')}
+                            >
+                              <X size={10} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="cwf-list">
+                      {customList.length > 0 && (
+                        <>
+                          <div className="cwf-group-label">{tr('我的自定义', 'Custom')}</div>
+                          {customList.map(renderTplRow)}
+                        </>
+                      )}
+                      {builtinList.length > 0 && (
+                        <>
+                          <div className="cwf-group-label">{tr('系统内置模板', 'Built-in Templates')}</div>
+                          {builtinList.map(renderTplRow)}
+                        </>
+                      )}
+                      {customList.length === 0 && builtinList.length === 0 && (
+                        <div className="cwf-empty">{tr('没有匹配的工作流', 'No matching workflows')}</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {pendingAttachments.length > 0 && (
               <div className="composer-attachments">
                 {pendingAttachments.map((att) => {
@@ -5201,10 +5904,17 @@ export const App: React.FC = () => {
               className="studio-textarea"
               rows={2}
               style={composerSize.h ? { height: composerSize.h } : undefined}
-              placeholder={tr(
-                '输入 @ 点名模型，输入 / 唤起技能，点击左下角 + 或拖拽上传附件',
-                'Type @ to mention models, / for skills, click + or drop files to attach',
-              )}
+              placeholder={
+                showCanvas
+                  ? tr(
+                      '输入任务或上传附件：回车群聊，或点右侧「开始运行」按工作流执行',
+                      'Type task or attach files: Enter to chat, or click Run on the right for workflow',
+                    )
+                  : tr(
+                      '输入 @ 点名模型，输入 / 唤起技能，点击左下角 + 或拖拽上传附件',
+                      'Type @ to mention models, / for skills, click + or drop files to attach',
+                    )
+              }
               value={input}
               onPaste={(e) => {
                 const files = e.clipboardData?.files;
@@ -5289,14 +5999,10 @@ export const App: React.FC = () => {
                   type="button"
                   className={`composer-plus-btn ${attachMenuMode !== 'closed' ? 'active' : ''}`}
                   disabled={uploadingFiles}
-                  onClick={() => {
-                    setAttachMenuMode((m) => (m === 'closed' ? 'menu' : 'closed'));
-                    setShowQuickExtMenu(false);
-                    setShowThinkingMenu(false);
-                  }}
-                  title="添加附件：上传文件/图片、引用工作区文件或粘贴代码片段"
+                  onClick={() => toggleComposerPopover('attach')}
+                  title={tr('添加附件：上传文件/图片、引用工作区文件或粘贴代码片段', 'Attach files, workspace code, or text snippets')}
                 >
-                  {uploadingFiles ? <Loader2 size={14} className="spin" /> : <Plus size={15} />}
+                  {uploadingFiles ? <AppleSpinner size={14} /> : <Plus size={15} />}
                 </button>
                 {totalConnectedCount === 0 ? (
                   <button
@@ -5337,8 +6043,8 @@ export const App: React.FC = () => {
                             active
                               ? tr(`${m.name}（已点名 · 再点一次取消 @${m.name}）`, `${m.name} (mentioned — click to remove)`)
                               : tr(
-                                  `${m.name}（${isWorking ? '工作中' : '在线 · 空闲'} · 点击在聊天框插入 @${m.name}）`,
-                                  `${m.name} (${isWorking ? 'Working' : 'Idle'} — click to insert @${m.name})`,
+                                  `${m.name}（${isWorking ? '工作中' : m.listening ? '⚡ 监听待命' : m.needsWake ? '未监听 · 需唤醒' : '就绪 · 可直连'} · 点击在聊天框插入 @${m.name}）`,
+                                  `${m.name} (${isWorking ? 'Working' : m.listening ? 'Listening' : m.needsWake ? 'Not listening' : 'Ready'} — click to insert @${m.name})`,
                                 )
                           }
                         >
@@ -5355,8 +6061,10 @@ export const App: React.FC = () => {
                               <span className="presence-dot working" />
                               {tr('工作中', 'Working')}
                             </span>
+                          ) : m.needsWake ? (
+                            <span className="presence-dot standby" title={tr('未监听 · 需唤醒', 'Not listening · Wake')} />
                           ) : (
-                            <span className="presence-dot idle" title={tr('在线 · 空闲', 'Online · Idle')} />
+                            <span className="presence-dot idle" title={m.listening ? tr('⚡ 监听待命', '⚡ Listening') : tr('就绪 · 可直连', 'Ready')} />
                           )}
                         </button>
                       );
@@ -5372,35 +6080,25 @@ export const App: React.FC = () => {
               </div>
 
               <div className="studio-send-group">
-                <button
-                  type="button"
-                  className={`workflow-pill-btn ${showQuickExtMenu ? 'active' : ''}`}
-                  onClick={() => {
-                    setShowQuickExtMenu((v) => !v);
-                    setShowThinkingMenu(false);
-                    setShowRelayMenu(false);
-                    setShowWorkflowPicker(false);
-                    setAttachMenuMode('closed');
-                  }}
-                  title={tr(
-                    '随手调用技能、运行插件或开关全局资料注入（也可在输入框打 / 唤起）',
-                    'Run skills, plugins, or toggle global context (or type /)',
-                  )}
-                >
-                  <Blocks size={13} />
-                  <span>{tr('扩展', 'Tools')}</span>
-                </button>
-                {activeMembers.length > 0 && (
+                {!isSimpleMode && (
+                  <button
+                    type="button"
+                    className={`workflow-pill-btn ${showQuickExtMenu ? 'active' : ''}`}
+                    onClick={() => toggleComposerPopover('ext')}
+                    title={tr(
+                      '随手调用技能、运行插件或开关全局资料注入（也可在输入框打 / 唤起）',
+                      'Run skills, plugins, or toggle global context (or type /)',
+                    )}
+                  >
+                    <Blocks size={13} />
+                    <span>{tr('扩展', 'Tools')}</span>
+                  </button>
+                )}
+                {!isSimpleMode && activeMembers.length > 0 && (
                   <button
                     type="button"
                     className={`workflow-pill-btn ${showThinkingMenu ? 'active' : ''}`}
-                    onClick={() => {
-                      setShowThinkingMenu((v) => !v);
-                      setShowQuickExtMenu(false);
-                      setShowRelayMenu(false);
-                      setShowWorkflowPicker(false);
-                      setAttachMenuMode('closed');
-                    }}
+                    onClick={() => toggleComposerPopover('thinking')}
                     title={tr('快捷调节各个模型的思考深度', 'Adjust reasoning effort per model')}
                   >
                     <Brain size={13} />
@@ -5410,13 +6108,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className={`workflow-pill-btn relay-pill-btn ${showRelayMenu ? 'active' : ''} ${autoRelayRounds === -1 ? 'is-infinite' : autoRelayRounds > 0 ? 'is-enabled' : ''}`}
-                  onClick={() => {
-                    setShowRelayMenu((v) => !v);
-                    setShowQuickExtMenu(false);
-                    setShowThinkingMenu(false);
-                    setShowWorkflowPicker(false);
-                    setAttachMenuMode('closed');
-                  }}
+                  onClick={() => toggleComposerPopover('relay')}
                   title={tr(
                     '设置 AI 之间 @点名 自动互聊接力轮数（支持关闭 / 自定义 / ∞ 无限）',
                     'Configure AI-to-AI @mention auto-relay rounds (Off / Custom / ∞)',
@@ -5433,19 +6125,29 @@ export const App: React.FC = () => {
                         : tr('互聊 关', 'Relay Off')}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className={`workflow-pill-btn edit-mode-pill ${editMode ? 'is-enabled' : ''}`}
-                  aria-pressed={editMode}
-                  onClick={() => setEditMode((v) => !v)}
-                  title={tr(
-                    '改文件模式：开启后，被点名的成员可以改工作区里的文件。订阅命令行成员在各自的独立 git 分支里改，回复下面会出现改动，由你决定合并还是丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。关闭时，成员会被要求不要改文件。',
-                    'Edit mode: when on, mentioned members may change files. Subscription CLI members work on their own git branch per reply and you merge or discard below the reply; external agents write the workspace directly and the files they touched are listed. When off, members are asked not to change files.',
-                  )}
-                >
-                  <FilePen size={13} />
-                  <span>{editMode ? tr('改文件 开', 'Edit On') : tr('改文件 关', 'Edit Off')}</span>
-                </button>
+                {!isSimpleMode && (
+                  <button
+                    type="button"
+                    className={`workflow-pill-btn edit-mode-pill ${editMode ? 'active is-enabled' : ''}`}
+                    aria-pressed={editMode}
+                    onClick={() => {
+                      const next = !editMode;
+                      setEditMode(next);
+                      flash(
+                        next
+                          ? tr('已开启改文件模式（成员可编辑工作区文件）', 'Edit mode on (members may edit workspace files)')
+                          : tr('已关闭改文件模式（只读讨论）', 'Edit mode off (read-only discussion)'),
+                      );
+                    }}
+                    title={tr(
+                      '改文件模式：开启后，被点名的成员可以改工作区里的文件。订阅命令行成员在各自的独立 git 分支里改，回复下面会出现改动，由你决定合并还是丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。关闭时，成员会被要求不要改文件。',
+                      'Edit mode: when on, mentioned members may change files. Subscription CLI members work on their own git branch per reply and you merge or discard below the reply; external agents write the workspace directly and the files they touched are listed. When off, members are asked not to change files.',
+                    )}
+                  >
+                    <FilePen size={13} />
+                    <span>{editMode ? tr('改文件 开', 'Edit On') : tr('改文件 关', 'Edit Off')}</span>
+                  </button>
+                )}
                 {isRunning ? (
                   <button
                     type="button"
@@ -5458,21 +6160,16 @@ export const App: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    className={`workflow-pill-btn ${showWorkflowPicker ? 'active' : ''}`}
-                    onClick={() => {
-                      setShowWorkflowPicker((v) => !v);
-                      setShowQuickExtMenu(false);
-                      setShowThinkingMenu(false);
-                      setShowRelayMenu(false);
-                      setAttachMenuMode('closed');
-                    }}
+                    className={`workflow-pill-btn cwf-trigger-btn ${showComposerWfMenu ? 'active' : ''} ${showCanvas ? 'is-enabled' : ''}`}
+                    onClick={() => toggleComposerPopover('workflow')}
                     title={tr(
-                      '选择工作流模板、指定各节点模型并启动板块流程',
-                      'Pick a workflow template, assign models & run stages',
+                      `工作流快捷菜单（当前：${workflow?.name || '默认工作流'}）— 切换已有工作流、直接运行、自动配模型或打开画布`,
+                      `Workflow Quick Menu (Active: ${workflow?.name || 'Default'}) — switch workflows, run, auto-assign models, or open canvas`,
                     )}
                   >
                     <GitBranch size={13} />
-                    <span>{tr('按板块跑', 'Workflow')}</span>
+                    <span>{isSimpleMode ? tr('步骤流', 'Steps') : tr('工作流', 'Workflow')}</span>
+                    <ChevronDown size={11} className={`cwf-chevron ${showComposerWfMenu ? 'is-open' : ''}`} />
                   </button>
                 )}
                 {isRunning && (input.trim() || pendingAttachments.length > 0) && (
@@ -5494,14 +6191,18 @@ export const App: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  className="send-circle"
+                  className={`send-circle ${sendLaunching ? 'is-launching' : ''}`}
                   disabled={!input.trim() && pendingAttachments.length === 0}
                   title={
                     isRunning
                       ? tr('补充一条消息，不打断正在进行的回复 (Enter)', 'Add a message without stopping the running replies (Enter)')
                       : tr('发送给选中的模型 (Enter)', 'Send to the selected models (Enter)')
                   }
-                  onClick={() => void handleSend('chat')}
+                  onClick={() => {
+                    setSendLaunching(true);
+                    window.setTimeout(() => setSendLaunching(false), 380);
+                    void handleSend('chat');
+                  }}
                 >
                   <ArrowUp size={16} />
                 </button>
@@ -5530,8 +6231,8 @@ export const App: React.FC = () => {
               onToggleFullscreen={() => setCanvasFullscreen((v) => !v)}
               onClose={closeRightSplitPane}
               onChangeRepoPath={(nextPath) => {
-                setRepoPath(nextPath);
-                flash(`已切换工作区：${nextPath}`);
+                void persistRepoPath(nextPath);
+                flash(`已切换并保存工作区：${nextPath}`);
               }}
               onPickFolderDesktop={handlePickFolder}
               onAttachFileToChat={handleAttachWorkspaceFile}
@@ -5561,6 +6262,8 @@ export const App: React.FC = () => {
             style={canvasFullscreen ? undefined : { width: canvasWidthPx }}
           >
             <WorkflowTemplateCanvas
+              appMode={appMode}
+              onSwitchToProMode={() => handleSwitchAppMode('pro')}
               workflow={workflow}
               workflowTemplates={workflowTemplates}
               providers={combinedProviders}
@@ -5583,10 +6286,18 @@ export const App: React.FC = () => {
               preflightBusy={preflightBusy}
               preflightError={workflowPreflight?.error ?? ''}
               runPending={runPendingOnCanvas}
-              onPreflight={(live) => void runWorkflowPreflight(live)}
+              onPreflight={(live) =>
+                void runWorkflowPreflight(live).then((rep) => announcePreflightResult(rep, false))
+              }
               onClosePreflight={closeWorkflowPreflight}
               onContinueWorkflow={continueWorkflowRun}
               onSetFallback={(id, memberId) => void handleSetWorkflowFallback(id, memberId)}
+              onReplaceNodeMember={(id, memberId) => void handleReplaceWorkflowMember(id, memberId)}
+              defaultRepoPath={defaultRepoPath}
+              onChangeRepoPath={(nextPath) => void handleFixWorkflowRepoPath(nextPath)}
+              onPickFolder={handlePickFolderForPreflight}
+              onOpenProviders={() => setShowProviders(true)}
+              onToast={flash}
               onDeleteTemplate={handleDeleteWorkflowTemplate}
               onAutoAssignModels={handleAutoAssignWorkflowModels}
               onGenerateWorkflow={handleGenerateWorkflowFromPrompt}
@@ -5601,6 +6312,24 @@ export const App: React.FC = () => {
               onExportMarkdown={handleExportMarkdown}
               onArchiveOutputToKnowledge={handleArchiveTextToKnowledge}
               hasComposerInput={Boolean(input.trim() || pendingAttachments.length > 0)}
+              composerInput={input}
+              onChangeComposerInput={setInput}
+              onFocusComposer={() => {
+                if (!canvasFullscreen) focusMainComposer();
+                if (!input.trim() && pendingAttachments.length === 0) {
+                  flash(
+                    canvasFullscreen
+                      ? tr('请先在底部输入框填写任务需求或添加附件，再点击「开始运行」', 'Enter your task or attach files below before clicking Run')
+                      : tr('请先在左侧统一输入框填写任务需求或添加附件，再点击「开始运行」', 'Enter your task or attach files in the composer on the left before clicking Run'),
+                  );
+                }
+              }}
+              pendingAttachments={pendingAttachments}
+              uploadingFiles={uploadingFiles}
+              onAttachFiles={handleAttachFiles}
+              onRemoveAttachment={(attId) =>
+                setPendingAttachments((prev) => prev.filter((x) => x.id !== attId))
+              }
             />
           </div>
         </>
@@ -5628,7 +6357,12 @@ export const App: React.FC = () => {
         />
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div key={toast} className="toast" role="status" aria-live="polite">
+          <span className="ap-toast-dot" aria-hidden="true" />
+          <span>{toast}</span>
+        </div>
+      )}
 
       {guideTab && <GuideModal initialTab={guideTab} onClose={() => setGuideTab(null)} />}
 

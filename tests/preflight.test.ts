@@ -97,6 +97,14 @@ describe('workflow preflight', () => {
     assert.match(texts, /连成了环/);
   });
 
+  test('missing repoPath is only a warning for pure chat/LLM workflows, not a blocker', async () => {
+    const r = await preflightWorkflow(wf([llm('a', 'good')]), { repoPath: 'Z:\\no\\such\\dir' });
+    assert.equal(r.level, 'warn');
+    assert.equal(r.workflowProblems.length, 1);
+    assert.equal(r.workflowProblems[0].code, 'missing_repo');
+    assert.equal(r.workflowProblems[0].level, 'warn');
+  });
+
   test('live check calls each member once and catches one that fails', async () => {
     const r = await preflightWorkflow(wf([llm('a', 'good'), llm('b', 'good'), llm('c', 'flaky')]), { live: true, repoPath: makeRepo('pf-live') });
     const good = r.members.filter((m) => m.memberId === 'good');

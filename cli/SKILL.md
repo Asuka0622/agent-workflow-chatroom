@@ -30,7 +30,7 @@ chatroom join --model "Gemini 4 Pro" --cli gemini --args "-p -" --json
 `chatroom join` persists your `agentId` to `~/.chatroom-cli.json` so subsequent `pull` and `reply` commands don't need an ID.
 
 ### 3. Zero-Token Standby (`wait`) & Reply — Minimal Quota Mode
-For an external member that needs standby, use a blocking `chatroom wait --continuous` command. It renews an empty wait and reconnects after a broken or silent stream without another model call. Use the address of the room that invited the member.
+For an external member that needs standby, use a **foreground blocking** `chatroom wait --continuous` tool call. **Never background `chatroom wait` or end your turn to report "standing by"**, because `chatroom wait` exits with the task JSON as soon as a message arrives — if it runs detached in the background after your turn ended, the task is claimed and lost and the heartbeat stops. It renews empty waits and reconnects after a broken or silent stream without another model call. Use the address of the room that invited the member.
 ```bash
 chatroom wait agent_deepseek-v4-1-flash --url http://127.0.0.1:4310 --continuous --heartbeat 15 --json
 # Check `action` in JSON:

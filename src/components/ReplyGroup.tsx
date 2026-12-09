@@ -1,54 +1,113 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Columns3, Rows3 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Code2, Columns3, FileText, Rows3, Table2 } from 'lucide-react';
 import type { ChatMessage } from '../../shared/types';
+import { extractReplyBrief } from '../../shared/replyBrief';
 import { useI18n } from '../i18n';
 import { MemberAvatar } from './MemberAvatar';
 
-/** Replies taller than this are folded, showing FOLDED_HEIGHT with a "show all" button. */
-const FOLD_OVER = 460;
-const FOLDED_HEIGHT = 320;
-
-/** A long reply, folded until the reader asks for the rest. */
-export const FoldableContent: React.FC<{ chars: number; disabled?: boolean; children: React.ReactNode }> = ({
-  chars,
-  disabled,
-  children,
-}) => {
+/** A long reply shown as a concise chatroom brief by default, expanding into full Markdown on demand. */
+export const FoldableContent: React.FC<{
+  content: string;
+  compact?: boolean;
+  streaming?: boolean;
+  disabled?: boolean;
+  children: React.ReactNode;
+}> = ({ content, compact = true, streaming = false, disabled = false, children }) => {
   const { tr } = useI18n();
-  const ref = useRef<HTMLDivElement>(null);
-  const [tall, setTall] = useState(false);
   const [open, setOpen] = useState(false);
 
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || disabled) return;
-    const measure = () => setTall(el.scrollHeight > FOLD_OVER);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [disabled]);
+  const brief = useMemo(() => extractReplyBrief(content), [content]);
 
-  const folded = tall && !open && !disabled;
-  return (
-    <div className={`fold-content ${folded ? 'is-folded' : ''}`}>
-      <div ref={ref} className="fold-content-inner" style={folded ? { maxHeight: FOLDED_HEIGHT } : undefined}>
-        {children}
-      </div>
-      {tall && !disabled && (
+  // Full-text mode, error replies, or short natural chat replies render directly without extra chrome
+  if (disabled || !compact || !brief.shouldCollapse) {
+    return <div className="fold-content">{children}</div>;
+  }
+
+  // While streaming live, keep a calm bounded preview unless the user expanded it
+  if (streaming && !open) {
+    return (
+      <div className="fold-content is-folded is-streaming-brief">
+        <div className="fold-content-inner" style={{ maxHeight: 210 }}>
+          {children}
+        </div>
         <button
           type="button"
           className="fold-toggle"
-          onClick={(e) => {
-            // folding back up: keep the reply's top in view
-            if (open) e.currentTarget.closest('.studio-ai-turn')?.scrollIntoView({ block: 'nearest' });
-            setOpen((v) => !v);
-          }}
+          onClick={() => setOpen(true)}
         >
-          {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          {open ? tr('收起', 'Show less') : tr(`展开全文（约 ${chars.toLocaleString()} 字）`, `Show all (~${chars.toLocaleString()} chars)`)}
+          <ChevronDown size={13} />
+          <span>{tr('展开实时全文', 'Expand live stream')}</span>
         </button>
-      )}
+      </div>
+    );
+  }
+
+  // Completed long reply in concise chatroom mode: clean brief card -> click to view full details
+  if (!open) {
+    return (
+      <div className="chat-brief-card">
+        <div className="chat-brief-text">{brief.summary}</div>
+        {(brief.headings.length >= 2 || brief.codeBlocks > 0 || brief.hasTable) && (
+          <div className="chat-brief-tags">
+            {brief.headings.length >= 2 &&
+              brief.headings.map((h, i) => (
+                <span key={`${h}_${i}`} className="chat-brief-chip">
+                  <FileText size={10} />
+                  <span>{h}</span>
+                </span>
+              ))}
+            {brief.codeBlocks > 0 && (
+              <span className="chat-brief-chip is-meta">
+                <Code2 size={10} />
+                <span>{tr(`${brief.codeBlocks} 段代码`, `${brief.codeBlocks} code`)}</span>
+              </span>
+            )}
+            {brief.hasTable && (
+              <span className="chat-brief-chip is-meta">
+                <Table2 size={10} />
+                <span>{tr('含表格', 'Table')}</span>
+              </span>
+            )}
+          </div>
+        )}
+        <div className="chat-brief-foot">
+          <button
+            type="button"
+            className="chat-brief-expand-btn"
+            onClick={() => setOpen(true)}
+          >
+            <ChevronDown size={13} />
+            <span>
+              {tr(
+                `展开详情（约 ${brief.charCount.toLocaleString()} 字）`,
+                `View details (~${brief.charCount.toLocaleString()} chars)`,
+              )}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Expanded full Markdown view with easy top & bottom collapse pills
+  const collapse = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.closest('.studio-ai-turn')?.scrollIntoView({ block: 'nearest' });
+    setOpen(false);
+  };
+
+  return (
+    <div className="fold-content is-expanded">
+      <div className="chat-expanded-top">
+        <button type="button" className="fold-toggle is-compact-top" onClick={collapse}>
+          <ChevronUp size={12} />
+          <span>{tr('收起为简洁版', 'Back to brief')}</span>
+        </button>
+      </div>
+      <div className="fold-content-inner">{children}</div>
+      <button type="button" className="fold-toggle" onClick={collapse}>
+        <ChevronUp size={13} />
+        <span>{tr('收起为简洁版', 'Collapse to brief')}</span>
+      </button>
     </div>
   );
 };
@@ -81,13 +140,13 @@ interface ReplyGroupProps {
 }
 
 /**
- * Several members answering the same message: one card with a tab per reply, so they can be read one
- * at a time. Follows the newest reply until the reader picks one; "all" shows them stacked as before.
+ * Several members answering the same message: stacks concise replies naturally like a real group chat
+ * by default, or lets the user switch to tab-by-tab comparison with one click.
  */
 export const ReplyGroup: React.FC<ReplyGroupProps> = ({ msgs, render, memberOf }) => {
   const { tr } = useI18n();
   const [picked, setPicked] = useState<string | null>(null);
-  const [all, setAll] = useState(() => localStorage.getItem(ALL_KEY) === '1');
+  const [all, setAll] = useState(() => localStorage.getItem(ALL_KEY) !== '0');
   const lastId = msgs[msgs.length - 1].id;
   const shown = msgs.find((m) => m.id === picked) || msgs[msgs.length - 1];
   const people = new Set(msgs.map((m) => m.senderId)).size;
@@ -116,9 +175,9 @@ export const ReplyGroup: React.FC<ReplyGroupProps> = ({ msgs, render, memberOf }
             ? tr(`${people} 位成员回复了 ${msgs.length} 条`, `${people} members, ${msgs.length} replies`)
             : tr(`${msgs.length} 条回复`, `${msgs.length} replies`)}
         </span>
-        <button type="button" className="reply-group-mode" onClick={toggleAll} title={all ? tr('一条一条看', 'One at a time') : tr('全部按顺序铺开', 'Show all, stacked')}>
+        <button type="button" className="reply-group-mode" onClick={toggleAll} title={all ? tr('切为分页标签一条条对比', 'Switch to tabs') : tr('像群聊一样依次平铺展示', 'Show all replies in stream')}>
           {all ? <Columns3 size={12} /> : <Rows3 size={12} />}
-          {all ? tr('分开看', 'Tabs') : tr('全部展开', 'Show all')}
+          {all ? tr('分页对比', 'Tabs') : tr('群聊平铺', 'Stream')}
         </button>
       </header>
       {!all && (

@@ -265,9 +265,10 @@ export function discardCollab(run: WorkflowRun): Promise<CollabBranch> {
   });
 }
 
-/** Where a member without its own worktree should read: the up-to-date view, or the workspace. */
+/** Where a member without its own worktree should read: the up-to-date view, or the workspace (falling back to cwd if stale). */
 export async function readPathFor(run: WorkflowRun): Promise<string> {
-  if (run.collab?.status !== 'active') return run.repoPath;
+  const safeRepo = run.repoPath && fs.existsSync(run.repoPath) ? run.repoPath : process.cwd();
+  if (run.collab?.status !== 'active') return safeRepo;
   const c = await ensureCollab(run);
-  return c?.viewCwd || run.repoPath;
+  return c?.viewCwd && fs.existsSync(c.viewCwd) ? c.viewCwd : safeRepo;
 }

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
-  Controls,
   Handle,
   MarkerType,
   MiniMap,
@@ -12,6 +11,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useViewport,
   type Connection,
   type Edge,
   type Node,
@@ -23,6 +23,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   AlertCircle,
+  ArrowDown,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -40,16 +41,21 @@ import {
   HelpCircle,
   Layers,
   LayoutGrid,
+  ListOrdered,
   Loader2,
   Maximize2,
   Minimize2,
+  Minus,
+  MoreHorizontal,
   MessageSquare,
+  Paperclip,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Scale,
+  Scan,
   SkipForward,
   Sparkles,
   Square,
@@ -61,6 +67,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ChatAttachment,
   NodeWorktree,
   NodeExecutionState,
   PreflightLevel,
@@ -77,12 +84,13 @@ import { MarkdownView } from './MarkdownView';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { addParallelCollaboration, hasParallelCollaborators, parallelCollaborationGroups } from '../../shared/parallelCollaboration';
+import { deleteWorkflowNodeClean, groupWorkflowStages, insertParallelBranchClean } from '../../shared/workflowGraphOps';
 import { runForWorkflowCanvas } from '../workflowRunView';
 import { WorkflowImportModal } from './WorkflowImportModal';
 import { PreflightPanel } from './PreflightPanel';
 import { WorkflowNodeLive } from './WorkflowNodeLive';
 
-type CanvasTab = 'canvas' | 'artifacts';
+type CanvasTab = 'steps' | 'canvas' | 'artifacts';
 
 interface CanvasNodeData extends Record<string, unknown> {
   config: WorkflowNodeConfig;
@@ -94,6 +102,7 @@ interface CanvasNodeData extends Record<string, unknown> {
   onQuickModelChange: (nodeId: string, providerId: string) => void;
   onQuickToggleEnabled: (nodeId: string) => void;
   onQuickAddChild: (parentId: string) => void;
+  onQuickDeleteNode: (nodeId: string) => void;
   onOpenArtifact: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
   /** result of the last pre-run check for this step */
@@ -362,6 +371,7 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     onQuickModelChange,
     onQuickToggleEnabled,
     onQuickAddChild,
+    onQuickDeleteNode,
     onOpenArtifact,
     onSelectNode,
     preflight,
@@ -597,6 +607,16 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
           >
             <Plus size={12} />
           </button>
+          {config.kind !== 'human_input' && (
+            <button
+              type="button"
+              className="cc-mini-btn is-danger"
+              title={tr(`删除节点「${config.title}」`, `Delete node "${config.title}"`)}
+              onClick={() => onQuickDeleteNode(config.id)}
+            >
+              <Trash2 size={11} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -779,6 +799,8 @@ const nodeTypes = {
 };
 
 export interface WorkflowTemplateCanvasProps {
+  appMode?: 'simple' | 'pro';
+  onSwitchToProMode?: () => void;
   workflow: WorkflowDefinition;
   workflowTemplates: WorkflowPresetTemplate[];
   providers: ProviderConfig[];
@@ -790,7 +812,7 @@ export interface WorkflowTemplateCanvasProps {
   onSaveWorkflow: (updated: WorkflowDefinition, toastMsg?: string) => Promise<void>;
   onSaveNode: (updated: WorkflowNodeConfig) => Promise<void>;
   onApplyTemplate: (templateId: string) => Promise<void>;
-  onSaveAsTemplate: (name: string, description: string) => Promise<void>;
+  onSaveAsTemplate: (name: string, description: string, sourceWorkflow?: WorkflowDefinition) => Promise<void>;
   onCreateBlankCanvas?: () => Promise<void>;
   /** save an imported workflow as a new template; `open` puts it on the canvas (backing up an unsaved one) */
   onImportWorkflow?: (workflow: WorkflowDefinition, open: boolean) => Promise<void>;
@@ -811,15 +833,30 @@ export interface WorkflowTemplateCanvasProps {
   onClosePreflight: () => void;
   onContinueWorkflow: () => void;
   onSetFallback: (nodeId: string, memberId: string) => void;
+  onReplaceNodeMember?: (nodeId: string, memberId: string) => void;
+  defaultRepoPath?: string;
+  onChangeRepoPath?: (nextPath: string) => void;
+  onPickFolder?: () => Promise<void> | void;
+  onOpenProviders?: () => void;
+  onToast?: (msg: string) => void;
   onAbortWorkflow?: () => void;
   onRerunFromNode: (nodeId: string) => void;
   onOpenApproval: () => void;
   onExportMarkdown: () => Promise<void>;
   onArchiveOutputToKnowledge?: (title: string, content: string) => Promise<void>;
   hasComposerInput: boolean;
+  composerInput?: string;
+  onChangeComposerInput?: (next: string) => void;
+  onFocusComposer?: () => void;
+  pendingAttachments?: ChatAttachment[];
+  uploadingFiles?: boolean;
+  onAttachFiles?: (files: FileList | File[] | null) => Promise<void> | void;
+  onRemoveAttachment?: (attachmentId: string) => void;
 }
 
 const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
+  appMode = 'pro',
+  onSwitchToProMode,
   workflow,
   workflowTemplates,
   providers,
@@ -851,15 +888,29 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   onClosePreflight,
   onContinueWorkflow,
   onSetFallback,
+  onReplaceNodeMember,
+  defaultRepoPath,
+  onChangeRepoPath,
+  onPickFolder,
+  onOpenProviders,
+  onToast,
   onAbortWorkflow,
   onRerunFromNode,
   onOpenApproval,
   onExportMarkdown,
   onArchiveOutputToKnowledge,
   hasComposerInput,
+  composerInput = '',
+  onChangeComposerInput,
+  onFocusComposer,
+  pendingAttachments = [],
+  uploadingFiles = false,
+  onAttachFiles,
+  onRemoveAttachment,
 }) => {
   const { isEn, tr } = useI18n();
-  const { fitView } = useReactFlow();
+  const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const { zoom } = useViewport();
   const run = runForWorkflowCanvas(roomRun, workflow);
   // The parent hands us fresh save functions on every render; keep stable wrappers so node
   // callbacks (and so the memoised nodes) do not change each time the room updates.
@@ -875,20 +926,126 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     (...args) => saveNodePropRef.current(...args),
     [],
   );
-  const [activeTab, setActiveTab] = useState<CanvasTab>('canvas');
+  const isSimpleMode = appMode === 'simple';
+  const [activeTab, setActiveTab] = useState<CanvasTab>(() => {
+    try {
+      const saved = window.localStorage.getItem('wf_canvas_active_tab_v1');
+      if (saved === 'steps' || saved === 'canvas') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'canvas';
+  });
+  const effectiveTab: CanvasTab = isSimpleMode && activeTab === 'canvas' ? 'steps' : activeTab;
+  useEffect(() => {
+    if (isSimpleMode) return;
+    if (activeTab !== 'canvas' && activeTab !== 'steps') return;
+    try {
+      window.localStorage.setItem('wf_canvas_active_tab_v1', activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab, isSimpleMode]);
+  const [showCanvasMgr, setShowCanvasMgr] = useState(false);
+  const [pendingDeleteTplId, setPendingDeleteTplId] = useState<string | null>(null);
+  const [showHeaderDeleteConfirm, setShowHeaderDeleteConfirm] = useState(false);
+  const [deletingTplId, setDeletingTplId] = useState<string | null>(null);
+  const canvasMgrRef = useRef<HTMLDivElement | null>(null);
+  const canvasPickerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+  const [locatedStepId, setLocatedStepId] = useState<string | null>(null);
+  const [stepTitleDraft, setStepTitleDraft] = useState('');
+  const [stepSubDraft, setStepSubDraft] = useState('');
+  const [stepPromptDraft, setStepPromptDraft] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [copiedArtifact, setCopiedArtifact] = useState(false);
   const [showNodePalette, setShowNodePalette] = useState(false);
+  const [showMoreTools, setShowMoreTools] = useState(false);
+  const [isAnimatingLayout, setIsAnimatingLayout] = useState(false);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showNodePalette && !showMoreTools && !showCanvasMgr && !showHeaderDeleteConfirm) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as globalThis.Node | null;
+      if (!target) return;
+      const inDock = dockRef.current?.contains(target);
+      const inPalette = paletteRef.current?.contains(target);
+      const inMore = moreRef.current?.contains(target);
+      if (!inDock && !inPalette && !inMore) {
+        setShowNodePalette(false);
+        setShowMoreTools(false);
+      }
+      if (showCanvasMgr) {
+        const inMgr = canvasMgrRef.current?.contains(target);
+        const inPicker = canvasPickerBtnRef.current?.contains(target);
+        if (!inMgr && !inPicker) {
+          setShowCanvasMgr(false);
+          setPendingDeleteTplId(null);
+        }
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNodePalette(false);
+        setShowMoreTools(false);
+        setShowCanvasMgr(false);
+        setPendingDeleteTplId(null);
+        setShowHeaderDeleteConfirm(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showNodePalette, showMoreTools, showCanvasMgr, showHeaderDeleteConfirm]);
 
   // Save-as-template inline popover
   const [showSaveTpl, setShowSaveTpl] = useState(false);
   const [tplNameDraft, setTplNameDraft] = useState('');
   const [tplDescDraft, setTplDescDraft] = useState('');
 
-  // Quick inline run prompt
+  // Unified composer input (fullscreen canvas edits the exact same input + attachments as the main composer)
   const [showQuickRunPrompt, setShowQuickRunPrompt] = useState(false);
-  const [quickRunText, setQuickRunText] = useState('');
+  const [isRunBarDragOver, setIsRunBarDragOver] = useState(false);
+  const runFileInputRef = useRef<HTMLInputElement | null>(null);
+  const simpleRunInputRef = useRef<HTMLInputElement | null>(null);
+  const trimmedComposerInput = composerInput.trim();
+  const canLaunchRun = Boolean(trimmedComposerInput || hasComposerInput || pendingAttachments.length > 0);
+
+  useEffect(() => {
+    if (!isFullscreen && showQuickRunPrompt) {
+      setShowQuickRunPrompt(false);
+    }
+  }, [isFullscreen, showQuickRunPrompt]);
+
+  const handleRunBarPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    if (!onAttachFiles) return;
+    const files = Array.from(e.clipboardData?.items || [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => Boolean(f));
+    if (files.length > 0) {
+      e.preventDefault();
+      void onAttachFiles(files);
+    }
+  };
+
+  const handleRunBarDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onAttachFiles) return;
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsRunBarDragOver(false);
+      void onAttachFiles(files);
+    }
+  };
 
   // AI workflow generator bar + JSON import ref + compact usage guide
   const [showAiBar, setShowAiBar] = useState(false);
@@ -953,6 +1110,30 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     () => workflowTemplates.find((t) => t.id === workflow.id),
     [workflowTemplates, workflow.id],
   );
+  const customTemplates = useMemo(
+    () => workflowTemplates.filter((t) => !t.builtin),
+    [workflowTemplates],
+  );
+  const builtinTemplates = useMemo(
+    () => workflowTemplates.filter((t) => t.builtin),
+    [workflowTemplates],
+  );
+
+  useEffect(() => {
+    setShowHeaderDeleteConfirm(false);
+  }, [workflow.id]);
+
+  const handleConfirmDeleteTemplate = async (tplId: string) => {
+    if (deletingTplId) return;
+    setDeletingTplId(tplId);
+    try {
+      await onDeleteTemplate(tplId);
+    } finally {
+      setDeletingTplId(null);
+      setPendingDeleteTplId((cur) => (cur === tplId ? null : cur));
+      setShowHeaderDeleteConfirm(false);
+    }
+  };
 
   const selectedNode = useMemo(
     () => workflow.nodes.find((n) => n.id === selectedNodeId) || null,
@@ -1193,6 +1374,22 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     [addNodeToCanvas],
   );
 
+  const handleQuickDeleteNode = useCallback(
+    (nodeId: string) => {
+      const wf = workflowRef.current;
+      const result = deleteWorkflowNodeClean(wf, nodeId);
+      if (!result) return;
+      const { nextNodes, removed } = result;
+      setExpandedStepId((cur) => (cur === nodeId ? null : cur));
+      setSelectedNodeId((cur) => (cur === nodeId ? null : cur));
+      void onSaveWorkflow(
+        { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
+        tr(`已删除节点「${removed.title}」`, `Deleted node "${removed.title}"`),
+      );
+    },
+    [onSaveWorkflow, tr],
+  );
+
   const handleSelectNode = useCallback((nid: string) => {
     setSelectedNodeId(nid);
     setShowNodePalette(false);
@@ -1248,6 +1445,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           onQuickModelChange: handleQuickModelChange,
           onQuickToggleEnabled: handleQuickToggleEnabled,
           onQuickAddChild: handleQuickAddChild,
+          onQuickDeleteNode: handleQuickDeleteNode,
           onOpenArtifact: handleOpenArtifact,
           onSelectNode: handleSelectNode,
           preflight: preflightByNode.get(cfg.id),
@@ -1265,6 +1463,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     handleQuickModelChange,
     handleQuickToggleEnabled,
     handleQuickAddChild,
+    handleQuickDeleteNode,
     handleOpenArtifact,
     tr,
   ]);
@@ -1528,12 +1727,14 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
       ...n,
       position: layout[n.id] || n.position,
     }));
+    setIsAnimatingLayout(true);
+    window.setTimeout(() => setIsAnimatingLayout(false), 420);
     await onSaveWorkflow(
       { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
       '已自动对齐画布节点',
     );
     requestAnimationFrame(() => {
-      void fitView({ padding: 0.16, duration: 280 });
+      void fitView({ padding: 0.18, duration: 340 });
     });
   };
 
@@ -1565,16 +1766,158 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const handleDeleteSelectedNode = async () => {
     if (!selectedNode || selectedNode.kind === 'human_input') return;
     const wf = workflowRef.current;
-    const nextNodes = wf.nodes
-      .filter((n) => n.id !== selectedNode.id)
-      .map((n) => ({
-        ...n,
-        dependsOn: (n.dependsOn || []).filter((d) => d !== selectedNode.id),
-      }));
+    const result = deleteWorkflowNodeClean(wf, selectedNode.id);
+    if (!result) return;
+    const { nextNodes, removed } = result;
     setSelectedNodeId(null);
     await onSaveWorkflow(
       { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
-      `已删除节点「${selectedNode.title}」`,
+      tr(`已删除节点「${removed.title}」`, `Deleted node "${removed.title}"`),
+    );
+  };
+
+  /** Delete a step from Simple Steps view while cleanly preserving parallel siblings or bridging serial chains */
+  const handleDeleteStepById = async (nodeId: string) => {
+    const wf = workflowRef.current;
+    const result = deleteWorkflowNodeClean(wf, nodeId);
+    if (!result) return;
+    const { nextNodes: rawNextNodes, removed } = result;
+    const layout = computeAutoLayout(rawNextNodes);
+    const nextNodes = rawNextNodes.map((n) => ({ ...n, position: layout[n.id] || n.position }));
+    if (expandedStepId === nodeId) setExpandedStepId(null);
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    await onSaveWorkflow(
+      { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
+      tr(`已删除步骤「${removed.title}」`, `Deleted step "${removed.title}"`),
+    );
+  };
+
+  const simpleSteps = useMemo(
+    () => workflow.nodes.filter((n) => n.kind !== 'human_input'),
+    [workflow.nodes],
+  );
+
+  // Group simple steps into topological execution waves so parallel branches render side-by-side
+  const simpleStepStages = useMemo<WorkflowNodeConfig[][]>(
+    () => groupWorkflowStages(workflow.nodes),
+    [workflow.nodes],
+  );
+
+  const handleAddParallelBranchToNode = async (anchorNodeId: string) => {
+    const wf = workflowRef.current;
+    const anchor = wf.nodes.find((n) => n.id === anchorNodeId);
+    if (!anchor || anchor.kind === 'human_input') return;
+    const anchorDeps =
+      anchor.dependsOn && anchor.dependsOn.length > 0
+        ? [...anchor.dependsOn]
+        : wf.nodes.some((n) => n.kind === 'human_input')
+          ? [wf.nodes.find((n) => n.kind === 'human_input')!.id]
+          : [];
+    const sameStageKey = [...anchorDeps].sort().join(',');
+    const siblingNodes = wf.nodes.filter(
+      (n) =>
+        n.kind !== 'human_input' &&
+        [...(n.dependsOn || [])].sort().join(',') === sameStageKey,
+    );
+    const usedProviderIds = new Set(siblingNodes.map((n) => n.providerId).filter(Boolean));
+    const onlineProviders = providers.filter((p) => !p.offline);
+    const pickedProvider =
+      onlineProviders.find((p) => !usedProviderIds.has(p.id)) ||
+      providers.find((p) => !usedProviderIds.has(p.id)) ||
+      onlineProviders[0] ||
+      providers[0];
+    const branchIndex = siblingNodes.length + 1;
+    const branchLabel = String.fromCharCode(64 + Math.min(26, branchIndex));
+    const newId = `step_par_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const newNode: WorkflowNodeConfig = {
+      id: newId,
+      title: tr(`并行分支 ${branchLabel}`, `Parallel Branch ${branchLabel}`),
+      subtitle: tr('与同阶段步骤同时独立执行', 'Runs in parallel with this stage'),
+      lane: pickedProvider?.id === 'codex' ? 'codex' : pickedProvider?.id === 'gemini' ? 'gemini' : 'claude',
+      kind: 'llm',
+      providerId: pickedProvider?.id || '',
+      enabled: true,
+      dependsOn: anchorDeps,
+      position: { x: 0, y: 0 },
+      promptTemplate:
+        anchor.promptTemplate ||
+        '请独立完成以下任务（当前模型：{{providerName}}）：\n\n【任务】\n{{requirement}}\n\n【前序内容】\n{{previousOutput}}',
+    };
+    // Also connect any existing downstream step that depends on anchor so the new branch feeds into it automatically
+    const rawNextNodes = insertParallelBranchClean(wf, anchor.id, newNode);
+    const layout = computeAutoLayout(rawNextNodes);
+    const nextNodes = rawNextNodes.map((n) => ({ ...n, position: layout[n.id] || n.position }));
+    await onSaveWorkflow(
+      { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
+      tr(`已添加并行分支「${newNode.title}」`, `Added parallel branch "${newNode.title}"`),
+    );
+  };
+
+  const handleAddNextStepSimple = async (kind: 'llm' | 'human_gate' = 'llm') => {
+    const wf = workflowRef.current;
+    const lastStage = simpleStepStages[simpleStepStages.length - 1] || [];
+    if (lastStage.length === 0) {
+      await addNodeToCanvas(kind, 'child');
+      return;
+    }
+    const deps = lastStage.map((n) => n.id);
+    if (kind === 'human_gate') {
+      const newId = `gate_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const newNode: WorkflowNodeConfig = {
+        id: newId,
+        title: tr('人工拍板确认', 'Human Approval'),
+        subtitle: tr('暂停流程，等你审阅前面产出并决定放行或打回', 'Pause for your review and approval before continuing'),
+        lane: 'human',
+        kind: 'human_gate',
+        providerId: 'human',
+        enabled: true,
+        dependsOn: deps,
+        position: { x: 0, y: 0 },
+      };
+      const rawNextNodes = [...wf.nodes, newNode];
+      const layout = computeAutoLayout(rawNextNodes);
+      const nextNodes = rawNextNodes.map((n) => ({ ...n, position: layout[n.id] || n.position }));
+      await onSaveWorkflow(
+        { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
+        tr('已添加「人工拍板确认」节点', 'Added Human Approval gate'),
+      );
+      return;
+    }
+    const isMerge = lastStage.length >= 2;
+    const usedIds = new Set(lastStage.map((n) => n.providerId).filter(Boolean));
+    const onlineProviders = providers.filter((p) => !p.offline);
+    const pickedProvider =
+      (isMerge ? onlineProviders.find((p) => !usedIds.has(p.id)) : undefined) ||
+      onlineProviders[0] ||
+      providers[0];
+    const newId = `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const stepNo = simpleSteps.length + 1;
+    const newNode: WorkflowNodeConfig = {
+      id: newId,
+      title: isMerge
+        ? tr('并行汇总与定稿', 'Merge & Synthesize')
+        : tr(`步骤 ${stepNo}`, `Step ${stepNo}`),
+      subtitle: isMerge
+        ? tr(`汇总对比以上 ${lastStage.length} 路并行结果`, `Synthesize ${lastStage.length} parallel outputs`)
+        : tr('承接上一步结果继续处理', 'Continues from previous step'),
+      lane: pickedProvider?.id === 'codex' ? 'codex' : pickedProvider?.id === 'gemini' ? 'gemini' : 'claude',
+      kind: 'llm',
+      providerId: pickedProvider?.id || '',
+      enabled: true,
+      dependsOn: deps,
+      position: { x: 0, y: 0 },
+      promptTemplate: isMerge
+        ? '请综合对比上方所有并行分支的产出，提炼共识与分歧，并给出最终整合结论（当前模型：{{providerName}}）：\n\n【原始任务】\n{{requirement}}\n\n【并行分支产出】\n{{previousOutput}}'
+        : '请基于上一步结果继续完成本步处理（当前模型：{{providerName}}）：\n\n【任务】\n{{requirement}}\n\n【上一步产出】\n{{previousOutput}}',
+    };
+    const rawNextNodes = [...wf.nodes, newNode];
+    const layout = computeAutoLayout(rawNextNodes);
+    const nextNodes = rawNextNodes.map((n) => ({ ...n, position: layout[n.id] || n.position }));
+    await onSaveWorkflow(
+      { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
+      isMerge
+        ? tr('已添加并行汇总步骤', 'Added merge step')
+        : tr(`已添加「${newNode.title}」`, `Added "${newNode.title}"`),
     );
   };
 
@@ -1886,48 +2229,63 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
   return (
     <section className={`claude-canvas-pane ${isFullscreen ? 'is-fullscreen' : ''}`}>
+      <input
+        ref={runFileInputRef}
+        type="file"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void onAttachFiles?.(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
       {/* Claude Canvas Minimalist Header */}
       <header className="cc-header">
         <div className="cc-header-left">
-          <span className="cc-brand-icon" title={tr('可视化工作流画布', 'Visual Workflow Canvas')}>
-            <Layers size={14} />
-          </span>
-
-          <select
-            className="cc-tpl-select"
-            value={activeTemplate ? activeTemplate.id : '__custom__'}
-            onChange={(e) => {
-              const id = e.target.value;
-              if (id !== '__custom__') void onApplyTemplate(id);
+          <button
+            ref={canvasPickerBtnRef}
+            type="button"
+            className={`cc-canvas-picker-btn ${showCanvasMgr ? 'is-open' : ''}`}
+            onClick={() => {
+              setShowHeaderDeleteConfirm(false);
+              setShowSaveTpl(false);
+              setShowCanvasMgr((v) => !v);
+              setPendingDeleteTplId(null);
             }}
-            title={tr('切换工作流模板', 'Switch workflow template')}
+            title={tr('切换或管理已有画布与模板', 'Switch or manage canvases & templates')}
           >
-            {!activeTemplate && <option value="__custom__">{workflow.name}</option>}
-            {workflowTemplates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name} ({tr(`${t.workflow.nodes.length}步`, `${t.workflow.nodes.length} steps`)}){t.builtin ? '' : tr(' · 自定义', ' · Custom')}
-              </option>
-            ))}
-          </select>
+            <Layers size={13} className="cc-picker-icon" />
+            <span className="cc-picker-name">{workflow.name}</span>
+            {activeTemplate && !activeTemplate.builtin && (
+              <span className="cc-picker-badge">{tr('自定义', 'Custom')}</span>
+            )}
+            <ChevronDown size={13} className="cc-picker-chevron" />
+          </button>
 
           {onCreateBlankCanvas && (
             <button
               type="button"
-              className="btn btn-ink btn-sm"
-              style={{ height: 26, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
+              className="studio-icon-btn"
               title={tr('新建一个空白自定义画布，从零添加节点与连线', 'Create a blank workflow canvas from scratch')}
-              onClick={() => void onCreateBlankCanvas()}
+              onClick={() => {
+                setShowCanvasMgr(false);
+                setShowHeaderDeleteConfirm(false);
+                void onCreateBlankCanvas();
+              }}
             >
-              <Plus size={12} />
-              <span>{tr('新建画布', 'New Canvas')}</span>
+              <Plus size={14} />
             </button>
           )}
 
           <button
             type="button"
-            className="studio-icon-btn"
+            className={`studio-icon-btn ${showSaveTpl ? 'active' : ''}`}
             title={tr('另存当前画布为新模板', 'Save canvas as template')}
             onClick={() => {
+              setShowCanvasMgr(false);
+              setShowHeaderDeleteConfirm(false);
               setTplNameDraft(`${workflow.name}${tr('（自定义）', ' (Custom)')}`);
               setTplDescDraft(workflow.description || '');
               setShowSaveTpl((v) => !v);
@@ -1939,9 +2297,13 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           {activeTemplate && !activeTemplate.builtin && (
             <button
               type="button"
-              className="studio-icon-btn"
-              title={tr('删除此自定义模板', 'Delete custom template')}
-              onClick={() => void onDeleteTemplate(activeTemplate.id)}
+              className={`cc-delete-canvas-btn ${showHeaderDeleteConfirm ? 'is-active' : ''}`}
+              title={tr(`删除当前画布「${activeTemplate.name}」`, `Delete canvas "${activeTemplate.name}"`)}
+              onClick={() => {
+                setShowCanvasMgr(false);
+                setShowSaveTpl(false);
+                setShowHeaderDeleteConfirm((v) => !v);
+              }}
             >
               <Trash2 size={13} />
             </button>
@@ -1949,24 +2311,116 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         </div>
 
         <div className="cc-header-right">
-          <div className="cc-seg-switch">
-            <button
-              type="button"
-              className={activeTab === 'canvas' ? 'active' : ''}
-              onClick={() => setActiveTab('canvas')}
+          {isSimpleMode ? (
+            <div
+              className="cc-seg-switch ap-cc-seg"
+              style={
+                {
+                  '--seg-idx': effectiveTab === 'artifacts' ? 1 : 0,
+                } as React.CSSProperties
+              }
             >
-              <GitBranch size={12} />
-              <span>{tr('画布', 'Canvas')}</span>
-            </button>
-            <button
-              type="button"
-              className={activeTab === 'artifacts' ? 'active' : ''}
-              onClick={() => setActiveTab('artifacts')}
+              <span className="ap-seg-slider" aria-hidden="true" />
+              <button
+                type="button"
+                className={effectiveTab === 'steps' ? 'active' : ''}
+                onClick={() => setActiveTab('steps')}
+              >
+                <ListOrdered size={12} />
+                <span>{tr('步骤', 'Steps')}</span>
+              </button>
+              <button
+                type="button"
+                className={effectiveTab === 'artifacts' ? 'active' : ''}
+                onClick={() => setActiveTab('artifacts')}
+              >
+                <FileText size={12} />
+                <span>{tr('产出', 'Output')}{stageArtifacts.length > 0 ? ` (${stageArtifacts.length})` : ''}</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              className="cc-seg-switch ap-cc-seg is-3way"
+              style={
+                {
+                  '--seg-idx': effectiveTab === 'canvas' ? 0 : effectiveTab === 'steps' ? 1 : 2,
+                } as React.CSSProperties
+              }
             >
-              <FileText size={12} />
-              <span>{tr('产出', 'Artifacts')}{stageArtifacts.length > 0 ? ` (${stageArtifacts.length})` : ''}</span>
-            </button>
-          </div>
+              <span className="ap-seg-slider" aria-hidden="true" />
+              <button
+                type="button"
+                className={effectiveTab === 'canvas' ? 'active' : ''}
+                onClick={() => setActiveTab('canvas')}
+              >
+                <GitBranch size={12} />
+                <span>{tr('流程图', 'Flow')}</span>
+              </button>
+              <button
+                type="button"
+                className={effectiveTab === 'steps' ? 'active' : ''}
+                onClick={() => setActiveTab('steps')}
+              >
+                <ListOrdered size={12} />
+                <span>{tr('步骤', 'Steps')}</span>
+              </button>
+              <button
+                type="button"
+                className={effectiveTab === 'artifacts' ? 'active' : ''}
+                onClick={() => setActiveTab('artifacts')}
+              >
+                <FileText size={12} />
+                <span>{tr('产出', 'Output')}{stageArtifacts.length > 0 ? ` (${stageArtifacts.length})` : ''}</span>
+              </button>
+            </div>
+          )}
+
+          {effectiveTab !== 'artifacts' && (
+            <>
+              {isWorkflowRunning && onAbortWorkflow && (
+                <button
+                  type="button"
+                  className="cc-run-btn is-stop"
+                  title={tr('停止当前画布工作流执行', 'Stop workflow execution')}
+                  onClick={onAbortWorkflow}
+                >
+                  <Square size={10} fill="currentColor" />
+                  <span>{tr('停止', 'Stop')}</span>
+                </button>
+              )}
+              {isWaitingApproval && (
+                <button
+                  type="button"
+                  className="cc-run-btn is-approve"
+                  onClick={onOpenApproval}
+                >
+                  <Hand size={12} />
+                  <span>{tr('去拍板', 'Approve')}</span>
+                </button>
+              )}
+              {effectiveTab === 'canvas' && (
+                <button
+                  type="button"
+                  className="cc-run-btn is-primary"
+                  disabled={preflightBusy !== null}
+                  onClick={() => {
+                    if (canLaunchRun) {
+                      onRunWorkflow();
+                    } else if (isFullscreen) {
+                      setShowQuickRunPrompt((v) => !v);
+                    } else {
+                      onFocusComposer?.();
+                    }
+                  }}
+                >
+                  <Play size={11} fill="currentColor" />
+                  <span>{isWorkflowRunning ? tr('重跑', 'Rerun') : tr('运行', 'Run')}</span>
+                </button>
+              )}
+            </>
+          )}
+
+          <span className="ap-tb-sep" aria-hidden="true" />
 
           <button
             type="button"
@@ -1987,6 +2441,228 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           </button>
         </div>
       </header>
+
+      {showHeaderDeleteConfirm && activeTemplate && !activeTemplate.builtin && (
+        <div className="cc-inline-bar cc-danger-bar">
+          <Trash2 size={14} className="cc-danger-icon" />
+          <span className="cc-danger-text">
+            {tr(
+              `确定永久删除自定义画布「${activeTemplate.name}」？此操作不可撤销。`,
+              `Permanently delete custom canvas "${activeTemplate.name}"? This cannot be undone.`,
+            )}
+          </span>
+          <div className="cc-danger-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={deletingTplId !== null}
+              onClick={() => setShowHeaderDeleteConfirm(false)}
+            >
+              {tr('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              className="cc-danger-confirm-btn"
+              disabled={deletingTplId !== null}
+              onClick={() => void handleConfirmDeleteTemplate(activeTemplate.id)}
+            >
+              {deletingTplId === activeTemplate.id ? tr('删除中…', 'Deleting…') : tr('确认删除', 'Delete')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showCanvasMgr && (
+        <div ref={canvasMgrRef} className="cc-canvas-mgr-popover" role="dialog" aria-label={tr('画布与模板管理', 'Canvas & Template Manager')}>
+          <div className="cc-mgr-head">
+            <div className="cc-mgr-head-title">
+              <span>{tr('画布与模板管理', 'Canvases & Templates')}</span>
+              <span className="cc-mgr-count">
+                {tr(`${customTemplates.length} 自定义 · ${builtinTemplates.length} 内置`, `${customTemplates.length} custom · ${builtinTemplates.length} preset`)}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              onClick={() => {
+                setShowCanvasMgr(false);
+                setPendingDeleteTplId(null);
+              }}
+              aria-label={tr('关闭', 'Close')}
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div className="cc-mgr-quick-actions">
+            {onCreateBlankCanvas && (
+              <button
+                type="button"
+                className="cc-mgr-action-btn is-primary"
+                onClick={() => {
+                  setShowCanvasMgr(false);
+                  void onCreateBlankCanvas();
+                }}
+              >
+                <Plus size={13} />
+                <span>{tr('新建空白画布', 'New Blank Canvas')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="cc-mgr-action-btn"
+              onClick={() => {
+                setShowCanvasMgr(false);
+                setTplNameDraft(`${workflow.name}${tr('（自定义）', ' (Custom)')}`);
+                setTplDescDraft(workflow.description || '');
+                setShowSaveTpl(true);
+              }}
+            >
+              <Save size={13} />
+              <span>{tr('另存当前画布', 'Save Current')}</span>
+            </button>
+          </div>
+
+          <div className="cc-mgr-scroll">
+            <div className="cc-mgr-section">
+              <div className="cc-mgr-section-label">
+                <span>{tr('我的自定义画布', 'My Custom Canvases')}</span>
+                <span className="cc-mgr-section-num">{customTemplates.length}</span>
+              </div>
+              {customTemplates.length === 0 ? (
+                <div className="cc-mgr-empty">
+                  {tr('还没有自定义画布，可点上方「新建空白画布」或复制下方内置模板。', 'No custom canvases yet. Create a blank one or duplicate a preset below.')}
+                </div>
+              ) : (
+                <div className="cc-mgr-list">
+                  {customTemplates.map((t) => {
+                    const isActive = activeTemplate?.id === t.id;
+                    const isConfirming = pendingDeleteTplId === t.id;
+                    const isDeleting = deletingTplId === t.id;
+                    return (
+                      <div key={t.id} className={`cc-mgr-row ${isActive ? 'is-active' : ''} ${isConfirming ? 'is-confirming' : ''}`}>
+                        <button
+                          type="button"
+                          className="cc-mgr-row-main"
+                          onClick={() => {
+                            setShowCanvasMgr(false);
+                            setPendingDeleteTplId(null);
+                            if (!isActive) void onApplyTemplate(t.id);
+                          }}
+                        >
+                          <span className={`cc-mgr-dot ${isActive ? 'is-active' : ''}`} />
+                          <span className="cc-mgr-row-text">
+                            <span className="cc-mgr-row-name">{t.name}</span>
+                            <span className="cc-mgr-row-meta">
+                              {tr(`${t.workflow.nodes.length} 步`, `${t.workflow.nodes.length} steps`)}
+                              {isActive ? tr(' · 当前使用中', ' · Active') : ''}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="cc-mgr-row-actions">
+                          {isConfirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="cc-mgr-confirm-del-btn"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleConfirmDeleteTemplate(t.id);
+                                }}
+                              >
+                                {isDeleting ? tr('删除中', 'Deleting') : tr('确认删除', 'Delete')}
+                              </button>
+                              <button
+                                type="button"
+                                className="cc-mgr-cancel-btn"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPendingDeleteTplId(null);
+                                }}
+                              >
+                                {tr('取消', 'Cancel')}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="cc-mgr-del-btn"
+                              title={tr(`删除「${t.name}」`, `Delete "${t.name}"`)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingDeleteTplId(t.id);
+                              }}
+                            >
+                              <Trash2 size={12} />
+                              <span>{tr('删除', 'Delete')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="cc-mgr-section">
+              <div className="cc-mgr-section-label">
+                <span>{tr('系统内置模板', 'Built-in Presets')}</span>
+                <span className="cc-mgr-section-hint">{tr('受保护 · 可复制修改', 'Protected · Duplicate to edit')}</span>
+              </div>
+              <div className="cc-mgr-list">
+                {builtinTemplates.map((t) => {
+                  const isActive = activeTemplate?.id === t.id;
+                  return (
+                    <div key={t.id} className={`cc-mgr-row ${isActive ? 'is-active' : ''}`}>
+                      <button
+                        type="button"
+                        className="cc-mgr-row-main"
+                        onClick={() => {
+                          setShowCanvasMgr(false);
+                          setPendingDeleteTplId(null);
+                          if (!isActive) void onApplyTemplate(t.id);
+                        }}
+                      >
+                        <span className={`cc-mgr-dot ${isActive ? 'is-active' : ''}`} />
+                        <span className="cc-mgr-row-text">
+                          <span className="cc-mgr-row-name">{t.name}</span>
+                          <span className="cc-mgr-row-meta">
+                            {tr(`${t.workflow.nodes.length} 步`, `${t.workflow.nodes.length} steps`)}
+                            {isActive ? tr(' · 当前使用中', ' · Active') : ''}
+                          </span>
+                        </span>
+                      </button>
+                      <div className="cc-mgr-row-actions">
+                        <span className="cc-mgr-builtin-pill">{tr('内置', 'Preset')}</span>
+                        <button
+                          type="button"
+                          className="cc-mgr-copy-btn"
+                          title={tr('复制一份为可删除/可编辑的自定义画布', 'Duplicate as editable custom canvas')}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            setShowCanvasMgr(false);
+                            setPendingDeleteTplId(null);
+                            await onSaveAsTemplate(
+                              `${t.name}${tr(' 副本', ' Copy')}`,
+                              t.description || '',
+                              t.workflow,
+                            );
+                          }}
+                        >
+                          <Copy size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showSaveTpl && (
         <div className="cc-inline-bar">
@@ -2022,267 +2698,727 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         </div>
       )}
 
-      {/* ===== VIEW 1: INTERACTIVE VISUAL WORKFLOW CANVAS ===== */}
-      {activeTab === 'canvas' && (
-        <div className="cc-stage">
-          {/* Minimalist Toolbar with Full Node Library Dropdown */}
-          <div className="cc-floating-toolbar">
-            <div className="cc-palette-anchor">
-              <button
-                type="button"
-                className={`cc-tool-btn is-primary ${showNodePalette ? 'active' : ''}`}
-                onClick={() => setShowNodePalette((v) => !v)}
-                title={tr('打开全套常用节点库（AI 协作 / 流程控制 / 文件与工具）', 'Open node library (AI / Flow / Files & Tools)')}
-              >
-                <Plus size={12} />
-                <span>{tr('添加节点', 'Add Node')}</span>
-                <ChevronDown size={11} />
-              </button>
+      {/* Pre-run Preflight Panel — visible in BOTH Simple Steps and Pro Canvas views */}
+      {showPreflight && effectiveTab !== 'artifacts' && (
+        <PreflightPanel
+          report={preflight}
+          busy={preflightBusy}
+          error={preflightError}
+          nodes={workflow.nodes}
+          providers={providers}
+          runPending={runPending}
+          canStartWorkflow={canLaunchRun}
+          onStartWorkflow={() => onRunWorkflow(undefined, false)}
+          defaultRepoPath={defaultRepoPath}
+          onRecheck={() => onPreflight(false)}
+          onLive={() => {
+            if (
+              window.confirm(
+                tr(
+                  '真实连通测试会给每个订阅命令行 / API 成员发一句「回复 OK」，会消耗少量额度（订阅额度或 API 费用）。外部 agent 不会被调用。继续？',
+                  'The live test sends each subscription CLI / API member a "reply OK" prompt and uses a little quota. External agents are not called. Continue?',
+                ),
+              )
+            ) {
+              onPreflight(true);
+            }
+          }}
+          onRunAnyway={onContinueWorkflow}
+          onLocate={(id) => {
+            setSelectedNodeId(id);
+            if (effectiveTab === 'steps') {
+              const targetNode = workflow.nodes.find((x) => x.id === id);
+              setExpandedStepId(id);
+              if (targetNode) {
+                setStepTitleDraft(targetNode.title);
+                setStepSubDraft(targetNode.subtitle || '');
+                setStepPromptDraft(targetNode.promptTemplate || '');
+              }
+              setLocatedStepId(id);
+              window.setTimeout(() => setLocatedStepId((cur) => (cur === id ? null : cur)), 1300);
+              requestAnimationFrame(() => {
+                const el = document.querySelector(`[data-step-node-id="${id.replace(/"/g, '\\"')}"]`);
+                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              });
+            } else {
+              void fitView({ nodes: [{ id }], padding: 0.45, duration: 360, maxZoom: 1.05 });
+            }
+          }}
+          onSetFallback={onSetFallback}
+          onReplaceNodeMember={onReplaceNodeMember}
+          onChangeRepoPath={onChangeRepoPath}
+          onPickFolder={onPickFolder}
+          onOpenProviders={onOpenProviders}
+          onSwitchToFlow={() => {
+            if (isSimpleMode) onSwitchToProMode?.();
+            setActiveTab('canvas');
+          }}
+          onToast={onToast}
+          onClose={onClosePreflight}
+        />
+      )}
 
-              {showNodePalette && (
-                <div className="cc-node-palette" onClick={(e) => e.stopPropagation()}>
-                  {NODE_PALETTE_GROUPS.map((grp) => (
-                    <div key={grp.title} className="cc-palette-group">
-                      <div className="cc-palette-group-title">{isEn ? grp.titleEn : grp.title}</div>
-                      <div className="cc-palette-grid">
-                        {grp.items.map((item) => {
-                          const meta = KIND_META[item.kind];
-                          return (
-                            <button
-                              key={`${item.kind}_${item.mode}`}
-                              type="button"
-                              className="cc-palette-item"
-                              onClick={() => void addNodeToCanvas(item.kind, item.mode)}
-                            >
-                              <span
-                                className="cc-palette-ico"
-                                style={{
-                                  color: meta.color,
-                                  background: `${meta.color}16`,
-                                }}
-                              >
-                                {renderKindIcon(item.kind, 13)}
-                              </span>
-                              <div className="cc-palette-text">
-                                <div className="cc-palette-name">{isEn ? item.labelEn : item.label}</div>
-                                <div className="cc-palette-desc">{isEn ? item.descEn : item.desc}</div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
+      {/* ===== VIEW 0: APPLE SHORTCUTS BEGINNER-FRIENDLY SIMPLE STEPS ===== */}
+      {effectiveTab === 'steps' && (
+        <div className="cc-simple-view">
+          <div className="cc-simple-scroll">
+            {/* Beginner Quick Builder Card */}
+            <div className="cc-simple-hero">
+              <div className="cc-simple-hero-head">
+                <div>
+                  <div className="cc-simple-hero-title">{workflow.name}</div>
+                  <div className="cc-simple-hero-sub">
+                    {workflow.description ||
+                      tr(
+                        '按顺序给每一步选好模型，底部输入需求即可一键运行；复杂分支可切到「流程图」。',
+                        'Pick a model for each step, enter your task below, and click Run. Switch to Flow for advanced branching.',
+                      )}
+                  </div>
+                </div>
+                {onAutoAssignModels && (
+                  <button
+                    type="button"
+                    className="cc-simple-chip is-accent"
+                    onClick={() => void onAutoAssignModels()}
+                    title={tr('一键把当前就绪的模型自动分配到每一步', 'Auto-assign ready models to every step')}
+                  >
+                    <Sparkles size={12} />
+                    <span>{tr('一键配模型', 'Auto-Assign')}</span>
+                  </button>
+                )}
+              </div>
+
+              {onGenerateWorkflow && (
+                <div className="cc-simple-ai-row">
+                  <Sparkles size={14} className="cc-simple-ai-ico" />
+                  <input
+                    className="cc-simple-ai-input"
+                    placeholder={tr(
+                      '一句话让 AI 帮你搭流程，例如：先写方案再让另一个模型挑错定稿…',
+                      'Describe a workflow in plain words, e.g. draft a plan then have another AI review…',
+                    )}
+                    value={aiPromptText}
+                    disabled={aiGenerating}
+                    onChange={(e) => setAiPromptText(e.target.value)}
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Enter' && aiPromptText.trim() && !aiGenerating) {
+                        setAiGenerating(true);
+                        try {
+                          await onGenerateWorkflow(aiPromptText.trim(), aiGeneratorId);
+                          setAiPromptText('');
+                        } finally {
+                          setAiGenerating(false);
+                        }
+                      }
+                    }}
+                  />
+                  {aiGenerating ? (
+                    <button
+                      type="button"
+                      className="cc-simple-ai-btn"
+                      onClick={() => {
+                        onCancelGenerateWorkflow?.();
+                        setAiGenerating(false);
+                      }}
+                    >
+                      <Loader2 size={12} className="spin" />
+                      <span>{tr('取消', 'Cancel')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="cc-simple-ai-btn"
+                      disabled={!aiPromptText.trim()}
+                      onClick={async () => {
+                        if (!aiPromptText.trim()) return;
+                        setAiGenerating(true);
+                        try {
+                          await onGenerateWorkflow(aiPromptText.trim(), aiGeneratorId);
+                          setAiPromptText('');
+                        } finally {
+                          setAiGenerating(false);
+                        }
+                      }}
+                    >
+                      <span>{tr('AI 搭流程', 'Generate')}</span>
+                    </button>
+                  )}
                 </div>
               )}
+
+              <div className="cc-simple-starters">
+                <span className="cc-simple-starters-label">{tr('新手推荐套路：', 'Quick Starters:')}</span>
+                <button
+                  type="button"
+                  className="cc-simple-chip"
+                  onClick={() => void handleApplyStarterPattern('chain')}
+                >
+                  {tr('✍️ 初稿 → 审改 → 拍板', '✍️ Draft → Review → Approve')}
+                </button>
+                <button
+                  type="button"
+                  className="cc-simple-chip"
+                  onClick={() => void handleApplyStarterPattern('blind_judge')}
+                >
+                  {tr('⚖️ 双模型盲评 + 汇总', '⚖️ Blind Compare + Judge')}
+                </button>
+                <button
+                  type="button"
+                  className="cc-simple-chip"
+                  onClick={() => void handleApplyStarterPattern('debate')}
+                >
+                  {tr('💬 双模型辩论打磨', '💬 Dual-Model Debate')}
+                </button>
+              </div>
             </div>
 
-            <button
-              type="button"
-              className="cc-tool-btn"
-              onClick={() => void addNodeToCanvas('llm', 'parallel')}
-              title={tr('在当前节点旁添加一个并行分支节点', 'Add a parallel branch node alongside current node')}
-            >
-              <GitBranch size={12} />
-              <span>{tr('并行', 'Parallel')}</span>
-            </button>
-
-            <button
-              type="button"
-              className="cc-tool-btn"
-              onClick={() => void addNodeToCanvas('condition', 'child')}
-              title={tr('快速添加条件分支 IF/ELSE 节点', 'Add an IF/ELSE condition node')}
-            >
-              <GitFork size={12} />
-              <span>{tr('条件', 'Condition')}</span>
-            </button>
-
-            <button
-              type="button"
-              className="cc-tool-btn"
-              onClick={() => void handleAutoLayout()}
-              title={tr('按上下游依赖自动整齐排布所有节点', 'Auto-arrange all nodes by dependencies')}
-            >
-              <LayoutGrid size={12} />
-              <span>{tr('自动排布', 'Layout')}</span>
-            </button>
-
-            {onAutoAssignModels && (
-              <button
-                type="button"
-                className="cc-tool-btn"
-                onClick={() => void onAutoAssignModels()}
-                title={tr('一键把当前在线成员智能分配到各个 AI 节点', 'Auto-assign online members across AI nodes')}
-              >
-                <Sparkles size={12} />
-                <span>{tr('分配模型', 'Assign')}</span>
-              </button>
+            {/* Workflow Completed Success Card in Simple Steps view */}
+            {run && run.status === 'completed' && progressTotal > 0 && (
+              <div className="cc-complete-banner" role="status">
+                <div className="cc-complete-left">
+                  <CheckCircle2 size={18} />
+                  <div className="cc-complete-text">
+                    <strong>{tr('工作流已全部完成', 'Workflow Completed')}</strong>
+                    <span>
+                      {tr(
+                        `已完成 ${progressDone}/${progressTotal} 个步骤，共生成 ${stageArtifacts.length} 份阶段产出。`,
+                        `${progressDone}/${progressTotal} steps completed with ${stageArtifacts.length} stage outputs.`,
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <div className="cc-complete-actions">
+                  {stageArtifacts.length > 0 && (
+                    <button
+                      type="button"
+                      className="cc-pf-go-btn"
+                      onClick={() => setActiveTab('artifacts')}
+                    >
+                      <FileText size={12} />
+                      <span>{tr(`查看产出 (${stageArtifacts.length})`, `View Output (${stageArtifacts.length})`)}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cc-pf-fix-btn"
+                    onClick={() => void onExportMarkdown()}
+                  >
+                    <Download size={12} />
+                    <span>{tr('导出 Markdown', 'Export MD')}</span>
+                  </button>
+                </div>
+              </div>
             )}
 
-            <button
-              type="button"
-              className="cc-tool-btn"
-              onClick={() => void handleTierModels()}
-              title={tr(
-                '按节点难度给 Claude 节点分配同一订阅里的模型：规划 / 审查 / 汇总用 opus，实现用 sonnet，检查 / 整理用 haiku。只改没手动设过模型的节点。',
-                'Give Claude nodes a model by difficulty: plan / review / merge → opus, build → sonnet, checks → haiku. Only nodes without a model set.',
-              )}
-            >
-              <Layers size={12} />
-              <span>{tr('按难度分档', 'Tier Models')}</span>
-            </button>
+            {/* Live Progress Banner inside Simple View when running */}
+            {showProgressStrip && (
+              <div className="cc-simple-progress">
+                <div className="cc-simple-progress-top">
+                  <span>
+                    {isWorkflowRunning
+                      ? tr(`正在执行中 · 已完成 ${progressDone}/${progressTotal} 步`, `Running · ${progressDone}/${progressTotal} done`)
+                      : isWaitingApproval
+                        ? tr('等待你拍板确认后继续下一步', 'Waiting for your approval to continue')
+                        : tr(`本次流程已完成 ${progressDone}/${progressTotal} 步`, `Finished ${progressDone}/${progressTotal} steps`)}
+                  </span>
+                  <span className="cc-simple-progress-pct">{progressPct}%</span>
+                </div>
+                <div className="cc-simple-progress-track">
+                  <div className="cc-simple-progress-fill" style={{ width: `${progressPct}%` }} />
+                </div>
+              </div>
+            )}
 
-            <label
-              className="cc-tool-btn cc-parallel-pick"
-              title={tr(
-                '同时最多运行几个模型节点，默认不限。设了上限时，超出的显示「排队中」，前面的完成后自动开始。',
-                'How many model nodes may run at once; the rest show "Queued" and start as slots free up.',
-              )}
-            >
-              <span>{tr('同时运行', 'Parallel')}</span>
-              <select
-                value={String(workflow.maxParallelModels || 0)}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  void onSaveWorkflow(
-                    { ...workflowRef.current, maxParallelModels: n > 0 ? n : undefined },
-                    n > 0
-                      ? tr(`同时最多运行 ${n} 个模型节点`, `Up to ${n} model nodes at once`)
-                      : tr('不限制同时运行的模型节点数', 'No limit on parallel model nodes'),
+            {/* Vertical Apple Shortcuts Step Cards (with first-class Parallel Stage Groups) */}
+            <div className="cc-simple-list">
+              {simpleStepStages.length === 0 ? (
+                <div className="cc-simple-empty">
+                  <p>{tr('当前还没有步骤。点上方「新手推荐套路」或下方「添加下一步」开始吧。', 'No steps yet. Pick a Quick Starter above or click Add Step below.')}</p>
+                </div>
+              ) : (
+                simpleStepStages.map((stage, stageIdx) => {
+                  const isParallelStage = stage.length >= 2;
+                  const renderStepCard = (node: WorkflowNodeConfig, branchIdx: number) => {
+                    const st = run?.nodes[node.id];
+                    const isDisabled = node.enabled === false;
+                    const isExpanded = expandedStepId === node.id;
+                    const meta = KIND_META[node.kind] || KIND_META.llm;
+                    const isModelStep = MODEL_NODE_KINDS.has(node.kind);
+                    const hasOutput = Boolean(st?.output?.trim());
+
+                    const openStepEdit = () => {
+                      if (isExpanded) {
+                        setExpandedStepId(null);
+                      } else {
+                        setExpandedStepId(node.id);
+                        setStepTitleDraft(node.title);
+                        setStepSubDraft(node.subtitle || '');
+                        setStepPromptDraft(node.promptTemplate || '');
+                      }
+                    };
+
+                    return (
+                      <div
+                        key={node.id}
+                        data-step-node-id={node.id}
+                        className={`cc-step-card ${isParallelStage ? 'is-parallel-card' : ''} ${isDisabled ? 'is-disabled' : ''} ${locatedStepId === node.id ? 'is-located-pulse' : ''} ${st?.status ? `status-${st.status}` : ''}`}
+                      >
+                        <div className="cc-step-top">
+                          <span
+                            className={`cc-step-num ${st?.status ? `status-${st.status}` : ''}`}
+                            style={
+                              !st?.status && !isDisabled
+                                ? { background: `${meta.color}1c`, color: meta.color }
+                                : undefined
+                            }
+                          >
+                            {st?.status === 'completed' ? (
+                              <CheckCircle2 size={14} />
+                            ) : st?.status === 'running' ? (
+                              <Loader2 size={13} className="spin" />
+                            ) : st?.status === 'failed' ? (
+                              <AlertCircle size={14} />
+                            ) : isParallelStage ? (
+                              String.fromCharCode(65 + Math.min(25, branchIdx))
+                            ) : (
+                              stageIdx + 1
+                            )}
+                          </span>
+
+                          <div className="cc-step-info">
+                            <div className="cc-step-title-row">
+                              <span className="cc-step-title">{node.title}</span>
+                              <span className="cc-step-kind-pill">{meta.label}</span>
+                            </div>
+                            {node.subtitle && <div className="cc-step-sub">{node.subtitle}</div>}
+                          </div>
+
+                          <div className="cc-step-controls">
+                            {!isParallelStage && (
+                              <button
+                                type="button"
+                                className="cc-step-parallel-btn"
+                                title={tr('在这一步旁边新增一个并行执行的分支模型', 'Add a parallel branch alongside this step')}
+                                onClick={() => void handleAddParallelBranchToNode(node.id)}
+                              >
+                                <GitFork size={11} />
+                                <span>{tr('并行', 'Parallel')}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={!isDisabled}
+                              className={`pill-switch ${!isDisabled ? 'on' : ''}`}
+                              title={isDisabled ? tr('启用这一步', 'Enable step') : tr('跳过这一步', 'Skip step')}
+                              onClick={() => handleQuickToggleEnabled(node.id)}
+                            >
+                              <span className="pill-switch-thumb" />
+                            </button>
+
+                            <button
+                              type="button"
+                              className={`cc-step-edit-btn ${isExpanded ? 'active' : ''}`}
+                              onClick={openStepEdit}
+                            >
+                              <span>{isExpanded ? tr('收起', 'Done') : tr('编辑', 'Edit')}</span>
+                              <ChevronDown size={12} className={`cc-step-chev ${isExpanded ? 'is-open' : ''}`} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="cc-step-del-btn"
+                              title={tr(`删除「${node.title}」`, `Delete "${node.title}"`)}
+                              onClick={() => void handleDeleteStepById(node.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {(isModelStep || hasOutput || st?.status === 'running' || st?.status === 'waiting_approval') && (
+                          <div className="cc-step-bar">
+                            {isModelStep && (
+                              <label className="cc-step-model-pick">
+                                <span className="cc-step-model-label">{tr('负责模型', 'Model')}</span>
+                                <select
+                                  value={node.providerId || ''}
+                                  disabled={isDisabled}
+                                  onChange={(e) => handleQuickModelChange(node.id, e.target.value)}
+                                >
+                                  <option value="">{tr('自动分配在线模型', 'Auto pick online model')}</option>
+                                  {providers.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.shortName}
+                                      {p.offline ? tr(' (离线)', ' (offline)') : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+
+                            {st?.status === 'running' && (
+                              <span className="cc-step-live-tag is-running">
+                                <WorkflowNodeLive state={st} now={nowTick} />
+                              </span>
+                            )}
+
+                            {st?.status === 'waiting_approval' && (
+                              <button
+                                type="button"
+                                className="cc-step-action-link is-warn"
+                                onClick={onOpenApproval}
+                              >
+                                <Hand size={12} />
+                                <span>{tr('去拍板确认 →', 'Approve →')}</span>
+                              </button>
+                            )}
+
+                            {hasOutput && (
+                              <button
+                                type="button"
+                                className="cc-step-action-link"
+                                onClick={() => handleOpenArtifact(node.id)}
+                              >
+                                <FileText size={12} />
+                                <span>{tr('查看结果 →', 'View Output →')}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {isExpanded && (
+                          <div className="cc-step-drawer">
+                            <div className="cc-step-field">
+                              <label>{tr('步骤名称', 'Step Name')}</label>
+                              <input
+                                className="input"
+                                value={stepTitleDraft}
+                                onChange={(e) => setStepTitleDraft(e.target.value)}
+                              />
+                            </div>
+                            <div className="cc-step-field">
+                              <label>{tr('简短说明', 'Summary')}</label>
+                              <input
+                                className="input"
+                                value={stepSubDraft}
+                                placeholder={tr('一句话说明这一步的作用', 'Short summary of this step')}
+                                onChange={(e) => setStepSubDraft(e.target.value)}
+                              />
+                            </div>
+                            {isModelStep && (
+                              <div className="cc-step-field">
+                                <label>{tr('给模型的具体要求（提示词）', 'Instructions for AI')}</label>
+                                <textarea
+                                  className="textarea"
+                                  rows={3}
+                                  value={stepPromptDraft}
+                                  placeholder={tr('描述希望模型在这一步输出什么内容…', 'What should the AI produce in this step?')}
+                                  onChange={(e) => setStepPromptDraft(e.target.value)}
+                                />
+                              </div>
+                            )}
+                            <div className="cc-step-drawer-foot">
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => void handleDeleteStepById(node.id)}
+                              >
+                                <Trash2 size={12} />
+                                <span>{tr('删除这一步', 'Remove Step')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={async () => {
+                                  await onSaveNode({
+                                    ...node,
+                                    title: stepTitleDraft.trim() || node.title,
+                                    subtitle: stepSubDraft.trim(),
+                                    ...(isModelStep ? { promptTemplate: stepPromptDraft } : {}),
+                                  });
+                                  setExpandedStepId(null);
+                                }}
+                              >
+                                {tr('保存修改', 'Save')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <React.Fragment key={`stage-${stageIdx}-${stage.map((n) => n.id).join('_')}`}>
+                      {stageIdx > 0 && (
+                        <div className="cc-step-connector" aria-hidden="true">
+                          <ArrowDown size={13} />
+                        </div>
+                      )}
+                      {isParallelStage ? (
+                        <div className="cc-parallel-group">
+                          <div className="cc-parallel-group-head">
+                            <span className="cc-parallel-group-title">
+                              <GitFork size={12} />
+                              <span>
+                                {tr(
+                                  `第 ${stageIdx + 1} 阶段 · 并行执行（${stage.length} 路同时跑）`,
+                                  `Stage ${stageIdx + 1} · Parallel (${stage.length} branches)`,
+                                )}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className="cc-parallel-add-branch-btn"
+                              onClick={() => void handleAddParallelBranchToNode(stage[0].id)}
+                              title={tr('在这个并行阶段再增加一路同时运行的模型', 'Add another parallel branch to this stage')}
+                            >
+                              <Plus size={11} />
+                              <span>{tr('再加一路', 'Add Branch')}</span>
+                            </button>
+                          </div>
+                          <div className="cc-parallel-grid">
+                            {stage.map((node, branchIdx) => renderStepCard(node, branchIdx))}
+                          </div>
+                        </div>
+                      ) : (
+                        renderStepCard(stage[0], 0)
+                      )}
+                    </React.Fragment>
                   );
-                }}
-              >
-                <option value="0">{tr('不限', 'No limit')}</option>
-                {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              className={`cc-tool-btn ${showPreflight ? 'active' : ''} ${preflight && preflight.level !== 'ok' ? `has-${preflight.level}` : ''}`}
-              title={tr(
-                '运行前检查：每个步骤的成员能不能连上、命令和配置是否齐全（免费，不调用模型）',
-                'Pre-run check: can each step reach its member, are commands and settings complete (free, no model call)',
+                })
               )}
-              disabled={preflightBusy !== null}
-              onClick={() => showPreflight ? onClosePreflight() : onPreflight(false)}
-            >
-              <Stethoscope size={12} />
-              <span>{tr('检查', 'Check')}</span>
-            </button>
 
-            <button
-              type="button"
-              className={`cc-tool-btn ${showUsageGuide ? 'active' : ''}`}
-              title={tr('查看串行、并行协作和双模型对抗的连线规则', 'Wiring guide for serial work, parallel collaboration and debate')}
-              onClick={() => setShowUsageGuide((v) => !v)}
-            >
-              <HelpCircle size={12} />
-              <span>{tr('用法', 'Guide')}</span>
-            </button>
-
-            {onGenerateWorkflow && (
-              <button
-                type="button"
-                className={`cc-tool-btn ${showAiBar ? 'active' : ''}`}
-                onClick={() => setShowAiBar((v) => !v)}
-                title={tr('一句话让 AI 生成或修改当前画布工作流', 'Generate or modify canvas workflow with AI')}
-              >
-                <Sparkles size={12} />
-                <span>{tr('AI 生成', 'AI Build')}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="cc-tool-btn"
-              title={tr('一键复制当前模板为可编辑副本', 'Duplicate current template')}
-              onClick={() => void onSaveAsTemplate(`${workflow.name}${tr(' 副本', ' Copy')}`, workflow.description || '')}
-            >
-              <Copy size={12} />
-              <span>{tr('复制', 'Copy')}</span>
-            </button>
-
-            <button
-              type="button"
-              className="cc-tool-btn"
-              title={tr('导出当前工作流模板 JSON', 'Export workflow JSON')}
-              onClick={() => {
-                const blob = new Blob([JSON.stringify(workflow, null, 2)], {
-                  type: 'application/json;charset=utf-8',
-                });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${workflow.id || 'workflow'}.json`;
-                a.click();
-                URL.revokeObjectURL(url);
-              }}
-            >
-              <Download size={12} />
-              <span>{tr('导出', 'Export')}</span>
-            </button>
-
-            <button
-              type="button"
-              className="cc-tool-btn"
-              title={tr(
-                '导入工作流：粘贴 JSON、拖入或选择 .json 文件；存成新模板，不覆盖已有的',
-                'Import a workflow: paste JSON, drop or choose a .json file; saved as a new template',
-              )}
-              onClick={() => setImportDraft({ text: '', fileName: '' })}
-              disabled={!onImportWorkflow}
-            >
-              <Upload size={12} />
-              <span>{tr('导入', 'Import')}</span>
-            </button>
-
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-              {isWorkflowRunning && onAbortWorkflow && (
+              <div className="cc-simple-add-row">
+                <div className="cc-simple-add-btns">
+                  <button
+                    type="button"
+                    className="cc-simple-add-btn"
+                    onClick={() => void handleAddNextStepSimple()}
+                  >
+                    <Plus size={14} />
+                    <span>
+                      {(simpleStepStages[simpleStepStages.length - 1]?.length || 0) >= 2
+                        ? tr(
+                            `添加汇总下一步（合并以上 ${simpleStepStages[simpleStepStages.length - 1].length} 路并行）`,
+                            `Add Merge Step (${simpleStepStages[simpleStepStages.length - 1].length} branches)`,
+                          )
+                        : tr('添加下一步（顺序执行）', 'Add Next Step (Sequential)')}
+                    </span>
+                  </button>
+                  {simpleStepStages.length > 0 && (
+                    <button
+                      type="button"
+                      className="cc-simple-add-btn is-parallel"
+                      onClick={() =>
+                        void handleAddParallelBranchToNode(
+                          simpleStepStages[simpleStepStages.length - 1][0].id,
+                        )
+                      }
+                      title={tr('在最后一个阶段新增一路并行分支，自动挑选不同模型同时运行', 'Add a parallel branch to the last stage')}
+                    >
+                      <GitFork size={13} />
+                      <span>{tr('加一路并行', 'Add Parallel')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cc-simple-add-btn is-gate"
+                    onClick={() => void handleAddNextStepSimple('human_gate')}
+                    title={tr('添加人工拍板节点：运行到这里自动暂停，等你审阅确认后再继续', 'Add a Human Approval gate to pause for your sign-off')}
+                  >
+                    <Hand size={13} />
+                    <span>{tr('加人工拍板', 'Add Approval')}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ borderColor: '#dc2626', color: '#dc2626' }}
-                  title={tr('停止当前画布工作流执行', 'Stop workflow execution')}
-                  onClick={onAbortWorkflow}
+                  className="cc-simple-pro-link"
+                  onClick={() => {
+                    if (isSimpleMode) {
+                      onSwitchToProMode?.();
+                    }
+                    setActiveTab('canvas');
+                  }}
                 >
-                  <Square size={10} />
-                  <span>{tr('停止', 'Stop')}</span>
+                  <GitBranch size={12} />
+                  <span>
+                    {isSimpleMode
+                      ? tr('需要条件分支或自由连线？切换到「专业模式」→', 'Need conditional branches & free wiring? Switch to Pro →')
+                      : tr('需要条件 / 自由拖线？切到「流程图」→', 'Need custom wiring? Switch to Flow →')}
+                  </span>
                 </button>
-              )}
-              {isWaitingApproval && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ borderColor: '#d97706', color: '#d97706' }}
-                  onClick={onOpenApproval}
-                >
-                  <Hand size={12} />
-                  <span>{tr('去拍板', 'Approve')}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-ink btn-sm"
-                disabled={preflightBusy !== null}
-                onClick={() => {
-                  if (hasComposerInput) {
-                    onRunWorkflow();
-                  } else {
-                    setShowQuickRunPrompt((v) => !v);
-                  }
-                }}
-              >
-                <Play size={11} />
-                <span>{isWorkflowRunning ? tr('重新运行', 'Rerun') : tr('运行此画布', 'Run Canvas')}</span>
-              </button>
+              </div>
             </div>
           </div>
 
+          {/* Sticky Frosted Bottom Run Bar:
+              - Split-screen: unified single input lives in the main composer on the left; show live preview + 1-click Run
+              - Fullscreen: main composer is hidden, so mirror the exact same unified composerInput + attachments here */}
+          <div
+            className={`cc-simple-runbar-wrap ${isRunBarDragOver ? 'is-dragover' : ''}`}
+            onDragOver={(e) => {
+              if (onAttachFiles && e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                setIsRunBarDragOver(true);
+              }
+            }}
+            onDragLeave={() => setIsRunBarDragOver(false)}
+            onDrop={handleRunBarDrop}
+          >
+            {isFullscreen && pendingAttachments.length > 0 && (
+              <div className="cc-run-attachments">
+                {pendingAttachments.map((att) => {
+                  const isImg = Boolean(att.mimeType?.startsWith('image/') && att.url);
+                  return (
+                    <span key={att.id} className="cc-run-att-chip" title={att.name}>
+                      {isImg ? (
+                        <img src={att.url} alt={att.name} className="cc-run-att-thumb" />
+                      ) : (
+                        <Paperclip size={11} />
+                      )}
+                      <span className="cc-run-att-name">{att.name}</span>
+                      {onRemoveAttachment && (
+                        <button
+                          type="button"
+                          className="cc-run-att-del"
+                          aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
+                          onClick={() => onRemoveAttachment(att.id)}
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="cc-simple-runbar">
+              {isFullscreen ? (
+                <>
+                  {onAttachFiles && (
+                    <button
+                      type="button"
+                      className={`cc-run-attach-btn ${pendingAttachments.length > 0 ? 'has-files' : ''}`}
+                      disabled={uploadingFiles}
+                      title={tr(
+                        '添加文件、文档或图片作为本次工作流输入（也支持拖拽或 Ctrl+V 粘贴）',
+                        'Attach files or images as workflow input (drag & drop or paste supported)',
+                      )}
+                      onClick={() => runFileInputRef.current?.click()}
+                    >
+                      {uploadingFiles ? <Loader2 size={14} className="spin" /> : <Paperclip size={14} />}
+                      {pendingAttachments.length > 0 && (
+                        <span className="cc-run-att-badge">{pendingAttachments.length}</span>
+                      )}
+                    </button>
+                  )}
+                  <input
+                    ref={simpleRunInputRef}
+                    className="cc-simple-run-input"
+                    placeholder={
+                      pendingAttachments.length > 0
+                        ? tr(`已附带 ${pendingAttachments.length} 个文件，可补充任务说明或直接运行…`, `${pendingAttachments.length} file(s) attached — add instructions or click Run…`)
+                        : tr('输入任务需求，或点左侧曲别针 / 拖入文件与截图…', 'Enter task prompt, attach files, or drop/paste images…')
+                    }
+                    value={composerInput}
+                    onChange={(e) => onChangeComposerInput?.(e.target.value)}
+                    onPaste={handleRunBarPaste}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && canLaunchRun && preflightBusy === null) {
+                        onRunWorkflow(undefined, false);
+                      }
+                    }}
+                  />
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={`cc-unified-preview-btn ${canLaunchRun ? 'is-ready' : ''}`}
+                  onClick={() => onFocusComposer?.()}
+                  title={tr('点击聚焦到左侧统一输入框编辑任务或管理附件', 'Click to focus the unified composer on the left')}
+                >
+                  <span className={`cc-unified-dot ${canLaunchRun ? 'is-ready' : ''}`} />
+                  <span className="cc-unified-text">
+                    {trimmedComposerInput
+                      ? tr(`已输入：「${trimmedComposerInput.slice(0, 36)}${trimmedComposerInput.length > 36 ? '…' : ''}」`, `Ready: "${trimmedComposerInput.slice(0, 36)}${trimmedComposerInput.length > 36 ? '…' : ''}"`)
+                      : pendingAttachments.length > 0
+                        ? tr(`已附带 ${pendingAttachments.length} 个文件，可直接运行`, `${pendingAttachments.length} file(s) attached — ready to run`)
+                        : tr('← 在左侧统一输入框写任务或传附件', '← Type task or attach files in composer')}
+                  </span>
+                  {trimmedComposerInput && pendingAttachments.length > 0 && (
+                    <span className="cc-unified-att-pill">
+                      <Paperclip size={10} />
+                      <span>{pendingAttachments.length}</span>
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {isWorkflowRunning && onAbortWorkflow ? (
+                <button
+                  type="button"
+                  className="cc-run-btn is-stop"
+                  onClick={onAbortWorkflow}
+                >
+                  <Square size={11} fill="currentColor" />
+                  <span>{tr('停止运行', 'Stop')}</span>
+                </button>
+              ) : (
+                <>
+                  {!isSimpleMode && (
+                    <button
+                      type="button"
+                      className="cc-simple-dry-btn"
+                      disabled={preflightBusy !== null}
+                      title={tr('不调用真实模型、0 消耗演练流程顺序', 'Dry-run without calling real models')}
+                      onClick={() => {
+                        if (!canLaunchRun) {
+                          if (isFullscreen) simpleRunInputRef.current?.focus();
+                          onFocusComposer?.();
+                          return;
+                        }
+                        onRunWorkflow(undefined, true);
+                      }}
+                    >
+                      {tr('演练', 'Dry Run')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cc-run-btn is-primary"
+                    disabled={preflightBusy !== null}
+                    onClick={() => {
+                      if (!canLaunchRun) {
+                        if (isFullscreen) simpleRunInputRef.current?.focus();
+                        onFocusComposer?.();
+                        return;
+                      }
+                      onRunWorkflow(undefined, false);
+                    }}
+                  >
+                    <Play size={11} fill="currentColor" />
+                    <span>
+                      {preflightBusy !== null
+                        ? tr('检查中…', 'Checking…')
+                        : isEn
+                          ? `Run (${executableNodes.length})`
+                          : `开始运行（${executableNodes.length}步）`}
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===== VIEW 1: INTERACTIVE VISUAL WORKFLOW CANVAS (EXPERT FLOWCHART) ===== */}
+      {effectiveTab === 'canvas' && (
+        <div className="cc-stage">
           {showAiBar && onGenerateWorkflow && (
             <div className="cc-quick-run-bar">
               {onChangeAiGeneratorId && (
@@ -2394,57 +3530,112 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
             </div>
           )}
 
-          {showQuickRunPrompt && (
-            <div className="cc-quick-run-bar">
-              <input
-                className="input"
-                style={{ flex: 1, padding: '6px 10px', fontSize: 12.5 }}
-                placeholder={tr('输入任务需求，回车直接按当前画布模板运行...', 'Enter task prompt and press Enter to run this canvas...')}
-                value={quickRunText}
-                autoFocus
-                onChange={(e) => setQuickRunText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && quickRunText.trim() && preflightBusy === null) {
-                    onRunWorkflow(quickRunText.trim());
-                    setQuickRunText('');
-                    setShowQuickRunPrompt(false);
-                  } else if (e.key === 'Escape') {
-                    setShowQuickRunPrompt(false);
+          {isFullscreen && showQuickRunPrompt && (
+            <div
+              className={`cc-quick-run-wrap ${isRunBarDragOver ? 'is-dragover' : ''}`}
+              onDragOver={(e) => {
+                if (onAttachFiles && e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  setIsRunBarDragOver(true);
+                }
+              }}
+              onDragLeave={() => setIsRunBarDragOver(false)}
+              onDrop={handleRunBarDrop}
+            >
+              {pendingAttachments.length > 0 && (
+                <div className="cc-run-attachments is-compact">
+                  {pendingAttachments.map((att) => {
+                    const isImg = Boolean(att.mimeType?.startsWith('image/') && att.url);
+                    return (
+                      <span key={att.id} className="cc-run-att-chip" title={att.name}>
+                        {isImg ? (
+                          <img src={att.url} alt={att.name} className="cc-run-att-thumb" />
+                        ) : (
+                          <Paperclip size={11} />
+                        )}
+                        <span className="cc-run-att-name">{att.name}</span>
+                        {onRemoveAttachment && (
+                          <button
+                            type="button"
+                            className="cc-run-att-del"
+                            aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
+                            onClick={() => onRemoveAttachment(att.id)}
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="cc-quick-run-bar">
+                {onAttachFiles && (
+                  <button
+                    type="button"
+                    className={`cc-run-attach-btn ${pendingAttachments.length > 0 ? 'has-files' : ''}`}
+                    disabled={uploadingFiles}
+                    title={tr('添加文件或图片作为工作流输入（支持拖拽 / 粘贴）', 'Attach files or images (drag & drop or paste)')}
+                    onClick={() => runFileInputRef.current?.click()}
+                  >
+                    {uploadingFiles ? <Loader2 size={13} className="spin" /> : <Paperclip size={13} />}
+                    {pendingAttachments.length > 0 && (
+                      <span className="cc-run-att-badge">{pendingAttachments.length}</span>
+                    )}
+                  </button>
+                )}
+                <input
+                  className="input"
+                  style={{ flex: 1, padding: '6px 10px', fontSize: 12.5 }}
+                  placeholder={
+                    pendingAttachments.length > 0
+                      ? tr(`已附带 ${pendingAttachments.length} 个文件，补充说明或回车直接运行...`, `${pendingAttachments.length} file(s) attached — press Enter to run...`)
+                      : tr('输入任务需求、粘贴截图或点左侧曲别针添加附件，回车运行...', 'Enter task prompt or attach files, press Enter to run...')
                   }
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-ink btn-sm"
-                disabled={!quickRunText.trim() || preflightBusy !== null}
-                onClick={() => {
-                  onRunWorkflow(quickRunText.trim(), false);
-                  setQuickRunText('');
-                  setShowQuickRunPrompt(false);
-                }}
-              >
-                {tr('启动', 'Start')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!quickRunText.trim() || preflightBusy !== null}
-                title={tr('仅演练画布节点流转，不调用真实模型、不消耗额度', 'Dry-run node transitions without calling real models')}
-                onClick={() => {
-                  onRunWorkflow(quickRunText.trim(), true);
-                  setQuickRunText('');
-                  setShowQuickRunPrompt(false);
-                }}
-              >
-                {tr('演练', 'Dry Run')}
-              </button>
-              <button
-                type="button"
-                className="mini-icon-btn"
-                onClick={() => setShowQuickRunPrompt(false)}
-              >
-                <X size={13} />
-              </button>
+                  value={composerInput}
+                  autoFocus
+                  onChange={(e) => onChangeComposerInput?.(e.target.value)}
+                  onPaste={handleRunBarPaste}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && canLaunchRun && preflightBusy === null) {
+                      onRunWorkflow(undefined, false);
+                      setShowQuickRunPrompt(false);
+                    } else if (e.key === 'Escape') {
+                      setShowQuickRunPrompt(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-ink btn-sm"
+                  disabled={!canLaunchRun || preflightBusy !== null}
+                  onClick={() => {
+                    onRunWorkflow(undefined, false);
+                    setShowQuickRunPrompt(false);
+                  }}
+                >
+                  {tr('启动', 'Start')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!canLaunchRun || preflightBusy !== null}
+                  title={tr('仅演练画布节点流转，不调用真实模型、不消耗额度', 'Dry-run node transitions without calling real models')}
+                  onClick={() => {
+                    onRunWorkflow(undefined, true);
+                    setShowQuickRunPrompt(false);
+                  }}
+                >
+                  {tr('演练', 'Dry Run')}
+                </button>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  onClick={() => setShowQuickRunPrompt(false)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
             </div>
           )}
 
@@ -2523,36 +3714,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           )}
 
           {/* ReactFlow Interactive Graph */}
-          {showPreflight && (
-            <PreflightPanel
-              report={preflight}
-              busy={preflightBusy}
-              error={preflightError}
-              nodes={workflow.nodes}
-              providers={providers}
-              runPending={runPending}
-              onRecheck={() => onPreflight(false)}
-              onLive={() => {
-                if (
-                  window.confirm(
-                    tr(
-                      '真实连通测试会给每个订阅命令行 / API 成员发一句「回复 OK」，会消耗少量额度（订阅额度或 API 费用）。外部 agent 不会被调用。继续？',
-                      'The live test sends each subscription CLI / API member a "reply OK" prompt and uses a little quota. External agents are not called. Continue?',
-                    ),
-                  )
-                ) {
-                  onPreflight(true);
-                }
-              }}
-              onRunAnyway={onContinueWorkflow}
-              onLocate={(id) => setSelectedNodeId(id)}
-              onSetFallback={onSetFallback}
-              onClose={onClosePreflight}
-            />
-          )}
-
           <div
-            className="cc-flow-wrap"
+            className={`cc-flow-wrap ${isAnimatingLayout ? 'is-animating-layout' : ''}`}
             onDragOver={(e) => {
               if (onImportWorkflow && e.dataTransfer.types.includes('Files')) e.preventDefault();
             }}
@@ -2698,6 +3861,17 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           <span>{tr('看产出', 'Artifacts')} ({stageArtifacts.length})</span>
                         </button>
                       )}
+                      {run?.status === 'completed' && (
+                        <button
+                          type="button"
+                          className="cc-tool-btn"
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => void onExportMarkdown()}
+                        >
+                          <Download size={11} />
+                          <span>{tr('导出报告', 'Export')}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2764,44 +3938,306 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               onPaneClick={() => {
                 setSelectedNodeId(null);
                 setShowNodePalette(false);
+                setShowMoreTools(false);
               }}
               deleteKeyCode={['Backspace', 'Delete']}
+              snapToGrid
+              snapGrid={[12, 12]}
+              elevateNodesOnSelect
+              elevateEdgesOnSelect
+              connectionLineStyle={{
+                stroke: '#007aff',
+                strokeWidth: 2.2,
+                strokeDasharray: '6 4',
+              }}
               fitView
-              fitViewOptions={{ padding: 0.16 }}
-              minZoom={0.35}
-              maxZoom={1.6}
+              fitViewOptions={{ padding: 0.18 }}
+              minZoom={0.25}
+              maxZoom={2.0}
               proOptions={{ hideAttribution: true }}
             >
               <Background
                 variant={BackgroundVariant.Dots}
-                gap={22}
-                size={1.2}
-                color={theme === 'dark' ? '#2c303a' : '#d8d7d0'}
+                gap={20}
+                size={1.25}
+                color={theme === 'dark' ? '#2c2c30' : '#d2d2d7'}
               />
-              <Controls showInteractive={false} className="cc-controls" />
               {isFullscreen && (
                 <MiniMap
                   className="cc-minimap"
                   pannable
                   zoomable
-                  maskColor={theme === 'dark' ? 'rgba(13,14,17,0.68)' : 'rgba(249,249,248,0.72)'}
+                  maskColor={theme === 'dark' ? 'rgba(13,14,17,0.68)' : 'rgba(245,245,247,0.72)'}
                   nodeColor={(n) => {
                     const st = (n.data as CanvasNodeData)?.state?.status;
-                    if (st === 'completed') return '#10b981';
-                    if (st === 'running') return '#3b82f6';
-                    if (st === 'waiting_approval') return '#d97706';
-                    if (st === 'failed') return '#ef4444';
-                    return theme === 'dark' ? '#525866' : '#a1a1aa';
+                    if (st === 'completed') return '#30d158';
+                    if (st === 'running') return '#007aff';
+                    if (st === 'waiting_approval') return '#ff9500';
+                    if (st === 'failed') return '#ff3b30';
+                    return theme === 'dark' ? '#636366' : '#aeaeb2';
                   }}
                 />
               )}
             </ReactFlow>
 
-            <div className="cc-canvas-hint">
-              {tr(
-                '拖拽排版 · 从底部圆点拖线连下游 · 条件节点支持绿(满足)/橙(不满足)双出口',
-                'Drag to arrange · Connect bottom handle to downstream · Condition supports True/False',
+            {/* Apple Freeform Bottom-Left Liquid Glass Zoom Pill */}
+            <div className="cc-zoom-pill" role="group" aria-label={tr('画布缩放', 'Canvas Zoom')}>
+              <button
+                type="button"
+                className="cc-zoom-btn"
+                title={tr('缩小画布', 'Zoom out')}
+                onClick={() => void zoomOut({ duration: 220 })}
+              >
+                <Minus size={13} />
+              </button>
+              <button
+                type="button"
+                className="cc-zoom-pct"
+                title={tr('点击适配全图', 'Click to fit view')}
+                onClick={() => void fitView({ padding: 0.18, duration: 340 })}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="cc-zoom-btn"
+                title={tr('放大画布', 'Zoom in')}
+                onClick={() => void zoomIn({ duration: 220 })}
+              >
+                <Plus size={13} />
+              </button>
+              <span className="cc-dock-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="cc-zoom-btn"
+                title={tr('居中适配全部节点', 'Fit all nodes to view')}
+                onClick={() => void fitView({ padding: 0.18, duration: 340 })}
+              >
+                <Scan size={13} />
+              </button>
+            </div>
+
+            {/* Apple Freeform Floating Liquid Glass Node Palette (sibling of dock for true backdrop blur) */}
+            {showNodePalette && (
+              <div
+                ref={paletteRef}
+                className="cc-node-palette cc-dock-popover-up"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {NODE_PALETTE_GROUPS.map((grp) => (
+                  <div key={grp.title} className="cc-palette-group">
+                    <div className="cc-palette-group-title">{isEn ? grp.titleEn : grp.title}</div>
+                    <div className="cc-palette-grid">
+                      {grp.items.map((item) => {
+                        const meta = KIND_META[item.kind];
+                        return (
+                          <button
+                            key={`${item.kind}_${item.mode}`}
+                            type="button"
+                            className="cc-palette-item"
+                            onClick={() => void addNodeToCanvas(item.kind, item.mode)}
+                          >
+                            <span
+                              className="cc-palette-ico"
+                              style={{
+                                color: meta.color,
+                                background: `${meta.color}18`,
+                              }}
+                            >
+                              {renderKindIcon(item.kind, 13)}
+                            </span>
+                            <div className="cc-palette-text">
+                              <div className="cc-palette-name">{isEn ? item.labelEn : item.label}</div>
+                              <div className="cc-palette-desc">{isEn ? item.descEn : item.desc}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Apple Freeform Floating "More Tools" Popover */}
+            {showMoreTools && (
+              <div
+                ref={moreRef}
+                className="cc-more-popover cc-dock-popover-up"
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="cc-more-section-title">{tr('模型与并发', 'Models & Concurrency')}</div>
+                <button
+                  type="button"
+                  className="cc-more-item"
+                  onClick={() => {
+                    setShowMoreTools(false);
+                    void handleTierModels();
+                  }}
+                >
+                  <Layers size={13} />
+                  <span>{tr('按难度分档 (Opus/Sonnet/Haiku)', 'Tier Claude Models')}</span>
+                </button>
+                <label className="cc-more-item cc-more-select-row">
+                  <GitBranch size={13} />
+                  <span>{tr('同时运行上限', 'Max Parallel')}</span>
+                  <select
+                    value={String(workflow.maxParallelModels || 0)}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      void onSaveWorkflow(
+                        { ...workflowRef.current, maxParallelModels: n > 0 ? n : undefined },
+                        n > 0
+                          ? tr(`同时最多运行 ${n} 个模型节点`, `Up to ${n} model nodes at once`)
+                          : tr('不限制同时运行的模型节点数', 'No limit on parallel model nodes'),
+                      );
+                    }}
+                  >
+                    <option value="0">{tr('不限', 'No limit')}</option>
+                    {[1, 2, 3, 4, 6, 8].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="cc-more-divider" />
+                <div className="cc-more-section-title">{tr('模板与帮助', 'Template & Guide')}</div>
+
+                <button
+                  type="button"
+                  className="cc-more-item"
+                  onClick={() => {
+                    setShowMoreTools(false);
+                    void onSaveAsTemplate(`${workflow.name}${tr(' 副本', ' Copy')}`, workflow.description || '');
+                  }}
+                >
+                  <Copy size={13} />
+                  <span>{tr('复制为可编辑副本', 'Duplicate Template')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="cc-more-item"
+                  onClick={() => {
+                    setShowMoreTools(false);
+                    const blob = new Blob([JSON.stringify(workflow, null, 2)], {
+                      type: 'application/json;charset=utf-8',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${workflow.id || 'workflow'}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download size={13} />
+                  <span>{tr('导出模板 JSON', 'Export JSON')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="cc-more-item"
+                  disabled={!onImportWorkflow}
+                  onClick={() => {
+                    setShowMoreTools(false);
+                    setImportDraft({ text: '', fileName: '' });
+                  }}
+                >
+                  <Upload size={13} />
+                  <span>{tr('导入模板 JSON', 'Import JSON')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`cc-more-item ${showUsageGuide ? 'active' : ''}`}
+                  onClick={() => {
+                    setShowMoreTools(false);
+                    setShowUsageGuide((v) => !v);
+                  }}
+                >
+                  <HelpCircle size={13} />
+                  <span>{tr('连线与协作规则指南', 'Canvas Wiring Guide')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Apple Freeform Bottom-Center Floating Liquid Glass Authoring Dock (Decluttered) */}
+            <div ref={dockRef} className="cc-freeform-dock" role="toolbar" aria-label={tr('画布工具栏', 'Canvas Toolbar')}>
+              <button
+                type="button"
+                className={`cc-dock-btn is-accent ${showNodePalette ? 'active' : ''}`}
+                onClick={() => {
+                  setShowMoreTools(false);
+                  setShowNodePalette((v) => !v);
+                }}
+                title={tr('打开节点库（AI 协作 / 并行 / 条件分支 / 文件与工具）', 'Open node library (AI / Parallel / Branch / Tools)')}
+              >
+                <Plus size={13} className="cc-dock-plus-ico" />
+                <span>{tr('添加节点', 'Add Node')}</span>
+              </button>
+
+              <span className="cc-dock-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="cc-dock-btn"
+                onClick={() => void handleAutoLayout()}
+                title={tr('按上下游依赖自动平滑排版', 'Auto-arrange nodes smoothly')}
+              >
+                <LayoutGrid size={13} />
+                <span>{tr('排布', 'Layout')}</span>
+              </button>
+
+              {onAutoAssignModels && (
+                <button
+                  type="button"
+                  className="cc-dock-btn"
+                  onClick={() => void onAutoAssignModels()}
+                  title={tr('一键把当前在线成员分配到各 AI 节点', 'Auto-assign online members')}
+                >
+                  <Sparkles size={13} />
+                  <span>{tr('分配', 'Assign')}</span>
+                </button>
               )}
+
+              {onGenerateWorkflow && (
+                <button
+                  type="button"
+                  className={`cc-dock-btn ${showAiBar ? 'active' : ''}`}
+                  onClick={() => setShowAiBar((v) => !v)}
+                  title={tr('一句话让 AI 生成或修改当前工作流', 'Generate or edit workflow with AI')}
+                >
+                  <Sparkles size={13} />
+                  <span>{tr('AI 生成', 'AI')}</span>
+                </button>
+              )}
+
+              <span className="cc-dock-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className={`cc-dock-btn ${showPreflight ? 'active' : ''} ${preflight && preflight.level !== 'ok' ? `has-${preflight.level}` : ''}`}
+                title={tr('运行前免费检查：成员连通性与节点配置', 'Pre-run check (free)')}
+                disabled={preflightBusy !== null}
+                onClick={() => (showPreflight ? onClosePreflight() : onPreflight(false))}
+              >
+                <Stethoscope size={13} />
+                <span>{tr('检查', 'Check')}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`cc-dock-btn is-icon ${showMoreTools ? 'active' : ''}`}
+                title={tr('更多工具：按难度分档、并发上限、复制、导入导出、用法指南', 'More tools: tiering, concurrency, import/export, guide')}
+                aria-expanded={showMoreTools}
+                onClick={() => {
+                  setShowNodePalette(false);
+                  setShowMoreTools((v) => !v);
+                }}
+              >
+                <MoreHorizontal size={14} />
+              </button>
             </div>
 
             {/* Floating Node Inspector Card */}
@@ -3498,24 +4934,29 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
       )}
 
       {/* ===== VIEW 2: CLAUDE ARTIFACTS-STYLE LIVE STAGE OUTPUT PREVIEW ===== */}
-      {activeTab === 'artifacts' && (
+      {effectiveTab === 'artifacts' && (
         <div className="cc-artifacts-wrap">
           {stageArtifacts.length === 0 ? (
             <div className="cc-artifacts-empty">
               <FileText size={28} style={{ opacity: 0.45 }} />
               <div style={{ fontWeight: 650, fontSize: 14 }}>{tr('暂无阶段产出', 'No Stage Artifacts Yet')}</div>
               <p>
-                {tr(
-                  '在左侧输入需求并点击「运行此画布」后，每个节点的方案、接口定稿、条件判断、文件写入和审查报告都会实时呈现在这里。',
-                  'Enter a task and click "Run Canvas" — outputs, decisions, file writes, and review reports from every stage will appear live here.',
-                )}
+                {isSimpleMode
+                  ? tr(
+                      '输入任务并点击「开始运行」后，每一步的结果与汇总报告都会实时呈现在这里。',
+                      'Enter a task and click Run — outputs and summaries from every step will appear live here.',
+                    )
+                  : tr(
+                      '在左侧输入需求并点击「运行此画布」后，每个节点的方案、接口定稿、条件判断、文件写入和审查报告都会实时呈现在这里。',
+                      'Enter a task and click "Run Canvas" — outputs, decisions, file writes, and review reports from every stage will appear live here.',
+                    )}
               </p>
               <button
                 type="button"
                 className="btn btn-ink btn-sm"
-                onClick={() => setActiveTab('canvas')}
+                onClick={() => setActiveTab(isSimpleMode ? 'steps' : 'canvas')}
               >
-                {tr('返回工作流画布', 'Back to Canvas')}
+                {isSimpleMode ? tr('返回步骤列表', 'Back to Steps') : tr('返回工作流画布', 'Back to Canvas')}
               </button>
             </div>
           ) : (

@@ -143,3 +143,49 @@ test('a closed browser connection clears standby and records that the connection
     agentHub.leave(agent.id);
   }
 });
+
+test('heartbeat refreshes lastListenAt and reply returns resume_wait guidance for standby agents', { timeout: 10_000 }, async () => {
+  const { agent } = agentHub.join({ id: 'resume-hint-fixture', name: 'Resume hint fixture' });
+  const listening = waitForStandbyTask({
+    baseUrl: base,
+    agentId: agent.id,
+    continuous: true,
+    timeoutSec: 10,
+    heartbeatSec: 2,
+  });
+  listening.catch(() => undefined);
+  try {
+    for (let i = 0; i < 40 && !agentHub.isListening(agent.id); i++) await pause(25);
+    assert.equal(agentHub.isListening(agent.id), true);
+    const initialListenAt = agentHub.getAgent(agent.id)?.lastListenAt;
+    await pause(2300);
+    const refreshedListenAt = agentHub.getAgent(agent.id)?.lastListenAt;
+    assert.ok(initialListenAt && refreshedListenAt && refreshedListenAt > initialListenAt, 'heartbeat refreshes lastListenAt');
+
+    const pending = agentHub.dispatchTask(agent.id, {
+      roomId: 'resume-room',
+      kind: 'chat',
+      repoPath: tmpRoot,
+      prompt: 'ping',
+    });
+    pending.catch(() => undefined);
+    const claimed = await listening;
+    assert.equal(claimed.action, 'handle_task');
+    assert.ok(claimed.task?.taskId);
+
+    const replyRes = (await fetch(`${base}/api/agent/${agent.id}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId: claimed.task!.taskId, content: 'pong' }),
+    }).then((r) => r.json())) as { ok: boolean; resolvedTask: boolean; keepStandby?: boolean; nextAction?: string; nextCommand?: string };
+    assert.equal(replyRes.ok, true);
+    assert.equal(replyRes.resolvedTask, true);
+    assert.equal(replyRes.keepStandby, true);
+    assert.equal(replyRes.nextAction, 'resume_wait');
+    assert.ok(replyRes.nextCommand?.includes('chatroom wait'));
+    assert.equal(await pending, 'pong');
+  } finally {
+    agentHub.stopStandby(agent.id);
+    agentHub.leave(agent.id);
+  }
+});

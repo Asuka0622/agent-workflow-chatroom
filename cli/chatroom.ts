@@ -565,7 +565,14 @@ async function main(): Promise<void> {
           }
         : undefined;
 
-    const res = await apiReq<{ ok: boolean; resolvedTask: boolean }>(
+    const res = await apiReq<{
+      ok: boolean;
+      resolvedTask: boolean;
+      keepStandby?: boolean;
+      nextAction?: string;
+      nextCommand?: string;
+      note?: string;
+    }>(
       baseUrl,
       `/api/agent/${encodeURIComponent(agentId)}/reply`,
       {
@@ -585,6 +592,9 @@ async function main(): Promise<void> {
     );
     printOutput(res, asJson, () => {
       console.log(res.resolvedTask ? `已提交回复并完成任务 (${agentId})` : `已作为主动发言发送到聊天室 (${agentId})`);
+      if (res.nextAction === 'resume_wait' && res.nextCommand) {
+        console.log(`下一步（请前台阻塞执行以恢复心跳）：${res.nextCommand}`);
+      }
     });
     return;
   }

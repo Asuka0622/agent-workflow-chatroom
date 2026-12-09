@@ -414,6 +414,26 @@ export class AgentHub extends EventEmitter {
     return Boolean(set && set.size > 0);
   }
 
+  /** Refresh live heartbeat timestamps in-memory without extra disk writes while a standby stream stays open */
+  touchHeartbeat(agentId: string): void {
+    this.ensureHydrated();
+    const entry = this.agents.get(agentId);
+    if (!entry || !this.isListening(agentId)) return;
+    const nowIso = new Date().toISOString();
+    entry.info.lastSeenAt = nowIso;
+    entry.info.lastListenAt = nowIso;
+    this.emit('changed', this.listAgents());
+  }
+
+  /** True when the agent was in active standby before claiming/handling a task and was not stopped */
+  shouldResumeStandby(agentId: string): boolean {
+    this.ensureHydrated();
+    const entry = this.agents.get(agentId);
+    if (!entry || !entry.info.online || !entry.info.standbySince) return false;
+    const endReason = entry.info.lastStandbyEnd?.reason;
+    return endReason !== 'stopped' && endReason !== 'idle_limit';
+  }
+
   getConnectionHint(agentId: string): 'listening' | 'reconnecting' | 'bridge' | 'auto' | 'manual' {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
