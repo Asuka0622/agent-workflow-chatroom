@@ -1,0 +1,162 @@
+{
+  "at": "2026-12-10T10:20:49.417Z",
+  "pass": 31,
+  "total": 31,
+  "results": [
+    {
+      "name": "未知 GET /api/does-not-exist → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /does-not-exist\"}"
+    },
+    {
+      "name": "未知 GET /api/runs/room_x/nope → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /runs/room_x/nope\"}"
+    },
+    {
+      "name": "未知 GET /api → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /\"}"
+    },
+    {
+      "name": "未知 GET /api/ → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /\"}"
+    },
+    {
+      "name": "未知 POST /api/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: POST /unknown\"}"
+    },
+    {
+      "name": "未知 PUT /api/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: PUT /unknown\"}"
+    },
+    {
+      "name": "未知 DELETE /api/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: DELETE /unknown\"}"
+    },
+    {
+      "name": "未知 PATCH /api/workspace/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: PATCH /workspace/unknown\"}"
+    },
+    {
+      "name": "未知 GET /api/workspace → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /workspace\"}"
+    },
+    {
+      "name": "未知 GET /api/providers/does-not-exist/whatever → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /providers/does-not-exist/whatever\"}"
+    },
+    {
+      "name": "未知 GET /mcp/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /unknown\"}"
+    },
+    {
+      "name": "未知 POST /mcp/unknown → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: POST /unknown\"}"
+    },
+    {
+      "name": "未知 GET /mcp/browser/extra → 404 JSON",
+      "pass": true,
+      "detail": "status=404 ctype=application/json; charset=utf-8 body={\"error\":\"接口不存在: GET /browser/extra\"}"
+    },
+    {
+      "name": "方法不匹配 → 404 JSON（不再是 200 HTML）",
+      "pass": true,
+      "detail": "status=404 body={\"error\":\"接口不存在: GET /runs/room_x/approve\"}"
+    },
+    {
+      "name": "正常 /api/health → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/runs → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/providers → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/workflow → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/workflow-templates → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/agents → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/usage → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/workbench → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/assistant → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /api/workbench/mcp/discover → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "正常 /mcp → 200",
+      "pass": true,
+      "detail": "status=200 ctype=application/json; charset=utf-8"
+    },
+    {
+      "name": "POST /mcp tools/list → 200 JSON-RPC",
+      "pass": true,
+      "detail": "status=200 body={\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"chatroom_join\",\"description\":\"Register"
+    },
+    {
+      "name": "GET / → 200 HTML",
+      "pass": true,
+      "detail": "status=200 ctype=text/html; charset=utf-8"
+    },
+    {
+      "name": "GET /some/deep/route → 200 HTML（SPA 路由）",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "GET /assets/index-Cl3TGWIu.js → 200 JS",
+      "pass": true,
+      "detail": "status=200 ctype=text/javascript; charset=utf-8"
+    },
+    {
+      "name": "缺失静态资源仍被兜底为 HTML（D13 未修，记录现状）",
+      "pass": true,
+      "detail": "status=200 ctype=text/html; charset=utf-8"
+    },
+    {
+      "name": "前端 72 个 API 路径在服务端均有路由",
+      "pass": true,
+      "detail": "server 路由 88 个"
+    }
+  ]
+}

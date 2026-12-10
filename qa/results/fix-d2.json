@@ -1,0 +1,82 @@
+{
+  "at": "2026-12-10T10:20:34.301Z",
+  "pass": 15,
+  "total": 15,
+  "results": [
+    {
+      "name": "PUT 写入密钥 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "PUT 响应不含明文密钥",
+      "pass": true,
+      "detail": "{\"providers\":[{\"id\":\"claude\",\"name\":\"Claude Code CLI\",\"shortName\":\"Claude\",\"accentColor\":\"#d97706\",\"subscriptionHint\":\"C"
+    },
+    {
+      "name": "PUT 响应只含掩码",
+      "pass": true,
+      "detail": "masked=sk-****7890"
+    },
+    {
+      "name": "磁盘仍保存真实密钥",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "GET 响应不含明文密钥",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "GET 响应含掩码",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "掩码整体回写不覆盖已存密钥",
+      "pass": true,
+      "detail": "disk=sk-qa-SECRET-1234567890"
+    },
+    {
+      "name": "PATCH 掩码不覆盖已存密钥",
+      "pass": true,
+      "detail": "disk=sk-qa-SECRET-1234567890"
+    },
+    {
+      "name": "PATCH 响应不含明文密钥",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "新密钥可替换",
+      "pass": true,
+      "detail": "disk=sk-qa-NEW-9999999999"
+    },
+    {
+      "name": "空串可清除密钥",
+      "pass": true,
+      "detail": "disk=\"\""
+    },
+    {
+      "name": "模型目录接口不回显密钥",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "/api/providers/check 不含密钥",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "test 接口用已存密钥（不报「未填写 API Key」）",
+      "pass": true,
+      "detail": "status=200 body={\"ok\":false,\"latencyMs\":143,\"message\":\"CLI「powershell」退出码 255。\\n'Out-String' �����ڲ����ⲿ���Ҳ���ǿ����еĳ���\\r\\n"
+    },
+    {
+      "name": "配置已还原",
+      "pass": true,
+      "detail": "members=5"
+    }
+  ]
+}

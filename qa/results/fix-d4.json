@@ -1,0 +1,122 @@
+{
+  "at": "2026-12-10T10:20:44.685Z",
+  "pass": 23,
+  "total": 23,
+  "results": [
+    {
+      "name": "files?cwd=C:\\Windows → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "tree?cwd=C:\\Windows → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "read?cwd=C:\\Windows&file=win.ini → 403 且无内容",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "read?cwd=授权根外临时目录 → 403 且无 D4-SECRET",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "write 到授权根外 → 403 且未落盘",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "write 未在根外创建文件",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "create 在授权根外 → 403 且未落盘",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "create 未在根外创建文件",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "git-status?cwd=根外仓库 → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "git-diff?cwd=根外目录 → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "open-explorer targetPath=C:\\Windows → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"该路径不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "attach-local absPath=win.ini → 403",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"该文件不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "D15 git-diff 绝对路径读仓库外 → 400 且无 win.ini 内容",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"只能查看仓库内的文件\"}"
+    },
+    {
+      "name": "D15 git-diff 相对穿越读仓库外 → 400 且无 win.ini 内容",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"只能查看仓库内的文件\"}"
+    },
+    {
+      "name": "files?cwd=应用目录 → 200 且有文件",
+      "pass": true,
+      "detail": "n=80"
+    },
+    {
+      "name": "tree?cwd=应用目录 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "read package.json → 200 且内容正确",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "write+read 授权根内往返 → 200",
+      "pass": true,
+      "detail": "write=200 read=200"
+    },
+    {
+      "name": "git-status 授权根内仓库 → isGitRepo=true",
+      "pass": true,
+      "detail": "status=200 changes=2"
+    },
+    {
+      "name": "git-diff 已跟踪文件 → 200 且有 diff",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "git-diff 未跟踪文件 → 200 且回退为新增内容",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "attach-local 授权根内文件 → 201",
+      "pass": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "read 授权根内向上穿越仍被拦截",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"路径超出当前工作区范围\"}"
+    }
+  ]
+}
