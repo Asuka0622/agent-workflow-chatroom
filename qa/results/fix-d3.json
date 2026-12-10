@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-10T10:20:39.450Z",
+  "at": "2026-12-10T10:30:05.157Z",
   "pass": 14,
   "total": 14,
   "results": [
@@ -51,7 +51,7 @@
     {
       "name": "创建会话 → 201",
       "pass": true,
-      "detail": "status=201 id=room_mxhep4s0_ade8"
+      "detail": "status=201 id=room_mxhf199f_6d26"
     },
     {
       "name": "上传附件 → 201",
@@ -71,7 +71,7 @@
     {
       "name": "会话目录已清理",
       "pass": true,
-      "detail": "room_mxhep4s0_ade8"
+      "detail": "room_mxhf199f_6d26"
     }
   ]
 }

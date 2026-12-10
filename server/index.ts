@@ -28,7 +28,7 @@ import { readModelCatalog, resolveModelSource } from './modelCatalog.js';
 import { addModelMembers, joinedModelIds } from './modelMembers.js';
 import { keepStoredApiKey, keepStoredApiKeys, maskProviders } from './secrets.js';
 import { errorStatus, HttpError, publicErrorMessage, safeMessage } from './httpErrors.js';
-import { assertAuthorizedPath, isWithinRoot } from './workspaceRoots.js';
+import { assertAuthorizedPath, assertExistingWorkspaceDir, isWithinRoot } from './workspaceRoots.js';
 import { preflightWorkflow } from './preflight.js';
 import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
@@ -127,10 +127,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     if (executionMode !== undefined && !EXECUTION_MODES.has(executionMode)) {
       throw new HttpError('executionMode 只能是 real 或 mock');
     }
+    const repoPath = readString(raw, 'repoPath');
     return {
       title: readString(raw, 'title'),
       requirement: readString(raw, 'requirement'),
-      repoPath: readString(raw, 'repoPath') ?? '',
+      // Opening a room authorizes its folder, so the folder has to exist (D7).
+      repoPath: repoPath && repoPath.trim() ? assertExistingWorkspaceDir(repoPath) : '',
       branchName: readString(raw, 'branchName'),
       executionMode: (executionMode ?? 'real') as CreateRunPayload['executionMode'],
       startWorkflow: readBoolean(raw, 'startWorkflow'),
@@ -1447,6 +1449,11 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.post('/api/runs/:id/chat', async (req, res) => {
     try {
       const payload = req.body as ChatSendPayload;
+      // A chat message may switch the room to another folder, which authorizes that folder too (D7).
+      if (payload && payload.repoPath !== undefined && payload.repoPath !== null) {
+        if (typeof payload.repoPath !== 'string') throw new HttpError('字段 repoPath 必须是字符串');
+        if (payload.repoPath.trim()) payload.repoPath = assertExistingWorkspaceDir(payload.repoPath);
+      }
       const run = await engine.sendChatMessage(req.params.id, payload);
       res.json({ run });
     } catch (err) {
@@ -1476,8 +1483,18 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(404).json({ error: '运行记录不存在' });
       return;
     }
+    // Check the folder before touching anything, so a bad path cannot leave a half-applied update.
+    let nextRepoPath = '';
+    if (hasRepo) {
+      try {
+        nextRepoPath = assertExistingWorkspaceDir(repoPath!);
+      } catch (err) {
+        res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+        return;
+      }
+    }
     if (hasTitle) run = engine.renameRun(req.params.id, title!) || run;
-    if (hasRepo) run = engine.updateRunRepoPath(req.params.id, repoPath!) || run;
+    if (hasRepo) run = engine.updateRunRepoPath(req.params.id, nextRepoPath) || run;
     res.json({ run });
   });
 

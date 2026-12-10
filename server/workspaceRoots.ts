@@ -1,9 +1,14 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { agentHub } from './agentHub.js';
 import { listRuns } from './store.js';
 
 export class ForbiddenPathError extends Error {
   readonly status = 403;
+}
+
+export class InvalidWorkspaceError extends Error {
+  readonly status = 400;
 }
 
 /**
@@ -34,4 +39,23 @@ export function assertAuthorizedPath(target: string, what = '该路径'): string
   const abs = path.resolve(target);
   if (authorizedRoots().some((root) => isWithinRoot(root, abs))) return abs;
   throw new ForbiddenPathError(`${what}不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行`);
+}
+
+/**
+ * A room may only be opened in a folder that already exists and is a directory. Opening a room
+ * authorizes its folder for the workspace APIs, so a made-up path would silently grant access to
+ * whatever shows up there later, and a file path would authorize its parent folder's siblings.
+ */
+export function assertExistingWorkspaceDir(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) throw new InvalidWorkspaceError('工作区目录不能为空');
+  const abs = path.resolve(trimmed);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(abs);
+  } catch {
+    throw new InvalidWorkspaceError(`工作区目录不存在：${abs}`);
+  }
+  if (!stat.isDirectory()) throw new InvalidWorkspaceError(`工作区路径不是目录：${abs}`);
+  return abs;
 }
