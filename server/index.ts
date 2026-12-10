@@ -1,5 +1,6 @@
 import cors from 'cors';
 import express from 'express';
+import type { Request, Response } from 'express';
 import { standbyCommand, standbyResponse, STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
 import { readAgentProgressReport } from '../shared/workflowActivity.js';
 import { execFileSync, spawn } from 'node:child_process';
@@ -28,6 +29,8 @@ import { readModelCatalog, resolveModelSource } from './modelCatalog.js';
 import { addModelMembers, joinedModelIds } from './modelMembers.js';
 import { keepStoredApiKey, keepStoredApiKeys, maskProviders } from './secrets.js';
 import { errorStatus, HttpError, publicErrorMessage, safeMessage } from './httpErrors.js';
+import { assertWorkflow } from './workflowSchema.js';
+import { assertSafePathSegments } from './fileNames.js';
 import { assertAuthorizedPath, assertExistingWorkspaceDir, isWithinRoot } from './workspaceRoots.js';
 import { preflightWorkflow } from './preflight.js';
 import { discoverLocalMcpServers } from './mcpDiscover.js';
@@ -38,6 +41,7 @@ import {
 } from './cliRunner.js';
 import { engine } from './engine.js';
 import { MCP_TOOLS, handleMcpJsonRpc, type JsonRpcRequest } from './mcpServer.js';
+import { isMcpAuthorized, mcpToken, MCP_AUTH_HINT } from './mcpAuth.js';
 import { browserEvents, browserStatus, handleBrowserRpc, setBrowserEndpoint, setBrowserPaused } from './sharedBrowser.js';
 import {
   deleteRun,
@@ -99,6 +103,7 @@ export interface StartedServer {
 
 export function createApp(options?: { distDir?: string; portHint?: number; host?: string }) {
   const app = express();
+  app.disable('x-powered-by');
   const host = options?.host || '127.0.0.1';
 
   const statusOf = (err: unknown, fallback = 400) => errorStatus(err, fallback);
@@ -175,6 +180,20 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   // ===== Built-in Standard MCP Server (Streamable HTTP JSON-RPC 2.0) =====
+  app.get('/api/mcp/token', (_req, res) => {
+    const token = mcpToken();
+    res.json({ required: token !== null, token });
+  });
+
+  /** 401 for an MCP call without the token: history, members and joining are not public. */
+  const refuseMcp = (_req: Request, res: Response, body: unknown) => {
+    res.status(401).json({
+      jsonrpc: '2.0',
+      id: (body as JsonRpcRequest | undefined)?.id ?? null,
+      error: { code: -32001, message: MCP_AUTH_HINT },
+    });
+  };
+
   app.get('/mcp', (_req, res) => {
     res.json({
       name: 'multi-agent-chatroom',
@@ -188,6 +207,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   // ===== The shared browser (desktop app): members' MCP endpoint and the panel's status =====
   app.post('/mcp/browser', async (req, res) => {
+    if (!isMcpAuthorized(req)) {
+      refuseMcp(req, res, req.body);
+      return;
+    }
     const actor = String(req.query.member || '成员').slice(0, 40);
     const body = req.body;
     try {
@@ -240,6 +263,11 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/mcp', async (req, res) => {
+    // Checked before any streaming header is written, so a refused call gets a plain 401.
+    if (!isMcpAuthorized(req)) {
+      refuseMcp(req, res, req.body);
+      return;
+    }
     const body = req.body;
     const ac = new AbortController();
     const rpc = body as JsonRpcRequest | undefined;
@@ -362,8 +390,22 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.put('/api/assistant/settings', (req, res) => {
-    const body = (req.body || {}) as { providerId?: string | null; briefing?: boolean };
-    res.json(assistantView(updateAssistantSettings(body)));
+    try {
+      const raw = req.body;
+      if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
+        throw new HttpError('请求体必须是 JSON 对象');
+      }
+      const body = (raw || {}) as { providerId?: string | null; briefing?: boolean };
+      if (body.providerId !== undefined && body.providerId !== null && typeof body.providerId !== 'string') {
+        throw new HttpError('字段 providerId 必须是字符串或 null');
+      }
+      if (body.briefing !== undefined && typeof body.briefing !== 'boolean') {
+        throw new HttpError('字段 briefing 必须是布尔值');
+      }
+      res.json(assistantView(updateAssistantSettings(body)));
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.post('/api/assistant/chat', async (req, res) => {
@@ -1215,17 +1257,34 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.put('/api/workbench', (req, res) => {
-    const incoming = (req.body?.workbench || req.body || {}) as Partial<WorkbenchConfig>;
-    const current = loadWorkbench();
-    const next: WorkbenchConfig = {
-      skills: Array.isArray(incoming.skills) ? incoming.skills : current.skills,
-      plugins: Array.isArray(incoming.plugins) ? incoming.plugins : current.plugins,
-      knowledge: Array.isArray(incoming.knowledge) ? incoming.knowledge : current.knowledge,
-      templates: Array.isArray(incoming.templates) ? incoming.templates : current.templates,
-      schedules: Array.isArray(incoming.schedules) ? incoming.schedules : current.schedules,
-    };
-    saveWorkbench(next);
-    res.json({ workbench: next });
+    try {
+      const raw = req.body;
+      if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
+        throw new HttpError('请求体必须是 JSON 对象');
+      }
+      const incomingRaw = (raw as { workbench?: unknown } | undefined)?.workbench ?? raw ?? {};
+      if (typeof incomingRaw !== 'object' || incomingRaw === null || Array.isArray(incomingRaw)) {
+        throw new HttpError('workbench 必须是对象');
+      }
+      const incoming = incomingRaw as Partial<WorkbenchConfig>;
+      for (const key of ['skills', 'plugins', 'knowledge', 'templates', 'schedules'] as const) {
+        if (incoming[key] !== undefined && !Array.isArray(incoming[key])) {
+          throw new HttpError(`workbench.${key} 必须是数组`);
+        }
+      }
+      const current = loadWorkbench();
+      const next: WorkbenchConfig = {
+        skills: Array.isArray(incoming.skills) ? incoming.skills : current.skills,
+        plugins: Array.isArray(incoming.plugins) ? incoming.plugins : current.plugins,
+        knowledge: Array.isArray(incoming.knowledge) ? incoming.knowledge : current.knowledge,
+        templates: Array.isArray(incoming.templates) ? incoming.templates : current.templates,
+        schedules: Array.isArray(incoming.schedules) ? incoming.schedules : current.schedules,
+      };
+      saveWorkbench(next);
+      res.json({ workbench: next });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.get('/api/workbench/skills/discover', (req, res) => {
@@ -1285,24 +1344,26 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.put('/api/workflow', (req, res) => {
-    const { workflow } = req.body as { workflow?: WorkflowDefinition };
-    if (!workflow || !Array.isArray(workflow.nodes)) {
-      res.status(400).json({ error: '无效的工作流定义' });
-      return;
+    try {
+      const workflow = assertWorkflow((req.body as { workflow?: unknown } | undefined)?.workflow);
+      saveWorkflow(workflow);
+      // If current workflow matches an existing template id, also keep that template's saved node/model config synced
+      const templates = loadWorkflowTemplates();
+      const tIdx = templates.findIndex((t) => t.id === workflow.id);
+      // a built-in template is never rewritten from here: its stages can be edited and saved as the
+      // current workflow, but the template itself stays what ships with the app
+      if (tIdx >= 0 && !templates[tIdx].builtin) {
+        templates[tIdx] = {
+          ...templates[tIdx],
+          workflow: structuredClone(workflow),
+          updatedAt: new Date().toISOString(),
+        };
+        saveWorkflowTemplates(templates);
+      }
+      res.json({ workflow, templates });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
-    saveWorkflow(workflow);
-    // If current workflow matches an existing template id, also keep that template's saved node/model config synced
-    const templates = loadWorkflowTemplates();
-    const tIdx = templates.findIndex((t) => t.id === workflow.id);
-    if (tIdx >= 0) {
-      templates[tIdx] = {
-        ...templates[tIdx],
-        workflow: structuredClone(workflow),
-        updatedAt: new Date().toISOString(),
-      };
-      saveWorkflowTemplates(templates);
-    }
-    res.json({ workflow, templates });
   });
 
   app.post('/api/workflow/reset', (_req, res) => {
@@ -1335,7 +1396,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       });
       if (ac.signal.aborted || res.writableEnded) return;
       if (body.apply !== false) {
-        saveWorkflow(result.workflow);
+        saveWorkflow(assertWorkflow(result.workflow));
       }
       res.json(result);
     } catch (err) {
@@ -1367,39 +1428,50 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/workflow-templates', (req, res) => {
-    const body = (req.body || {}) as {
-      id?: string;
-      name?: string;
-      description?: string;
-      workflow?: WorkflowDefinition;
-    };
-    const name = (body.name || body.workflow?.name || '').trim().slice(0, 60);
-    if (!name || !body.workflow || !Array.isArray(body.workflow.nodes) || body.workflow.nodes.length === 0) {
-      res.status(400).json({ error: '请提供有效的模板名称与阶段节点' });
-      return;
-    }
-    const templates = loadWorkflowTemplates();
-    const id = body.id?.trim() || `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-    const nextItem: WorkflowPresetTemplate = {
-      id,
-      name,
-      description: (body.description || body.workflow.description || '自定义多模型工作流模板').trim(),
-      builtin: false,
-      workflow: {
-        ...structuredClone(body.workflow),
+    try {
+      const body = (req.body || {}) as {
+        id?: string;
+        name?: string;
+        description?: string;
+        workflow?: WorkflowDefinition;
+      };
+      const checked = assertWorkflow(body.workflow);
+      const name = (body.name || checked.name || '').trim().slice(0, 60);
+      if (!name) {
+        res.status(400).json({ error: '请提供有效的模板名称与阶段节点' });
+        return;
+      }
+      const templates = loadWorkflowTemplates();
+      const requestedId = body.id?.trim();
+      const existing = requestedId ? templates.find((t) => t.id === requestedId) : undefined;
+      if (existing?.builtin) {
+        res.status(400).json({ error: '内置模板不可覆盖，请另存为自定义模板' });
+        return;
+      }
+      const id = requestedId || `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const nextItem: WorkflowPresetTemplate = {
         id,
         name,
-      },
-      updatedAt: new Date().toISOString(),
-    };
-    const idx = templates.findIndex((t) => t.id === id);
-    if (idx >= 0) {
-      templates[idx] = { ...nextItem, builtin: templates[idx].builtin };
-    } else {
-      templates.push(nextItem);
+        description: (body.description || checked.description || '自定义多模型工作流模板').trim(),
+        builtin: false,
+        workflow: {
+          ...structuredClone(checked),
+          id,
+          name,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      const idx = templates.findIndex((t) => t.id === id);
+      if (idx >= 0) {
+        templates[idx] = nextItem;
+      } else {
+        templates.push(nextItem);
+      }
+      saveWorkflowTemplates(templates);
+      res.status(201).json({ template: nextItem, templates });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
-    saveWorkflowTemplates(templates);
-    res.status(201).json({ template: nextItem, templates });
   });
 
   app.post('/api/workflow-templates/:id/apply', (req, res) => {
@@ -1883,6 +1955,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         res.status(400).json({ error: '缺少文件路径' });
         return;
       }
+      assertSafePathSegments(rawFile, '文件路径');
       const { absPath, relPath } = resolveWithinRoot(rawCwd, rawFile);
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
       fs.writeFileSync(absPath, content, 'utf8');
@@ -1902,6 +1975,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         res.status(400).json({ error: '请输入名称或相对路径' });
         return;
       }
+      assertSafePathSegments(rawRel, '名称或相对路径');
       const { absPath, relPath } = resolveWithinRoot(rawCwd, rawRel);
       if (fs.existsSync(absPath)) {
         res.status(409).json({ error: '目标已存在' });
@@ -2290,7 +2364,14 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   const distDir = options?.distDir || path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('/{*splat}', (req, res) => {
+      // A missing file must not answer with the SPA shell: the browser would then parse HTML as
+      // JS / CSS / JSON and report a confusing syntax error instead of a 404.
+      const last = req.path.split('/').pop() || '';
+      if (/\.(?:js|mjs|cjs|css|map|json|webmanifest|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|eot|wasm|txt)$/i.test(last)) {
+        res.status(404).type('text/plain; charset=utf-8').send('Not Found');
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

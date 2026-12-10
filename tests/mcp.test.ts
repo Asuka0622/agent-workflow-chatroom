@@ -2,6 +2,7 @@ import { tmpRoot } from './helpers.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { startServer, type StartedServer } from '../server/index.js';
+import { mcpToken } from '../server/mcpAuth.js';
 
 // Real HTTP server on a random port: the bug this guards lived in the Express route, not the MCP handler.
 let srv: StartedServer;
@@ -15,10 +16,14 @@ after(async () => {
 });
 
 let rid = 0;
+const authHeaders = (): Record<string, string> => {
+  const token = mcpToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 async function tool(name: string, args: Record<string, unknown>) {
   const r = await fetch(`${base}/mcp`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++rid, method: 'tools/call', params: { name, arguments: args } }),
   });
   const j = (await r.json()) as { result: { content: Array<{ text: string }> } };

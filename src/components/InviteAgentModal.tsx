@@ -102,6 +102,21 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
 
   const origin = window.location.origin;
 
+  // /mcp is token protected: the config we hand out has to carry the token
+  const [mcpToken, setMcpToken] = useState('');
+  React.useEffect(() => {
+    let alive = true;
+    fetch('/api/mcp/token')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { token?: string | null } | null) => {
+        if (alive && j?.token) setMcpToken(j.token);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const chatPrompt = useMemo(() => {
     const address = `--url ${JSON.stringify(origin)}`;
     const room = roomId ? ` --room ${JSON.stringify(roomId)}` : '';
@@ -121,7 +136,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
     return `python "${bridgeResult.watchPyPath}"`;
   }, [bridgeResult]);
 
-  const mcpHttpUrl = `${origin}/mcp`;
+  const mcpHttpUrl = `${origin}/mcp${mcpToken ? `?token=${encodeURIComponent(mcpToken)}` : ''}`;
   const mcpHttpConfig = useMemo(
     () =>
       JSON.stringify(

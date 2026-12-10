@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { waitForStandbyTask } from '../cli/standby.js';
 import { agentHub } from '../server/agentHub.js';
 import { startServer, type StartedServer } from '../server/index.js';
+import { mcpToken } from '../server/mcpAuth.js';
 import type { StandbyResponse } from '../shared/standby.js';
 
 process.env.CHATROOM_BRIDGE_DIR = path.join(tmpRoot, 'standby-transport-bridge');
@@ -29,7 +30,11 @@ test('a browser MCP client gets an open event stream, a heartbeat, and then the 
   try {
     const response = await fetch(`${base}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(mcpToken() ? { Authorization: `Bearer ${mcpToken()}` } : {}),
+      },
       body: JSON.stringify({
         jsonrpc: '2.0', id: 11, method: 'tools/call',
         params: { name: 'chatroom_wait', arguments: { agentId: agent.id, timeoutSec: 20 } },

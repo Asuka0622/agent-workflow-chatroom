@@ -5,6 +5,7 @@
 import { EventEmitter } from 'node:events';
 import type { JsonRpcRequest, JsonRpcResponse } from './mcpServer.js';
 import type { McpServerSpec } from './mcpAttach.js';
+import { mcpToken } from './mcpAuth.js';
 
 export interface BrowserElement {
   ref: string;
@@ -77,12 +78,15 @@ export function browserStatus() {
 /** The MCP server entry given to a CLI member, named so the page can say who is acting. */
 export function sharedBrowserSpec(memberName: string): McpServerSpec | null {
   if (!driver || !baseUrl) return null;
+  const token = mcpToken();
   return {
     key: 'shared_browser',
     name: '共用浏览器',
     kind: 'mcp_http',
     transport: 'http',
     url: `${baseUrl}/mcp/browser?member=${encodeURIComponent(memberName || '成员')}`,
+    // the endpoint is token protected, so hand the member the token with the config
+    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
   };
 }
 

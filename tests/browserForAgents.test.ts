@@ -61,6 +61,7 @@ describe('the shared browser for agents that join from their own client', () => 
     const printed: string[] = [];
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (String(url).endsWith('/api/mcp/token')) return new Response(JSON.stringify({ required: false, token: null }));
       if (String(url).endsWith('/api/agents')) return new Response(JSON.stringify({ agents: [{ id: 'agent_deepseek', name: 'DeepSeek-V4.1-Flash' }] }));
       const { callBrowserTool } = await import('../server/sharedBrowser.js');
       const req = JSON.parse(String(init!.body)) as { params: { name: string; arguments: Record<string, unknown> } };
@@ -71,7 +72,8 @@ describe('the shared browser for agents that join from their own client', () => 
       const ctx = { baseUrl: 'http://127.0.0.1:4310', asJson: false, agentId: 'agent_deepseek' };
       assert.equal(await runBrowserCommand(['browser', 'look'], {}, ctx), 0);
       assert.match(printed.join('\n'), /\[e1\] button "开始"/);
-      assert.match(calls[1].url, /\/mcp\/browser\?member=DeepSeek-V4\.1-Flash$/, 'acts under the agent name');
+      const browserCall = calls.find((c) => c.url.includes('/mcp/browser'));
+      assert.match(browserCall!.url, /\/mcp\/browser\?member=DeepSeek-V4\.1-Flash$/, 'acts under the agent name');
 
       await runBrowserCommand(['browser', 'type', 'e2', '你好', '环音'], { enter: true }, ctx);
       assert.deepEqual((calls.at(-1)!.body as { params: { arguments: unknown } }).params.arguments, { ref: 'e2', text: '你好 环音', submit: true });

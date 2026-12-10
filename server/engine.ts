@@ -38,6 +38,7 @@ import {
   runShellCommand,
 } from './cliRunner.js';
 import { agentHub } from './agentHub.js';
+import { assertSafePathSegments } from './fileNames.js';
 import { autoRefreshBalance } from './balance.js';
 import { runMockChatReply, runMockNode } from './mockRunner.js';
 import { buildGlobalWorkbenchContext } from './workbench.js';
@@ -3103,6 +3104,7 @@ ${promptBody}${editHint}`;
     const state = run.nodes[node.id];
     const rootDir = path.resolve(run.repoPath || process.cwd());
     const relTarget = (node.targetFilePath || '').trim() || `workflow-output-${node.id}.md`;
+    assertSafePathSegments(relTarget, '写入路径');
     const abs = path.isAbsolute(relTarget) ? path.resolve(relTarget) : path.resolve(rootDir, relTarget);
     const checkRel = path.relative(rootDir, abs);
     if (checkRel.startsWith('..') || path.isAbsolute(checkRel)) {

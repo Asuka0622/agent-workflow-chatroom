@@ -894,7 +894,16 @@ async function main(): Promise<void> {
 
   // 14. mcp — Stdio JSON-RPC 2.0 MCP Server bridge forwarding to local POST /mcp
   if (cmd === 'mcp') {
-    const mcpUrl = `${baseUrl.replace(/\/+$/, '')}/mcp`;
+    const root = baseUrl.replace(/\/+$/, '');
+    // /mcp is token protected; the bridge runs on this machine, so it asks the local service for it
+    let token = '';
+    try {
+      const tokenRes = await fetch(`${root}/api/mcp/token`);
+      if (tokenRes.ok) token = String(((await tokenRes.json()) as { token?: string | null }).token || '');
+    } catch {
+      // connection problems are reported per request below
+    }
+    const mcpUrl = `${root}/mcp${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     let buffer = '';
     process.stdin.setEncoding('utf8');
     const processLine = async (line: string) => {

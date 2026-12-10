@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSafeFileName } from './fileNames.js';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
 import { cliCommandName, providerMemberName } from '../shared/providerModels.js';
@@ -454,7 +455,9 @@ export function saveArtifact(
 ): string {
   const artifactsDir = path.join(getRunDir(runId), 'artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
-  const filePath = path.join(artifactsDir, path.basename(filename));
+  const base = path.basename(filename);
+  assertSafeFileName(base, '产物文件名');
+  const filePath = path.join(artifactsDir, base);
   fs.writeFileSync(filePath, content, 'utf8');
   return filePath;
 }
@@ -473,7 +476,8 @@ export function saveUploadedFile(
   const dir = getUploadsDir(runId);
   const base = path.basename(originalName || 'file').replace(/[\\/:*?"<>|]+/g, '_');
   const stamp = Date.now().toString(36);
-  const storedName = `${stamp}_${base}`.slice(0, 120);
+  // the slice can cut a name right after a dot or space, which Windows then refuses
+  const storedName = `${stamp}_${base}`.slice(0, 120).replace(/[. ]+$/, '') || `${stamp}_file`;
   const savedPath = path.join(dir, storedName);
   fs.writeFileSync(savedPath, buffer);
   return { storedName, savedPath };
