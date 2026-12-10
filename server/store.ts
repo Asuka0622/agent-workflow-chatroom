@@ -426,7 +426,13 @@ export function resetWorkflow(): WorkflowDefinition {
   return def;
 }
 
+/** Run ids become folder names, so anything that is not a plain id must never reach the filesystem. */
+export function isSafeRunId(runId: unknown): runId is string {
+  return typeof runId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(runId);
+}
+
 export function getRunDir(runId: string): string {
+  if (!isSafeRunId(runId)) throw new Error('非法的运行 ID');
   return path.join(getPaths().runsDir, runId);
 }
 
@@ -448,7 +454,7 @@ export function saveArtifact(
 ): string {
   const artifactsDir = path.join(getRunDir(runId), 'artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
-  const filePath = path.join(artifactsDir, filename);
+  const filePath = path.join(artifactsDir, path.basename(filename));
   fs.writeFileSync(filePath, content, 'utf8');
   return filePath;
 }
@@ -474,6 +480,7 @@ export function saveUploadedFile(
 }
 
 export function loadRun(runId: string): WorkflowRun | null {
+  if (!isSafeRunId(runId)) return null;
   ensureDirs();
   const filePath = path.join(getRunDir(runId), 'run.json');
   if (!fs.existsSync(filePath)) return null;
@@ -500,6 +507,7 @@ export function listRuns(): WorkflowRun[] {
 }
 
 export function deleteRun(runId: string): boolean {
+  if (!isSafeRunId(runId)) return false;
   const dir = getRunDir(runId);
   if (!fs.existsSync(dir)) return false;
   fs.rmSync(dir, { recursive: true, force: true });

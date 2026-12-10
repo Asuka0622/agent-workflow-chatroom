@@ -26,6 +26,9 @@ import { agentHub } from './agentHub.js';
 import { testProviderConnection } from './apiRunner.js';
 import { readModelCatalog, resolveModelSource } from './modelCatalog.js';
 import { addModelMembers, joinedModelIds } from './modelMembers.js';
+import { keepStoredApiKey, keepStoredApiKeys, maskProviders } from './secrets.js';
+import { errorStatus, HttpError, publicErrorMessage, safeMessage } from './httpErrors.js';
+import { assertAuthorizedPath, isWithinRoot } from './workspaceRoots.js';
 import { preflightWorkflow } from './preflight.js';
 import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
@@ -39,6 +42,7 @@ import { browserEvents, browserStatus, handleBrowserRpc, setBrowserEndpoint, set
 import {
   deleteRun,
   getUploadsDir,
+  isSafeRunId,
   listRuns,
   loadMemberUsage,
   loadProviders,
@@ -97,6 +101,63 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   const app = express();
   const host = options?.host || '127.0.0.1';
 
+  const statusOf = (err: unknown, fallback = 400) => errorStatus(err, fallback);
+
+  const EXECUTION_MODES = new Set(['real', 'mock']);
+  const readString = (body: Record<string, unknown>, key: string): string | undefined => {
+    const value = body[key];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') throw new HttpError(`字段 ${key} 必须是字符串`);
+    return value;
+  };
+  const readBoolean = (body: Record<string, unknown>, key: string): boolean | undefined => {
+    const value = body[key];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'boolean') throw new HttpError(`字段 ${key} 必须是布尔值`);
+    return value;
+  };
+
+  /** Rejects non-object bodies and wrong field types with 400 instead of letting them blow up as a 500. */
+  const parseCreateRunPayload = (body: unknown): CreateRunPayload => {
+    if (body !== undefined && body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+      throw new HttpError('请求体必须是 JSON 对象');
+    }
+    const raw = (body || {}) as Record<string, unknown>;
+    const executionMode = readString(raw, 'executionMode');
+    if (executionMode !== undefined && !EXECUTION_MODES.has(executionMode)) {
+      throw new HttpError('executionMode 只能是 real 或 mock');
+    }
+    return {
+      title: readString(raw, 'title'),
+      requirement: readString(raw, 'requirement'),
+      repoPath: readString(raw, 'repoPath') ?? '',
+      branchName: readString(raw, 'branchName'),
+      executionMode: (executionMode ?? 'real') as CreateRunPayload['executionMode'],
+      startWorkflow: readBoolean(raw, 'startWorkflow'),
+      autoMergeEnabled: readBoolean(raw, 'autoMergeEnabled'),
+      autoDeployEnabled: readBoolean(raw, 'autoDeployEnabled'),
+      checkCommand: readString(raw, 'checkCommand'),
+      deployCommand: readString(raw, 'deployCommand'),
+    };
+  };
+
+  // Only loopback hosts may talk to this server: without this check any web page could point a DNS
+  // record at 127.0.0.1 and read local files or run commands through the API.
+  const allowedHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  for (const extra of (process.env.RINNE_ALLOWED_HOSTS || '').split(',')) {
+    const name = extra.trim().toLowerCase();
+    if (name) allowedHosts.add(name);
+  }
+  app.use((req, res, next) => {
+    const raw = (req.headers.host || '').trim().toLowerCase();
+    const allowed = Boolean(raw) && [...allowedHosts].some((h) => raw === h || raw.startsWith(`${h}:`));
+    if (!allowed) {
+      res.status(403).json({ error: '仅允许通过本机回环地址（127.0.0.1 / localhost）访问' });
+      return;
+    }
+    next();
+  });
+
   app.use(cors({ origin: /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/ }));
   app.use(express.json({ limit: '25mb' }));
 
@@ -145,7 +206,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(500).json({
         jsonrpc: '2.0',
         id: (body as JsonRpcRequest | undefined)?.id ?? null,
-        error: { code: -32603, message: err instanceof Error ? err.message : 'Internal MCP error' },
+        error: { code: -32603, message: publicErrorMessage(err) },
       });
     }
   });
@@ -254,7 +315,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         id: (body as JsonRpcRequest | undefined)?.id ?? null,
         error: {
           code: -32603,
-          message: err instanceof Error ? err.message : 'Internal MCP error',
+          message: publicErrorMessage(err),
         },
       };
       if (streamWait) res.end(`event: message\ndata: ${JSON.stringify(failure)}\n\n`);
@@ -314,7 +375,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const openRoomId = last?.actions?.find((a) => a.type === 'open' && a.status === 'done')?.openRoomId;
       res.json({ ...assistantView(state), openRoomId });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -331,7 +392,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       );
       res.json({ ...assistantView(state), openRoomId });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -594,7 +655,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const task = agentHub.pullPendingTask(req.params.agentId);
       res.json({ task });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(404).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -661,7 +722,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = publicErrorMessage(err);
       if (!res.destroyed && !res.writableEnded) {
         if (isStream) {
           res.write(`${JSON.stringify({ type: 'error', error: msg })}\n`);
@@ -742,7 +803,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         note: '当前聊天室已切换为按需启动模式，无需循环轮询；拿到 null 时请直接结束本轮。',
       });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(404).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -844,7 +905,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           : {}),
       });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(404).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -944,7 +1005,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   // ===== Providers =====
   app.get('/api/providers', (_req, res) => {
-    res.json({ providers: loadProviders() });
+    res.json({ providers: maskProviders(loadProviders()) });
   });
 
   app.get('/api/providers/:source/models', async (req, res) => {
@@ -962,7 +1023,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         notice: catalog.notice,
       });
     } catch (err) {
-      res.status(503).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(503).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -990,9 +1051,9 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       if (catalog.command) current.base.command = catalog.command;
       const result = addModelMembers(existing, current, catalog.entries, modelIds, catalog.allowManual);
       saveProviders(result.providers);
-      res.json({ memberIds: result.memberIds, providers: loadProviders() });
+      res.json({ memberIds: result.memberIds, providers: maskProviders(loadProviders()) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1002,8 +1063,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(400).json({ error: 'providers 必须为非空数组' });
       return;
     }
-    saveProviders(providers);
-    res.json({ providers: loadProviders() });
+    saveProviders(keepStoredApiKeys(providers, loadProviders()));
+    res.json({ providers: maskProviders(loadProviders()) });
   });
 
   app.patch('/api/providers/:id', (req, res) => {
@@ -1014,7 +1075,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(404).json({ error: '未找到对应模型' });
       return;
     }
-    const next: ProviderConfig = { ...list[idx], ...patch, id: list[idx].id };
+    const next: ProviderConfig = keepStoredApiKey({ ...list[idx], ...patch, id: list[idx].id }, list[idx]);
     if (patch.avatar !== undefined) {
       next.avatar = patch.avatar.trim() || undefined;
     }
@@ -1025,7 +1086,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     list[idx] = next;
     saveProviders(list);
     const providers = loadProviders();
-    res.json({ provider: providers[idx], providers });
+    res.json({ provider: maskProviders([providers[idx]])[0], providers: maskProviders(providers) });
   });
 
   app.post('/api/providers/check', async (_req, res) => {
@@ -1034,18 +1095,29 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const health = await checkAllEnvironment(providers);
       res.json({ health });
     } catch (err) {
-      res.status(500).json({ error: String(err) });
+      console.error('[rinne] 检查模型环境失败:', err);
+      res.status(500).json({ error: '检查模型环境失败' });
     }
   });
 
   app.post('/api/providers/test', async (req, res) => {
     const { provider } = (req.body || {}) as { provider?: ProviderConfig };
-    if (!provider) {
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) {
       res.status(400).json({ error: '缺少 provider 配置' });
       return;
     }
-    const result = await testProviderConnection(provider);
-    res.json(result);
+    if (typeof provider.id !== 'string' || !provider.id.trim()) {
+      res.status(400).json({ error: 'provider.id 必须是字符串' });
+      return;
+    }
+    try {
+      // the browser only holds the masked key: test with the stored one when it did not retype it
+      const stored = loadProviders().find((p) => p.id === provider.id);
+      const result = await testProviderConnection(keepStoredApiKey(provider, stored));
+      res.json({ ...result, message: safeMessage(result.message) });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.post('/api/providers/launch-terminal', (req, res) => {
@@ -1059,6 +1131,21 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     if (shouldAutoRun && (!cleanCmd || cleanCmd.startsWith('#'))) {
       res.status(400).json({ error: '请先填写可执行的终端命令（不能是注释）' });
       return;
+    }
+    if (shouldAutoRun) {
+      // Auto-running means executing whatever arrives here, so only the install / login commands the
+      // user already saved in the model pool may be run; anything else has to be copied and pasted.
+      const allowed = new Set<string>();
+      for (const p of loadProviders()) {
+        for (const candidate of [p.installCmd, p.loginCmd]) {
+          const text = (candidate || '').trim();
+          if (text) allowed.add(text);
+        }
+      }
+      if (!allowed.has(cleanCmd)) {
+        res.status(403).json({ error: '只允许自动执行模型池中已保存的安装/登录命令，其他命令请用「复制命令」手动执行' });
+        return;
+      }
     }
     try {
       const safeTitle = (title || 'Multi-Agent Terminal').replace(/['"`\r\n]/g, '').slice(0, 48);
@@ -1115,7 +1202,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
       res.json({ ok: true, launched: cleanCmd, autoRun: shouldAutoRun });
     } catch (err) {
-      res.status(500).json({ error: `打开本机终端失败：${err instanceof Error ? err.message : String(err)}` });
+      console.error('[rinne] 打开本机终端失败:', err);
+      res.status(500).json({ error: `打开本机终端失败：${publicErrorMessage(err)}` });
     }
   });
 
@@ -1151,7 +1239,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const result = await importSkillsFromUrl(url);
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1185,7 +1273,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const out = await workbenchScheduler.runNow(req.params.id, roomId);
       res.json(out);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1250,7 +1338,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.json(result);
     } catch (err) {
       if (ac.signal.aborted || res.writableEnded) return;
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     } finally {
       req.off('close', onClose);
     }
@@ -1268,7 +1356,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const report = await preflightWorkflow(workflow, { repoPath: body.repoPath, live: Boolean(body.live), signal: ac.signal });
       if (!res.writableEnded) res.json({ report });
     } catch (err) {
-      if (!res.writableEnded) res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      if (!res.writableEnded) res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1346,12 +1434,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/runs', (req, res) => {
-    const payload = (req.body || {}) as CreateRunPayload;
     try {
-      const run = engine.createAndStartRun(payload);
+      const run = engine.createAndStartRun(parseCreateRunPayload(req.body));
       res.status(201).json({ run });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      const status = statusOf(err, 500);
+      if (status >= 500) console.error('[rinne] 创建会话失败:', err);
+      res.status(status).json({ error: status >= 500 ? '服务器内部错误' : publicErrorMessage(err) });
     }
   });
 
@@ -1361,7 +1450,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const run = await engine.sendChatMessage(req.params.id, payload);
       res.json({ run });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1404,7 +1493,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const run = engine.submitApproval(req.params.id, payload);
       res.json({ run });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1418,7 +1507,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const run = await engine.rerunFromNode(req.params.id, nodeId);
       res.json({ run });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1427,7 +1516,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ diff: await engine.nodeWorktreeDiff(req.params.id, req.params.nodeId) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1440,7 +1529,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ run: await engine.resolveNodeWorktree(req.params.id, req.params.nodeId, action) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1449,7 +1538,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ diff: await engine.messageWorktreeDiff(req.params.id, req.params.msgId) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1458,7 +1547,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ diff: await engine.collabBranchDiff(req.params.id) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1471,7 +1560,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ run: await engine.resolveCollabBranch(req.params.id, action) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1484,7 +1573,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ run: await engine.resolveMessageWorktree(req.params.id, req.params.msgId, action) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1501,7 +1590,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       res.json({ run: await engine.retractMessage(req.params.id, req.params.msgId) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1519,7 +1608,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       ? req.query.cwd.trim()
       : process.cwd();
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-    const rootDir = path.resolve(rawCwd);
+    let rootDir: string;
+    try {
+      rootDir = assertAuthorizedPath(rawCwd, '工作区目录');
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+      return;
+    }
     if (!fs.existsSync(rootDir)) {
       res.json({ rootDir, files: [] });
       return;
@@ -1589,9 +1684,9 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ rootDir, files: files.slice(0, 80) });
   });
 
-  /** Safe path resolver guaranteeing target stays strictly within rootDir */
+  /** Safe path resolver guaranteeing target stays strictly within an authorized rootDir */
   const resolveWithinRoot = (rawCwd: string, rawTarget = ''): { rootDir: string; absPath: string; relPath: string } => {
-    const rootDir = path.resolve(rawCwd || process.cwd());
+    const rootDir = assertAuthorizedPath(rawCwd || process.cwd(), '工作区目录');
     const absPath = rawTarget
       ? path.isAbsolute(rawTarget)
         ? path.resolve(rawTarget)
@@ -1674,7 +1769,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
       res.json({ rootDir, dir: relPath, entries: entries.slice(0, 300) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1758,7 +1853,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         content: isBinary ? '' : buf.toString('utf8'),
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1777,7 +1872,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const stat = fs.statSync(absPath);
       res.json({ ok: true, absPath, relPath, size: stat.size });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1803,7 +1898,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
       res.json({ ok: true, absPath, relPath, kind });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1811,7 +1906,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
       ? req.query.cwd.trim()
       : process.cwd();
-    const rootDir = path.resolve(rawCwd);
+    let rootDir: string;
+    try {
+      rootDir = assertAuthorizedPath(rawCwd, '工作区目录');
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+      return;
+    }
     if (!fs.existsSync(rootDir)) {
       res.json({ isGitRepo: false, branch: '', changes: [] });
       return;
@@ -1885,7 +1986,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         ? req.query.cwd.trim()
         : process.cwd();
       const rawFile = typeof req.query.file === 'string' ? req.query.file.trim() : '';
-      const rootDir = path.resolve(rawCwd);
+      let rootDir: string;
+      try {
+        rootDir = assertAuthorizedPath(rawCwd, '工作区目录');
+      } catch (err) {
+        res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+        return;
+      }
       if (!rawFile) {
         res.status(400).json({ error: '缺少文件参数' });
         return;
@@ -1895,6 +2002,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
+
+      // the file has to live inside this repository: never read anything outside it
+      const absFile = path.resolve(gitTop, rawFile);
+      if (!isWithinRoot(gitTop, absFile)) {
+        res.status(400).json({ error: '只能查看仓库内的文件' });
+        return;
+      }
 
       let diffText = '';
       try {
@@ -1916,7 +2030,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
 
       if (!diffText.trim()) {
-        const abs = path.resolve(gitTop, rawFile);
+        const abs = absFile;
         if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size <= 256 * 1024) {
           const text = fs.readFileSync(abs, 'utf8');
           diffText = `--- /dev/null\n+++ b/${rawFile}\n@@ -0,0 +1,${text.split('\n').length} @@\n${text
@@ -1928,14 +2042,19 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
       res.json({ file: rawFile, diff: diffText });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
   app.post('/api/workspace/open-explorer', (req, res) => {
     try {
       const target = typeof req.body?.targetPath === 'string' ? req.body.targetPath.trim() : '';
-      if (!target || !fs.existsSync(target)) {
+      if (!target) {
+        res.status(404).json({ error: '路径不存在' });
+        return;
+      }
+      assertAuthorizedPath(target, '该路径');
+      if (!fs.existsSync(target)) {
         res.status(404).json({ error: '路径不存在' });
         return;
       }
@@ -1950,7 +2069,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -1962,7 +2081,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         return;
       }
       const { absPath } = (req.body || {}) as { absPath?: string };
-      if (!absPath?.trim() || !fs.existsSync(absPath)) {
+      if (!absPath?.trim()) {
+        res.status(404).json({ error: '找不到指定的本地文件' });
+        return;
+      }
+      assertAuthorizedPath(absPath, '该文件');
+      if (!fs.existsSync(absPath)) {
         res.status(404).json({ error: '找不到指定的本地文件' });
         return;
       }
@@ -2015,7 +2139,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         },
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -2050,11 +2174,16 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         },
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
   app.get('/api/runs/:id/uploads/:fileName', (req, res) => {
+    // an unknown or unsafe id must not create folders, and must not be used as a path segment
+    if (!isSafeRunId(req.params.id) || !engine.getRun(req.params.id)) {
+      res.status(404).json({ error: '运行记录不存在' });
+      return;
+    }
     const dir = getUploadsDir(req.params.id);
     const safe = path.basename(req.params.fileName);
     const fullPath = path.join(dir, safe);
@@ -2079,7 +2208,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       });
       res.status(201).json({ run });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -2088,7 +2217,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const run = engine.deleteMaterial(req.params.id, req.params.materialId);
       res.json({ run });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -2097,7 +2226,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const md = engine.exportMarkdown(req.params.id);
       res.type('text/markdown; charset=utf-8').send(md);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(404).json({ error: publicErrorMessage(err) });
     }
   });
 
@@ -2134,6 +2263,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     });
   });
 
+  // Unknown API routes must answer 404 JSON instead of falling through to the SPA shell below, which
+  // used to turn typos and bad calls into a 200 HTML page.
+  app.use(['/api', '/mcp'], (req, res) => {
+    res.status(404).json({ error: `接口不存在: ${req.method} ${req.path}` });
+  });
+
   // Serve built frontend
   const distDir = options?.distDir || path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
@@ -2142,6 +2277,15 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Last resort: anything that reaches here (async throws, body-parser failures) answers JSON and never
+  // leaks internal details; the real error only goes to the server log.
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = errorStatus(err, 500);
+    if (status >= 500) console.error(`[rinne] ${req.method} ${req.originalUrl} 未处理错误:`, err);
+    if (res.headersSent) return;
+    res.status(status).json({ error: status >= 500 ? '服务器内部错误' : publicErrorMessage(err) });
+  });
 
   return app;
 }
