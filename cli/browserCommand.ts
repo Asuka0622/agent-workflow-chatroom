@@ -34,8 +34,23 @@ async function memberName(ctx: BrowserCtx): Promise<string> {
   }
 }
 
+let cachedToken: string | null = null;
+async function mcpToken(ctx: BrowserCtx): Promise<string> {
+  if (cachedToken !== null) return cachedToken;
+  try {
+    const r = await fetch(`${ctx.baseUrl.replace(/\/+$/, '')}/api/mcp/token`);
+    cachedToken = r.ok ? String(((await r.json()) as { token?: string | null }).token || '') : '';
+  } catch {
+    cachedToken = '';
+  }
+  return cachedToken;
+}
+
 async function callTool(ctx: BrowserCtx, actor: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  const url = `${ctx.baseUrl.replace(/\/+$/, '')}/mcp/browser?member=${encodeURIComponent(actor)}`;
+  const token = await mcpToken(ctx);
+  const url = `${ctx.baseUrl.replace(/\/+$/, '')}/mcp/browser?member=${encodeURIComponent(actor)}${
+    token ? `&token=${encodeURIComponent(token)}` : ''
+  }`;
   let res: Response;
   try {
     res = await fetch(url, {

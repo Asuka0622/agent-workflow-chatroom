@@ -36,6 +36,7 @@ import { runForWorkflowCanvas } from '../workflowRunView';
 import { useWorkflowActivityClock, WorkflowNodeLive } from './WorkflowNodeLive';
 import { MarkdownView } from './MarkdownView';
 import { MemberShare } from './MemberShare';
+import { useI18n } from '../i18n';
 
 export type WorkspaceTab = 'progress' | 'materials' | 'stages';
 
@@ -144,6 +145,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   onExportMarkdown,
 }) => {
   const canvasRun = runForWorkflowCanvas(run, workflow);
+  const { tr } = useI18n();
   const [expandedStageId, setExpandedStageId] = useState<string | null>(null);
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
@@ -159,7 +161,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   const [newStageProvider, setNewStageProvider] = useState('');
   const [newStageParallel, setNewStageParallel] = useState(false);
   const [newStagePrompt, setNewStagePrompt] = useState(
-    '你是当前阶段负责专家（当前模型：{{providerName}}）。请结合原始需求与前序阶段产出完成本阶段工作。\n\n【用户需求】\n{{requirement}}\n\n【前序产出】\n{{previousOutput}}',
+    tr('你是当前阶段负责专家（当前模型：{{providerName}}）。请结合原始需求与前序阶段产出完成本阶段工作。\n\n【用户需求】\n{{requirement}}\n\n【前序产出】\n{{previousOutput}}', 'You are the expert in charge of this stage (model: {{providerName}}). Finish this stage using the original requirement and the outputs of earlier stages.\n\n[Requirement]\n{{requirement}}\n\n[Previous output]\n{{previousOutput}}'),
   );
 
   // Save as new template form
@@ -188,7 +190,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     const rewired = rewireSequentialDeps(copy);
     await onSaveWorkflow(
       { ...workflow, nodes: rewired, edges: rebuildWorkflowEdges(rewired) },
-      `已调整「${moved.title}」顺序`,
+      tr(`已调整「${moved.title}」顺序`, `Reordered ${moved.title}`),
     );
   };
 
@@ -202,7 +204,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     const rewired = rewireSequentialDeps(remaining);
     await onSaveWorkflow(
       { ...workflow, nodes: rewired, edges: rebuildWorkflowEdges(rewired) },
-      `已删除阶段「${title}」`,
+      tr(`已删除阶段「${title}」`, `Deleted stage ${title}`),
     );
     if (expandedStageId === nodeId) setExpandedStageId(null);
   };
@@ -221,7 +223,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     const newNode: WorkflowNodeConfig = {
       id,
       title,
-      subtitle: newStageSubtitle.trim() || (newStageKind === 'human_gate' ? '人工确认或打回' : '自定义协作阶段'),
+      subtitle: newStageSubtitle.trim() || (newStageKind === 'human_gate' ? tr('人工确认或打回', 'Human review or send back') : tr('自定义协作阶段', 'Custom collaboration stage')),
       lane: newStageKind === 'human_gate' ? 'human' : 'claude',
       kind: newStageKind,
       providerId: newStageKind === 'human_gate' ? 'human' : newStageProvider,
@@ -235,7 +237,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     const nextNodes = rewireSequentialDeps([...workflow.nodes, newNode]);
     await onSaveWorkflow(
       { ...workflow, nodes: nextNodes, edges: rebuildWorkflowEdges(nextNodes) },
-      `已新增阶段「${title}」`,
+      tr(`已新增阶段「${title}」`, `Added stage ${title}`),
     );
     setNewStageTitle('');
     setNewStageSubtitle('');
@@ -256,7 +258,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     const rewired = rewireSequentialDeps(copy);
     await onSaveWorkflow(
       { ...workflow, nodes: rewired, edges: rebuildWorkflowEdges(rewired) },
-      parallel ? `已设为与「${prev.title}」并行` : '已改为顺序执行',
+      parallel ? tr(`已设为与「${prev.title}」并行`, `Now parallel with ${prev.title}`) : tr('已改为顺序执行', 'Switched back to sequential'),
     );
   };
 
@@ -295,7 +297,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
         return {
           id: n.id,
           title: n.title,
-          author: st.providerUsed || providerMap.get(n.providerId)?.shortName || '人工',
+          author: st.providerUsed || providerMap.get(n.providerId)?.shortName || tr('人工', 'Human'),
           content: st.output,
           status: st.status,
           updatedAt: st.finishedAt || st.startedAt || run.updatedAt,
@@ -312,7 +314,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     setSavingMat(true);
     try {
       await onAddMaterial({
-        title: matTitle.trim() || '参考资料',
+        title: matTitle.trim() || tr('参考资料', 'Reference material'),
         content: matContent.trim(),
         source: 'manual',
       });
@@ -350,23 +352,23 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
     <aside className="task-drawer">
       <div className="stage-drawer-head">
         <div>
-          <div className="td-title">任务看板与资料库</div>
+          <div className="td-title">{tr('任务看板与资料库', 'Task board & library')}</div>
           <div className="td-sub">
-            进度 {progressStats.completed}/{progressStats.total} · 资料{' '}
-            {manualMaterials.length + stageArtifacts.length} 份
+            {tr('进度', 'Progress')} {progressStats.completed}/{progressStats.total} · {tr('资料', 'Materials')}{' '}
+            {manualMaterials.length + stageArtifacts.length} {tr('份', 'items')}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
           {window.desktopApi?.isDesktop && (
             <button
               className="btn btn-sm"
-              title="在资源管理器打开本机资料目录"
+              title={tr('在资源管理器打开本机资料目录', 'Open the local data folder in Explorer')}
               onClick={() => void window.desktopApi?.openDataDir()}
             >
               <FolderOpen size={13} />
             </button>
           )}
-          <button className="btn btn-sm" onClick={onClose} title="收起">
+          <button className="btn btn-sm" onClick={onClose} title={tr('收起', 'Collapse')}>
             <X size={14} />
           </button>
         </div>
@@ -382,14 +384,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
             onChangeTab('progress');
           }}
         >
-          任务进度
+          {tr('任务进度', 'Task progress')}
         </button>
         <button
           type="button"
           className={`ws-tab ${activeTab === 'materials' ? 'active' : ''}`}
           onClick={() => onChangeTab('materials')}
         >
-          任务资料 ({manualMaterials.length + stageArtifacts.length})
+          {tr('任务资料', 'Task materials')} ({manualMaterials.length + stageArtifacts.length})
         </button>
         <button
           type="button"
@@ -399,7 +401,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
             onChangeTab('stages');
           }}
         >
-          板块编排
+          {tr('板块编排', 'Stage layout')}
         </button>
       </div>
 
@@ -412,16 +414,16 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
               <div className="progress-summary-top">
                 <span className="td-state">
                   {progressStats.waiting
-                    ? '等待人工拍板'
+                    ? tr('等待人工拍板', 'Waiting for your decision')
                     : progressStats.running
-                      ? `执行中：${progressStats.running.title}`
+                      ? tr(`执行中：${progressStats.running.title}`, `Running: ${progressStats.running.title}`)
                       : progressStats.pct === 100
-                        ? '全部板块已完成'
+                        ? tr('全部板块已完成', 'All stages finished')
                         : progressStats.completed > 0
-                          ? '任务进行中'
-                          : '尚未启动板块流程'}
+                          ? tr('任务进行中', 'Task in progress')
+                          : tr('尚未启动板块流程', 'No stage run started yet')}
                 </span>
-                <span className="progress-pct">节点已处理 {progressStats.completed}/{progressStats.total}</span>
+                <span className="progress-pct">{tr('节点已处理', 'Nodes processed')} {progressStats.completed}/{progressStats.total}</span>
               </div>
 
               <div className="progress-bar-track">
@@ -433,14 +435,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
 
               {run?.requirement ? (
                 <div className="progress-req-box">
-                  <div className="td-label">当前任务目标</div>
+                  <div className="td-label">{tr('当前任务目标', 'Current goal')}</div>
                   <div className="td-req">
                     {run.requirement}
                   </div>
                 </div>
               ) : (
                 <div className="td-hint">
-                  在群聊输入框写需求并点「按板块跑流程」，这里会实时可视化追踪每一步进度。
+                  {tr('在群聊输入框写需求并点「按板块跑流程」，这里会实时可视化追踪每一步进度。', 'Write a requirement in the chat box and click Run by stage; every step is tracked here live.')}
                 </div>
               )}
 
@@ -452,7 +454,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                   onClick={onOpenApproval}
                 >
                   <Hand size={13} />
-                  打开三栏方案对比并拍板
+                  {tr('打开三栏方案对比并拍板', 'Open the three-column comparison and decide')}
                 </button>
               )}
             </div>
@@ -466,7 +468,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                 const provName =
                   (status === 'running' ? st?.activity?.memberName : undefined) || st?.providerUsed ||
                   (node.providerId === 'human'
-                    ? '人工'
+                    ? tr('人工', 'Human')
                     : providerMap.get(node.providerId)?.shortName || node.providerId);
                 const hasOutput = Boolean(st?.output?.trim());
 
@@ -506,14 +508,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         ) : (
                           <span className="tl-meta">
                             {status === 'completed'
-                              ? st?.durationMs === undefined ? '已完成' : `完成 · ${(st.durationMs / 1000).toFixed(1)}s`
+                              ? st?.durationMs === undefined ? tr('已完成', 'Done') : tr(`完成 · ${(st.durationMs / 1000).toFixed(1)}s`, `Done · ${(st.durationMs / 1000).toFixed(1)}s`)
                               : status === 'waiting_approval'
-                                ? '等待拍板'
+                                ? tr('等待拍板', 'Awaiting decision')
                                 : status === 'failed'
-                                  ? '失败'
+                                  ? tr('失败', 'Failed')
                                   : status === 'skipped'
-                                    ? '已跳过'
-                                    : '待执行'}
+                                    ? tr('已跳过', 'Skipped')
+                                    : tr('待执行', 'Pending')}
                           </span>
                         )}
 
@@ -525,13 +527,13 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               onClick={() => {
                                 setPreviewDoc({
                                   title: node.title,
-                                  subtitle: `由 ${provName} 产出`,
+                                  subtitle: tr(`由 ${provName} 产出`, `Produced by ${provName}`),
                                   content: st!.output,
                                 });
                                 onChangeTab('materials');
                               }}
                             >
-                              看资料
+                              {tr('看资料', 'Materials')}
                             </button>
                           )}
                           {run?.requirement && node.id !== 'user_requirement' && (
@@ -540,7 +542,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               className="tl-btn"
                               onClick={() => onRerunFromNode(node.id)}
                             >
-                              重跑
+                              {tr('重跑', 'Rerun')}
                             </button>
                           )}
                         </div>
@@ -565,7 +567,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     onClick={() => setPreviewDoc(null)}
                   >
                     <ArrowLeft size={13} />
-                    返回列表
+                    {tr('返回列表', 'Back to list')}
                   </button>
                   <button
                     type="button"
@@ -573,7 +575,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     onClick={() => void handleCopyPreview()}
                   >
                     <Copy size={12} />
-                    {copiedDoc ? '已复制' : '复制全文'}
+                    {copiedDoc ? tr('已复制', 'Copied') : tr('复制全文', 'Copy all')}
                   </button>
                 </div>
                 <div style={{ fontWeight: 700, fontSize: 14.5, marginTop: 10 }}>
@@ -598,7 +600,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     onClick={() => setAddingMaterial((v) => !v)}
                   >
                     <Plus size={13} />
-                    添加参考资料
+                    {tr('添加参考资料', 'Add reference material')}
                   </button>
                   <button
                     type="button"
@@ -606,16 +608,16 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Upload size={12} />
-                    导入文件
+                    {tr('导入文件', 'Import file')}
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={() => void onExportMarkdown()}
-                    title="导出整份任务进度与所有资料为 Markdown"
+                    title={tr('导出整份任务进度与所有资料为 Markdown', 'Export the whole task progress and all materials as Markdown')}
                   >
                     <Download size={12} />
-                    导出 .md
+                    {tr('导出 .md', 'Export .md')}
                   </button>
                   <input
                     ref={fileInputRef}
@@ -632,14 +634,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     <input
                       className="input"
                       style={{ marginBottom: 8 }}
-                      placeholder="资料标题（例如：数据库表结构 / 接口规范 / 设计要求）"
+                      placeholder={tr('资料标题（例如：数据库表结构 / 接口规范 / 设计要求）', 'Material title (e.g. DB schema / API spec / design requirements)')}
                       value={matTitle}
                       onChange={(e) => setMatTitle(e.target.value)}
                     />
                     <textarea
                       className="textarea"
                       rows={4}
-                      placeholder="粘贴参考资料内容，保存后会自动共享给群聊里所有模型..."
+                      placeholder={tr('粘贴参考资料内容，保存后会自动共享给群聊里所有模型...', 'Paste the material here; once saved it is shared with every model in the room...')}
                       value={matContent}
                       onChange={(e) => setMatContent(e.target.value)}
                     />
@@ -649,14 +651,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         className="btn btn-sm"
                         onClick={() => setAddingMaterial(false)}
                       >
-                        取消
+                        {tr('取消', 'Cancel')}
                       </button>
                       <button
                         type="submit"
                         className="btn btn-primary btn-sm"
                         disabled={savingMat || !matContent.trim()}
                       >
-                        {savingMat ? '保存中...' : '保存并共享给全群'}
+                        {savingMat ? tr('保存中...', 'Saving...') : tr('保存并共享给全群', 'Save and share with the room')}
                       </button>
                     </div>
                   </form>
@@ -664,11 +666,11 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
 
                 {/* Group A: User Shared Reference Materials */}
                 <div className="mat-section-title">
-                  共享参考资料（全群模型自动可见 · {manualMaterials.length}）
+                  {tr('共享参考资料', 'Shared materials')}（{tr('全群模型自动可见', 'visible to every model')} · {manualMaterials.length}）
                 </div>
                 {manualMaterials.length === 0 ? (
                   <div className="mat-empty">
-                    暂无手动资料。点上方「添加参考资料」或「导入文件」，群里所有模型都会自动读到。
+                    {tr('暂无手动资料。点上方「添加参考资料」或「导入文件」，群里所有模型都会自动读到。', 'No manual materials yet. Use Add reference material or Import file above and every model in the room will read them.')}
                   </div>
                 ) : (
                   <div className="mat-list">
@@ -679,7 +681,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         onClick={() =>
                           setPreviewDoc({
                             title: m.title,
-                            subtitle: m.source === 'file' ? '本地导入文件 · 全群共享' : '手动补充资料 · 全群共享',
+                            subtitle: m.source === 'file' ? tr('本地导入文件 · 全群共享', 'Imported file · shared with the room') : tr('手动补充资料 · 全群共享', 'Manual material · shared with the room'),
                             content: m.content,
                           })
                         }
@@ -688,14 +690,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         <div className="mat-card-info">
                           <div className="mat-card-title">{m.title}</div>
                           <div className="mat-card-meta">
-                            {m.content.length} 字 · 点击预览
+                            {m.content.length} {tr('字 · 点击预览', 'chars · click to preview')}
                           </div>
                         </div>
                         <button
                           type="button"
                           className="room-del-btn"
                           style={{ opacity: 1 }}
-                          title="删除资料"
+                          title={tr('删除资料', 'Delete material')}
                           onClick={(e) => {
                             e.stopPropagation();
                             void onDeleteMaterial(m.id);
@@ -710,11 +712,11 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
 
                 {/* Group B: Auto-archived Stage Outputs */}
                 <div className="mat-section-title" style={{ marginTop: 14 }}>
-                  各板块产出归档（{stageArtifacts.length}）
+                  {tr('各板块产出归档', 'Stage outputs')}（{stageArtifacts.length}）
                 </div>
                 {stageArtifacts.length === 0 ? (
                   <div className="mat-empty">
-                    暂无板块产出。在聊天室启动「按板块跑流程」后，每个板块的方案、接口、回执和审查报告会自动归档在这里。
+                    {tr('暂无板块产出。在聊天室启动「按板块跑流程」后，每个板块的方案、接口、回执和审查报告会自动归档在这里。', 'No stage output yet. Once you start Run by stage in the room, each stage plan, API notes, receipts and review reports are archived here.')}
                   </div>
                 ) : (
                   <div className="mat-list">
@@ -725,7 +727,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         onClick={() =>
                           setPreviewDoc({
                             title: doc.title,
-                            subtitle: `产出方：${doc.author}`,
+                            subtitle: tr(`产出方：${doc.author}`, `Produced by: ${doc.author}`),
                             content: doc.content,
                           })
                         }
@@ -734,7 +736,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         <div className="mat-card-info">
                           <div className="mat-card-title">{doc.title}</div>
                           <div className="mat-card-meta">
-                            {doc.author} · {doc.content.length} 字
+                            {doc.author} · {doc.content.length} {tr('字', 'chars')}
                           </div>
                         </div>
                       </div>
@@ -754,25 +756,25 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
               <div className="wf-tpl-bar-head">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 650, color: 'var(--text-secondary)' }}>
                   <Layers size={12} />
-                  当前模板
+                  {tr('当前模板', 'Current template')}
                 </span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   <button
                     type="button"
                     className="tl-btn"
                     onClick={() => {
-                      setTplNameDraft(`${workflow.name}（副本）`);
+                      setTplNameDraft(tr(`${workflow.name}（副本）`, `${workflow.name} (copy)`));
                       setTplDescDraft(workflow.description || '');
                       setSavingTplMode((v) => !v);
                     }}
                   >
-                    另存为模板
+                    {tr('另存为模板', 'Save as template')}
                   </button>
                   {activeTemplate && !activeTemplate.builtin && (
                     <button
                       type="button"
                       className="tl-btn"
-                      title="删除此自定义模板"
+                      title={tr('删除此自定义模板', 'Delete this custom template')}
                       onClick={() => void onDeleteTemplate(activeTemplate.id)}
                     >
                       <Trash2 size={11} />
@@ -795,7 +797,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                 {!activeTemplate && <option value="__custom__">{workflow.name}</option>}
                 {workflowTemplates.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name}（{t.workflow.nodes.length}步）{t.builtin ? '' : ' · 自定义'}
+                    {t.name}（{t.workflow.nodes.length}{tr('步', ' steps')}）{t.builtin ? '' : tr(' · 自定义', ' · custom')}
                   </option>
                 ))}
               </select>
@@ -805,14 +807,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                   <input
                     className="input"
                     style={{ padding: '6px 9px', fontSize: 12 }}
-                    placeholder="新模板名称"
+                    placeholder={tr('新模板名称', 'New template name')}
                     value={tplNameDraft}
                     onChange={(e) => setTplNameDraft(e.target.value)}
                   />
                   <input
                     className="input"
                     style={{ padding: '6px 9px', fontSize: 12 }}
-                    placeholder="一句话说明（可选）"
+                    placeholder={tr('一句话说明（可选）', 'One-line description (optional)')}
                     value={tplDescDraft}
                     onChange={(e) => setTplDescDraft(e.target.value)}
                   />
@@ -822,7 +824,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                       className="btn btn-sm"
                       onClick={() => setSavingTplMode(false)}
                     >
-                      取消
+                      {tr('取消', 'Cancel')}
                     </button>
                     <button
                       type="button"
@@ -833,7 +835,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                         setSavingTplMode(false);
                       }}
                     >
-                      保存模板
+                      {tr('保存模板', 'Save template')}
                     </button>
                   </div>
                 </div>
@@ -897,12 +899,12 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           className={`sf-model-select ${!node.providerId ? 'is-unassigned' : ''}`}
                           value={node.providerId || ''}
                           disabled={!isEnabled}
-                          title="为该节点选择负责模型"
+                          title={tr('为该节点选择负责模型', 'Pick the model in charge of this node')}
                           onChange={(e) =>
                             void onSaveNode({ ...node, providerId: e.target.value })
                           }
                         >
-                          <option value="">选择模型</option>
+                          <option value="">{tr('选择模型', 'Select a model')}</option>
                           {providers.map((p) => (
                             <option key={p.id} value={p.id}>
                               {p.shortName}
@@ -910,7 +912,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           ))}
                         </select>
                       ) : (
-                        <span className="sf-human-tag">人工</span>
+                        <span className="sf-human-tag">{tr('人工', 'Human')}</span>
                       )}
 
                       {!isInput && (
@@ -919,7 +921,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                             type="button"
                             className="stage-order-btn"
                             disabled={index <= 1}
-                            title="上移阶段"
+                            title={tr('上移阶段', 'Move stage up')}
                             onClick={() => void handleMoveStage(index, -1)}
                           >
                             <ArrowUp size={11} />
@@ -928,14 +930,14 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                             type="button"
                             className="stage-order-btn"
                             disabled={index >= workflow.nodes.length - 1}
-                            title="下移阶段"
+                            title={tr('下移阶段', 'Move stage down')}
                             onClick={() => void handleMoveStage(index, 1)}
                           >
                             <ArrowDown size={11} />
                           </button>
                           <label
                             className="stage-switch"
-                            title={isEnabled ? '点击跳过此板块' : '点击启用此板块'}
+                            title={isEnabled ? tr('点击跳过此板块', 'Click to skip this stage') : tr('点击启用此板块', 'Click to enable this stage')}
                           >
                             <input
                               type="checkbox"
@@ -953,15 +955,15 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                   <div className="stage-item-sub">
                     {isParallelWithPrev && (
                       <span className="wb-mini-tag accent" style={{ marginRight: 5 }}>
-                        并行
+                        {tr('并行', 'Parallel')}
                       </span>
                     )}
                     {node.subtitle}
                     {state?.status === 'completed' && (
-                      <span className="td-badge is-done">✓ 已完成</span>
+                      <span className="td-badge is-done">✓ {tr('已完成', 'Done')}</span>
                     )}
                     {state?.status === 'running' && (
-                      <span className="td-badge is-running">● 运行中</span>
+                      <span className="td-badge is-running">● {tr('运行中', 'Running')}</span>
                     )}
                   </div>
 
@@ -972,7 +974,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           <input
                             className="input"
                             style={{ padding: '6px 9px', fontSize: 12 }}
-                            placeholder="阶段名称"
+                            placeholder={tr('阶段名称', 'Stage name')}
                             value={titleVal}
                             onChange={(e) =>
                               setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
@@ -981,7 +983,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                           <input
                             className="input"
                             style={{ padding: '6px 9px', fontSize: 12 }}
-                            placeholder="简短说明"
+                            placeholder={tr('简短说明', 'Short description')}
                             value={subtitleVal}
                             onChange={(e) =>
                               setSubtitleDrafts((prev) => ({
@@ -1002,13 +1004,13 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               void handleToggleParallel(index, e.target.checked)
                             }
                           />
-                          <span>与上一阶段（{prevNode?.title}）并行执行</span>
+                          <span>{tr('与上一阶段', 'Runs in parallel with the previous stage')}（{prevNode?.title}）</span>
                         </label>
                       )}
 
                       {node.kind === 'review_loop' && (
                         <div className="field" style={{ marginBottom: 8 }}>
-                          <label>自动修复模型</label>
+                          <label>{tr('自动修复模型', 'Auto-fix model')}</label>
                           <select
                             className="select"
                             value={node.fixProviderId || ''}
@@ -1016,7 +1018,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               void onSaveNode({ ...node, fixProviderId: e.target.value })
                             }
                           >
-                            <option value="">自动选择模型</option>
+                            <option value="">{tr('自动选择模型', 'Pick a model automatically')}</option>
                             {providers.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.shortName}
@@ -1028,7 +1030,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
 
                       {(node.kind === 'llm' || node.kind === 'review_loop') && (
                         <div className="field" style={{ marginBottom: 8 }}>
-                          <label>提示词模板（支持 {'{{requirement}}'} / {'{{previousOutput}}'}）</label>
+                          <label>{tr('提示词模板（支持', 'Prompt template (supports')} {'{{requirement}}'} / {'{{previousOutput}}'}{tr('）', ')')}</label>
                           <textarea
                             className="textarea"
                             rows={5}
@@ -1051,7 +1053,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                             onClick={() => void handleDeleteStage(node.id, node.title)}
                           >
                             <Trash2 size={12} />
-                            删除阶段
+                            {tr('删除阶段', 'Delete stage')}
                           </button>
                         ) : (
                           <span />
@@ -1064,7 +1066,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               onClick={() => onRerunFromNode(node.id)}
                             >
                               <RotateCcw size={12} />
-                              从此重跑
+                              {tr('从此重跑', 'Rerun from here')}
                             </button>
                           )}
                           {!isInput && (
@@ -1084,7 +1086,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                               }
                             >
                               <Save size={12} />
-                              保存阶段
+                              {tr('保存阶段', 'Save stage')}
                             </button>
                           )}
                         </div>
@@ -1099,20 +1101,20 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
             {addingStage ? (
               <div className="wf-add-stage-card">
                 <div style={{ fontWeight: 650, fontSize: 12.5, marginBottom: 8 }}>
-                  新增自定义阶段
+                  {tr('新增自定义阶段', 'Add a custom stage')}
                 </div>
                 <input
                   className="input"
                   autoFocus
                   style={{ marginBottom: 7, padding: '6px 9px', fontSize: 12.5 }}
-                  placeholder="阶段名称，如：安全审计 / 单元测试 / 性能评估"
+                  placeholder={tr('阶段名称，如：安全审计 / 单元测试 / 性能评估', 'Stage name, e.g. security audit / unit tests / performance review')}
                   value={newStageTitle}
                   onChange={(e) => setNewStageTitle(e.target.value)}
                 />
                 <input
                   className="input"
                   style={{ marginBottom: 7, padding: '6px 9px', fontSize: 12 }}
-                  placeholder="简短说明（可选）"
+                  placeholder={tr('简短说明（可选）', 'Short description (optional)')}
                   value={newStageSubtitle}
                   onChange={(e) => setNewStageSubtitle(e.target.value)}
                 />
@@ -1123,9 +1125,9 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     value={newStageKind}
                     onChange={(e) => setNewStageKind(e.target.value as NodeKind)}
                   >
-                    <option value="llm">AI 模型执行阶段</option>
-                    <option value="human_gate">人工拍板卡点</option>
-                    <option value="review_loop">多轮审查循环</option>
+                    <option value="llm">{tr('AI 模型执行阶段', 'AI model stage')}</option>
+                    <option value="human_gate">{tr('人工拍板卡点', 'Human approval gate')}</option>
+                    <option value="review_loop">{tr('多轮审查循环', 'Multi-round review loop')}</option>
                   </select>
                   {newStageKind !== 'human_gate' && (
                     <select
@@ -1134,7 +1136,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                       value={newStageProvider}
                       onChange={(e) => setNewStageProvider(e.target.value)}
                     >
-                      <option value="">稍后决定模型</option>
+                      <option value="">{tr('稍后决定模型', 'Decide the model later')}</option>
                       {providers.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.shortName}
@@ -1150,7 +1152,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                       checked={newStageParallel}
                       onChange={(e) => setNewStageParallel(e.target.checked)}
                     />
-                    <span>与上一个阶段并行执行</span>
+                    <span>{tr('与上一个阶段并行执行', 'Run in parallel with the previous stage')}</span>
                   </label>
                 )}
                 {newStageKind !== 'human_gate' && (
@@ -1168,7 +1170,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     className="btn btn-sm"
                     onClick={() => setAddingStage(false)}
                   >
-                    取消
+                    {tr('取消', 'Cancel')}
                   </button>
                   <button
                     type="button"
@@ -1176,7 +1178,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                     disabled={!newStageTitle.trim()}
                     onClick={() => void handleCreateStage()}
                   >
-                    添加阶段
+                    {tr('添加阶段', 'Add stage')}
                   </button>
                 </div>
               </div>
@@ -1187,7 +1189,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                 onClick={() => setAddingStage(true)}
               >
                 <Plus size={13} />
-                新增自定义阶段
+                {tr('新增自定义阶段', 'Add a custom stage')}
               </button>
             )}
           </div>

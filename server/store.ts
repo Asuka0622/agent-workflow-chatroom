@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSafeFileName } from './fileNames.js';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
 import { cliCommandName, providerMemberName } from '../shared/providerModels.js';
@@ -426,7 +427,13 @@ export function resetWorkflow(): WorkflowDefinition {
   return def;
 }
 
+/** Run ids become folder names, so anything that is not a plain id must never reach the filesystem. */
+export function isSafeRunId(runId: unknown): runId is string {
+  return typeof runId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(runId);
+}
+
 export function getRunDir(runId: string): string {
+  if (!isSafeRunId(runId)) throw new Error('非法的运行 ID');
   return path.join(getPaths().runsDir, runId);
 }
 
@@ -448,7 +455,9 @@ export function saveArtifact(
 ): string {
   const artifactsDir = path.join(getRunDir(runId), 'artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
-  const filePath = path.join(artifactsDir, filename);
+  const base = path.basename(filename);
+  assertSafeFileName(base, '产物文件名');
+  const filePath = path.join(artifactsDir, base);
   fs.writeFileSync(filePath, content, 'utf8');
   return filePath;
 }
@@ -467,13 +476,15 @@ export function saveUploadedFile(
   const dir = getUploadsDir(runId);
   const base = path.basename(originalName || 'file').replace(/[\\/:*?"<>|]+/g, '_');
   const stamp = Date.now().toString(36);
-  const storedName = `${stamp}_${base}`.slice(0, 120);
+  // the slice can cut a name right after a dot or space, which Windows then refuses
+  const storedName = `${stamp}_${base}`.slice(0, 120).replace(/[. ]+$/, '') || `${stamp}_file`;
   const savedPath = path.join(dir, storedName);
   fs.writeFileSync(savedPath, buffer);
   return { storedName, savedPath };
 }
 
 export function loadRun(runId: string): WorkflowRun | null {
+  if (!isSafeRunId(runId)) return null;
   ensureDirs();
   const filePath = path.join(getRunDir(runId), 'run.json');
   if (!fs.existsSync(filePath)) return null;
@@ -500,6 +511,7 @@ export function listRuns(): WorkflowRun[] {
 }
 
 export function deleteRun(runId: string): boolean {
+  if (!isSafeRunId(runId)) return false;
   const dir = getRunDir(runId);
   if (!fs.existsSync(dir)) return false;
   fs.rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,132 @@
+{
+  "at": "2026-12-10T10:55:10.080Z",
+  "pass": 25,
+  "total": 25,
+  "results": [
+    {
+      "name": "POST /api/runs（repoPath 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 repoPath 必须是字符串\"}"
+    },
+    {
+      "name": "POST /api/runs（repoPath 数字 + 非法 executionMode（原报告用例））→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"executionMode 只能是 real 或 mock\"}"
+    },
+    {
+      "name": "POST /api/runs（非法 executionMode）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"executionMode 只能是 real 或 mock\"}"
+    },
+    {
+      "name": "POST /api/runs（title 为对象）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 title 必须是字符串\"}"
+    },
+    {
+      "name": "POST /api/runs（requirement 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 requirement 必须是字符串\"}"
+    },
+    {
+      "name": "POST /api/runs（autoMergeEnabled 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 autoMergeEnabled 必须是布尔值\"}"
+    },
+    {
+      "name": "POST /api/runs（checkCommand 为数组）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 checkCommand 必须是字符串\"}"
+    },
+    {
+      "name": "POST /api/runs（请求体为数组）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求体必须是 JSON 对象\"}"
+    },
+    {
+      "name": "POST /api/runs（请求体为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求体不是合法的 JSON\"}"
+    },
+    {
+      "name": "POST /api/runs/room_mxhfxi84_df07/chat（chat content 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求参数类型不正确\"}"
+    },
+    {
+      "name": "POST /api/runs/room_mxhfxi84_df07/chat（chat content 为对象）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求参数类型不正确\"}"
+    },
+    {
+      "name": "POST /api/runs/room_mxhfxi84_df07/approve（approve approved 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"当前不处于「拍板」等待状态\"}"
+    },
+    {
+      "name": "PUT /api/workflow（workflow 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流必须是 JSON 对象\"}"
+    },
+    {
+      "name": "PUT /api/workflow（workflow.nodes 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流至少需要一个阶段节点\"}"
+    },
+    {
+      "name": "POST /api/workflow-templates（template 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流必须是 JSON 对象\"}"
+    },
+    {
+      "name": "PUT /api/providers（providers 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"providers 必须为非空数组\"}"
+    },
+    {
+      "name": "PATCH /api/providers/claude（apiKey 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求参数类型不正确\"}"
+    },
+    {
+      "name": "POST /api/providers/test（provider 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"缺少 provider 配置\"}"
+    },
+    {
+      "name": "PUT /api/workspace/write（workspace write 全为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"缺少文件路径\"}"
+    },
+    {
+      "name": "POST /api/runs/room_mxhfxi84_df07/attach-local（attach-local absPath 为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求参数类型不正确\"}"
+    },
+    {
+      "name": "PUT /api/assistant/settings（assistant patch 字段为数字）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=200 body={\"state\":{\"briefing\":true,\"memories\":[],\"watches\":[],\"schedules\":[],\"unread\":0,\"turns\":[]},\"provider\":{\"id\":\"g"
+    },
+    {
+      "name": "PUT /api/workbench（workbench 为字符串）→ 4xx JSON 且无内部信息",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"workbench 必须是对象\"}"
+    },
+    {
+      "name": "畸形 JSON → 400 JSON（不是 HTML 错误页）",
+      "pass": true,
+      "detail": "status=400 ctype=application/json; charset=utf-8 body={\"error\":\"请求体不是合法的 JSON\"}"
+    },
+    {
+      "name": "合法入参 → 201 且房间创建成功",
+      "pass": true,
+      "detail": "status=201 id=room_mxhfxigk_6c53"
+    },
+    {
+      "name": "data 已还原且服务仍健康",
+      "pass": true,
+      "detail": "status=200"
+    }
+  ]
+}

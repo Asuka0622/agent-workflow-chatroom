@@ -1,0 +1,43 @@
+{
+  "at": "2026-12-10T10:54:49.434Z",
+  "defect": "D13",
+  "pass": 7,
+  "total": 7,
+  "results": [
+    {
+      "name": "GET /assets/verify-d13-missing.js → 404 文本（不是 SPA HTML）",
+      "pass": true,
+      "detail": "status=404 ctype=text/plain; charset=utf-8 body=Not Found"
+    },
+    {
+      "name": "GET /assets/verify-d13-missing.css → 404 文本（不是 SPA HTML）",
+      "pass": true,
+      "detail": "status=404 ctype=text/plain; charset=utf-8 body=Not Found"
+    },
+    {
+      "name": "GET /verify-d13-missing.json → 404 文本（不是 SPA HTML）",
+      "pass": true,
+      "detail": "status=404 ctype=text/plain; charset=utf-8 body=Not Found"
+    },
+    {
+      "name": "GET /assets/verify-d13-missing.woff2 → 404 文本（不是 SPA HTML）",
+      "pass": true,
+      "detail": "status=404 ctype=text/plain; charset=utf-8 body=Not Found"
+    },
+    {
+      "name": "无扩展名深链仍走 SPA → 200 HTML",
+      "pass": true,
+      "detail": "status=200 ctype=text/html; charset=utf-8"
+    },
+    {
+      "name": "存在的静态文件仍正常返回",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "未知 /api 仍是 404 JSON",
+      "pass": true,
+      "detail": "status=404"
+    }
+  ]
+}

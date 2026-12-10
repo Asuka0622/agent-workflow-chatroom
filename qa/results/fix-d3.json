@@ -1,0 +1,77 @@
+{
+  "at": "2026-12-10T10:55:08.070Z",
+  "pass": 14,
+  "total": 14,
+  "results": [
+    {
+      "name": "GET uploads 穿越 ../../qa-escape → 404",
+      "pass": true,
+      "detail": "status=404 body={\"error\":\"运行记录不存在\"}"
+    },
+    {
+      "name": "GET uploads 穿越 ..\\..\\qa-escape → 404",
+      "pass": true,
+      "detail": "status=404 body={\"error\":\"运行记录不存在\"}"
+    },
+    {
+      "name": "GET uploads 穿越 C:\\Windows → 404",
+      "pass": true,
+      "detail": "status=404 body={\"error\":\"运行记录不存在\"}"
+    },
+    {
+      "name": "GET uploads 穿越 room_ok/../.. → 404",
+      "pass": true,
+      "detail": "status=404 body={\"error\":\"运行记录不存在\"}"
+    },
+    {
+      "name": "未在 data/runs 外创建目录",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "data/runs 没有新增垃圾目录",
+      "pass": true,
+      "detail": "before=0 after=0"
+    },
+    {
+      "name": "DELETE 穿越 ../../sandbox/d3-victim → removed=false",
+      "pass": true,
+      "detail": "status=200 body={\"removed\":false}"
+    },
+    {
+      "name": "DELETE 穿越 ..\\..\\sandbox\\d3-victim → removed=false",
+      "pass": true,
+      "detail": "status=200 body={\"removed\":false}"
+    },
+    {
+      "name": "目标目录完好",
+      "pass": true,
+      "detail": "C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\qa\\sandbox\\d3-victim"
+    },
+    {
+      "name": "创建会话 → 201",
+      "pass": true,
+      "detail": "status=201 id=room_mxhfxgxr_5261"
+    },
+    {
+      "name": "上传附件 → 201",
+      "pass": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "下载附件内容正确",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "删除会话 → removed=true",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "会话目录已清理",
+      "pass": true,
+      "detail": "room_mxhfxgxr_5261"
+    }
+  ]
+}

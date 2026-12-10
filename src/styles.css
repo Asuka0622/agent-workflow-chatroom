@@ -2979,7 +2979,19 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.progress-summary-top > .td-state {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.progress-summary-top > .progress-pct {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .progress-pct {

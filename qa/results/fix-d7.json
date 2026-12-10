@@ -1,0 +1,112 @@
+{
+  "at": "2026-12-10T10:55:10.740Z",
+  "pass": 21,
+  "total": 21,
+  "results": [
+    {
+      "name": "POST /api/runs 不存在的目录 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作区目录不存在：C:\\\\Users\\\\Administrator\\\\Doubao\\\\chats\\\\2026-12-10\\\\new-chat\\\\qa\\\\sandbox\\\\d7-mi"
+    },
+    {
+      "name": "被拒绝的建房没有产生会话",
+      "pass": true,
+      "detail": "before=0 after=0"
+    },
+    {
+      "name": "被拒绝的建房没有落盘目录",
+      "pass": true,
+      "detail": "before=0 after=0"
+    },
+    {
+      "name": "POST /api/runs 路径是文件 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作区路径不是目录：C:\\\\Users\\\\Administrator\\\\Doubao\\\\chats\\\\2026-12-10\\\\new-chat\\\\qa\\\\sandbox\\\\d7-f"
+    },
+    {
+      "name": "目录尚不存在时建房 → 400（未授权）",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "被拒绝过的目录事后出现，仍不在授权范围（files → 403）",
+      "pass": true,
+      "detail": "status=403 body={\"error\":\"工作区目录不在已授权的工作区内：请先在对应目录创建会话，或用 RINNE_ALLOWED_ROOTS 放行\"}"
+    },
+    {
+      "name": "被拒绝过的目录事后出现，仍读不到内容（read → 403，无 D7-SECRET）",
+      "pass": true,
+      "detail": "status=403"
+    },
+    {
+      "name": "POST /api/runs 存在的目录 → 201 且 repoPath 为绝对路径",
+      "pass": true,
+      "detail": "status=201 repoPath=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\agent-workflow-chatroom"
+    },
+    {
+      "name": "POST /api/runs 相对路径 \".\" → 201 且归一化为服务端绝对路径",
+      "pass": true,
+      "detail": "status=201 repoPath=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\agent-workflow-chatroom"
+    },
+    {
+      "name": "POST /api/runs 空 repoPath → 201 且回退到应用目录",
+      "pass": true,
+      "detail": "status=201 repoPath=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\agent-workflow-chatroom"
+    },
+    {
+      "name": "PATCH 不存在的目录 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作区目录不存在：C:\\\\Users\\\\Administrator\\\\Doubao\\\\chats\\\\2026-12-10\\\\new-chat\\\\qa\\\\sandbox\\\\d7-mi"
+    },
+    {
+      "name": "PATCH 路径是文件 → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "PATCH 同时带标题与非法目录 → 400 且标题未被改动（无半生效更新）",
+      "pass": true,
+      "detail": "status=400 title=D7 正常会话"
+    },
+    {
+      "name": "PATCH 存在的目录 → 200 且工作区已更新",
+      "pass": true,
+      "detail": "status=200 repoPath=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\qa\\sandbox"
+    },
+    {
+      "name": "POST chat 带不存在的目录 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作区目录不存在：C:\\\\Users\\\\Administrator\\\\Doubao\\\\chats\\\\2026-12-10\\\\new-chat\\\\qa\\\\sandbox\\\\d7-mi"
+    },
+    {
+      "name": "POST chat 带文件路径 → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "POST chat 带已存在目录 → 200 且工作区已更新",
+      "pass": true,
+      "detail": "status=200 repoPath=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\agent-workflow-chatroom"
+    },
+    {
+      "name": "POST chat 带非字符串 repoPath → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 repoPath 必须是字符串\"}"
+    },
+    {
+      "name": "POST /api/workflow/preflight 不存在的目录仍返回报告（不 400、不授权）",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "预检过的目录依然不在授权范围（files → 403）",
+      "pass": true,
+      "detail": "status=403"
+    },
+    {
+      "name": "清理后服务仍健康",
+      "pass": true,
+      "detail": "status=200"
+    }
+  ]
+}

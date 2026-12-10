@@ -1,0 +1,23 @@
+{
+  "at": "2026-12-10T10:54:49.434Z",
+  "defect": "D14",
+  "pass": 3,
+  "total": 3,
+  "results": [
+    {
+      "name": ".progress-summary-top 允许换行（flex-wrap）",
+      "pass": true,
+      "detail": ".progress-summary-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12"
+    },
+    {
+      "name": "状态文案可收缩并可断词（min-width:0 + overflow-wrap）",
+      "pass": true,
+      "detail": ".progress-summary-top > .td-state"
+    },
+    {
+      "name": "右侧百分比不参与收缩且不换行（white-space: nowrap）",
+      "pass": true,
+      "detail": ".progress-summary-top > .progress-pct"
+    }
+  ]
+}

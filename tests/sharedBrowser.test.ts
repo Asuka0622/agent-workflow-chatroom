@@ -14,6 +14,7 @@ import {
   type BrowserActivity,
   type BrowserDriver,
 } from '../server/sharedBrowser.js';
+import { mcpToken } from '../server/mcpAuth.js';
 
 function fakeDriver() {
   const calls: string[] = [];
@@ -130,7 +131,12 @@ describe('the shared browser', () => {
     setBrowserEndpoint('http://127.0.0.1:4310/');
     const spec = sharedBrowserSpec('Claude Haiku')!;
     assert.equal(spec.url, 'http://127.0.0.1:4310/mcp/browser?member=Claude%20Haiku');
-    assert.deepEqual(claudeMcpConfig([spec]), { mcpServers: { shared_browser: { type: 'http', url: spec.url } } });
+    const token = mcpToken();
+    assert.deepEqual(claudeMcpConfig([spec]), {
+      mcpServers: {
+        shared_browser: { type: 'http', url: spec.url, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) },
+      },
+    });
     assert.ok(codexMcpOverrides([spec], 'linux').args.some((a) => a.includes('mcp_servers.shared_browser.url')));
 
     const init = await handleBrowserRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, 'Claude');

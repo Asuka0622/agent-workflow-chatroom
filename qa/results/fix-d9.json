@@ -1,0 +1,83 @@
+{
+  "at": "2026-12-10T10:54:49.432Z",
+  "defect": "D9",
+  "pass": 15,
+  "total": 15,
+  "results": [
+    {
+      "name": "GET /api/mcp/token 返回 required 与 token",
+      "pass": true,
+      "detail": "status=200 len=48"
+    },
+    {
+      "name": "令牌落盘在 data/mcp-token.json 且与接口一致",
+      "pass": true,
+      "detail": "file=C:\\Users\\Administrator\\Doubao\\chats\\2026-12-10\\new-chat\\agent-workflow-chatroom\\data\\mcp-token.json"
+    },
+    {
+      "name": "POST /mcp 不带令牌 → 401 JSON-RPC",
+      "pass": true,
+      "detail": "status=401 body={\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32001,\"message\":\"MCP 需要访问令牌：请在请求头 Authorization: "
+    },
+    {
+      "name": "被拒绝的调用不泄露成员数据",
+      "pass": true,
+      "detail": "body={\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32001,\"message\":\"MCP 需要访问令牌：请在请求头 Authorization: "
+    },
+    {
+      "name": "POST /mcp 错误令牌 → 401",
+      "pass": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "POST /mcp Authorization: Bearer → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "POST /mcp X-Rinne-Token → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "POST /mcp ?token= → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "POST /mcp/browser 不带令牌 → 401",
+      "pass": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "POST /mcp/browser 带令牌 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "GET /mcp（仅工具清单）仍开放 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "未带令牌不能注册成员（chatroom_join → 401）",
+      "pass": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "sharedBrowser 的 spec 带 Authorization 头（外部客户端零改动）",
+      "pass": true,
+      "detail": "server/sharedBrowser.ts"
+    },
+    {
+      "name": "「邀请 Agent」面板把令牌拼进 MCP URL",
+      "pass": true,
+      "detail": "src/components/InviteAgentModal.tsx"
+    },
+    {
+      "name": "两个 CLI 桥都会先取令牌",
+      "pass": true,
+      "detail": "cli/browserCommand.ts, cli/chatroom.ts"
+    }
+  ]
+}
