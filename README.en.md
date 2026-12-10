@@ -79,18 +79,35 @@ Bring **Claude**, **DeepSeek**, **Doubao**, **Gemini / Antigravity (`agy`)**, **
 
 ## Quick Start
 
+### Option 1: 1-Click Fast Local Deploy (Recommended — auto-picks fastest registry & parallel builds)
+
+```powershell
+# 1. Shallow clone (latest commit only)
+git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+cd agent-workflow-chatroom
+
+# 2. Windows: double-click start.bat or run:
+.\start.bat
+# macOS / Linux:
+# ./start.sh
+```
+
+> `start.bat` / `start.sh` (`npm run start:fast`) automatically picks the fastest npm registry for your network, installs only lightweight web/server dependencies (desktop packager is loaded on demand), builds server & frontend in parallel, and opens your browser as soon as `localhost` is ready.
+
+### Option 2: Manual Commands
+
 ```powershell
 # 1. Install dependencies
-npm install
+npm ci
 
 # 2. Development mode (backend + Vite dev server)
 npm run dev
 
-# 3. Production build & local web server (localhost)
+# 3. Parallel production build & local web server (localhost)
 npm run build
 npm start
 
-# 4. Package Windows desktop app (release/win-unpacked/Multi-Agent-Workflow.exe)
+# 4. On-demand Windows desktop packaging (release/win-unpacked/Multi-Agent-Workflow.exe)
 npm run desktop:dir
 
 # 5. Optional: link global `chatroom` CLI

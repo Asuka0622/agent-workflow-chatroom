@@ -69,18 +69,31 @@
 
 ## 빠른 시작
 
+### 방법 1: 원클릭 초고속 로컬 배포 (추천 — 최속 레지스트리 자동 선택 및 병렬 빌드)
+
 ```powershell
-# 1. 의존성 설치
-npm install
+# 1. 얕은 클론 (최신 커밋만 빠르게 다운로드)
+git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+cd agent-workflow-chatroom
+
+# 2. Windows에서는 start.bat 실행 (macOS / Linux는 ./start.sh)
+.\start.bat
+```
+
+### 방법 2: 수동 명령
+
+```powershell
+# 1. 의존성 설치 (데스크톱 패키저는 필요 시 온디맨드 로드)
+npm ci
 
 # 2. 개발 모드 (백엔드 + Vite 개발 서버)
 npm run dev
 
-# 3. 프로덕션 빌드 및 로컬 서버 실행 (localhost)
+# 3. 병렬 빌드 및 로컬 서버 실행 (localhost)
 npm run build
 npm start
 
-# 4. Windows 데스크톱 앱 패키징 (release/win-unpacked/Multi-Agent-Workflow.exe)
+# 4. 필요 시 Windows 데스크톱 앱 패키징 (release/win-unpacked/Multi-Agent-Workflow.exe)
 npm run desktop:dir
 
 # 5. 선택: 전역 `chatroom` CLI 링크

@@ -69,18 +69,31 @@
 
 ## 快速開始
 
+### 方式一：一鍵極速本地部署（推薦，自動測速優選映像源與並行建置）
+
 ```powershell
-# 1. 安裝相依套件
-npm install
+# 1. 淺複製倉庫（僅下載最新提交）
+git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+cd agent-workflow-chatroom
+
+# 2. Windows 雙擊或執行 start.bat（macOS / Linux 執行 ./start.sh）
+.\start.bat
+```
+
+### 方式二：手動步驟
+
+```powershell
+# 1. 安裝相依套件（預設略過桌面打包器與冗餘資源）
+npm ci
 
 # 2. 開發模式（後端 + Vite 開發伺服器）
 npm run dev
 
-# 3. 正式建置並啟動本地服務（localhost）
+# 3. 並行建置並啟動本地服務（localhost）
 npm run build
 npm start
 
-# 4. 打包 Windows 桌面端（release/win-unpacked/Multi-Agent-Workflow.exe）
+# 4. 按需打包 Windows 桌面端（release/win-unpacked/Multi-Agent-Workflow.exe）
 npm run desktop:dir
 
 # 5. 選用：連結全域 `chatroom` CLI

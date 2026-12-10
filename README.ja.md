@@ -69,18 +69,31 @@
 
 ## クイックスタート
 
+### 方法 1：ワンクリック高速ローカル起動（推奨・最速レジストリ自動選択＆並列ビルド）
+
 ```powershell
-# 1. 依存関係をインストール
-npm install
+# 1. シャロークローン（最新コミットのみ高速取得）
+git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+cd agent-workflow-chatroom
+
+# 2. Windows は start.bat を実行（macOS / Linux は ./start.sh）
+.\start.bat
+```
+
+### 方法 2：手動コマンド
+
+```powershell
+# 1. 依存関係をインストール（デスクトップ用パッケージャーはオンデマンド化済み）
+npm ci
 
 # 2. 開発モード（バックエンド + Vite 開発サーバー）
 npm run dev
 
-# 3. 本番ビルド＆ローカルサーバー起動（localhost）
+# 3. 並列ビルド＆ローカルサーバー起動（localhost）
 npm run build
 npm start
 
-# 4. Windows デスクトップアプリをパッケージ化（release/win-unpacked/Multi-Agent-Workflow.exe）
+# 4. 必要時のみ Windows デスクトップアプリをパッケージ化（release/win-unpacked/Multi-Agent-Workflow.exe）
 npm run desktop:dir
 
 # 5. 任意：グローバル `chatroom` CLI をリンク

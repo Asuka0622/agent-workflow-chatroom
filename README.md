@@ -79,18 +79,35 @@
 
 ## 快速开始
 
+### 方式一：一键极速本地部署（推荐，自动测速优选国内镜像 + 自动安装构建）
+
 ```powershell
-# 1. 安装依赖
-npm install
+# 1. 浅克隆仓库（仅拉取最新提交，秒级完成）
+git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+cd agent-workflow-chatroom
+
+# 2. Windows 直接双击 start.bat，或终端执行一键部署并启动：
+.\start.bat
+# macOS / Linux：
+# ./start.sh
+```
+
+> `start.bat` / `start.sh`（即 `npm run start:fast`）会自动检测 `npmjs.org` 与 `npmmirror.com` 速度并择优安装依赖（已剥离桌面打包器与冗余资源，默认安装体积减半），并行构建前后端，待本机服务就绪后自动打开浏览器。
+
+### 方式二：手动分步命令
+
+```powershell
+# 1. 安装依赖（已跳过慢速 audit/fund 校验与桌面打包器）
+npm ci
 
 # 2. 开发模式（后端 + Vite 热更新）
 npm run dev
 
-# 3. 生产构建并启动本地服务（localhost）
+# 3. 并行构建并启动本地服务（localhost）
 npm run build
 npm start
 
-# 4. 打包 Windows 桌面端（生成 release/win-unpacked/Multi-Agent-Workflow.exe）
+# 4. 按需打包 Windows 桌面端（自动优选 Electron 镜像，生成 release/win-unpacked/Multi-Agent-Workflow.exe）
 npm run desktop:dir
 
 # 5. 可选：链接全局 `chatroom` CLI
