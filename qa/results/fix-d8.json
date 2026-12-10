@@ -1,0 +1,163 @@
+{
+  "at": "2026-12-10T10:54:49.431Z",
+  "defect": "D8",
+  "pass": 31,
+  "total": 31,
+  "results": [
+    {
+      "name": "能取到内置模板（作为保护对象）",
+      "pass": true,
+      "detail": "builtin=tpl_dual_review 共 8 个模板"
+    },
+    {
+      "name": "PUT /api/workflow 缺少 workflow 字段 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流必须是 JSON 对象\"}"
+    },
+    {
+      "name": "PUT /api/workflow workflow 不是对象 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流必须是 JSON 对象\"}"
+    },
+    {
+      "name": "PUT /api/workflow nodes 为空 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流至少需要一个阶段节点\"}"
+    },
+    {
+      "name": "PUT /api/workflow nodes 不是数组 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流至少需要一个阶段节点\"}"
+    },
+    {
+      "name": "PUT /api/workflow 节点 id 重复 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 id 重复：a\"}"
+    },
+    {
+      "name": "PUT /api/workflow 节点 kind 不受支持 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 a 的 kind 不受支持：rm -rf\"}"
+    },
+    {
+      "name": "PUT /api/workflow 节点 lane 不受支持 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 a 的 lane 不受支持：root\"}"
+    },
+    {
+      "name": "PUT /api/workflow dependsOn 不是字符串数组 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 a 的 dependsOn 必须是字符串数组\"}"
+    },
+    {
+      "name": "PUT /api/workflow 数值为负 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 a 的 maxRounds 必须是非负数字\"}"
+    },
+    {
+      "name": "PUT /api/workflow position 不是数字 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 a 的 position 必须是 { x: 数字, y: 数字 }\"}"
+    },
+    {
+      "name": "PUT /api/workflow 连线指向不存在的节点 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"连线引用了不存在的终点节点：ghost\"}"
+    },
+    {
+      "name": "PUT /api/workflow 节点 id 含冒号（会变成 NTFS 备用数据流） → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"节点 id包含非法字符（< > : \\\" | ? * 或控制字符）：bad:id\"}"
+    },
+    {
+      "name": "PUT /api/workflow 节点超过 200 个 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流节点不能超过 200 个\"}"
+    },
+    {
+      "name": "PUT /api/workflow 连线超过 500 条 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流连线不能超过 500 条\"}"
+    },
+    {
+      "name": "PUT /api/workflow name 不是字符串 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流的 name 必须是字符串\"}"
+    },
+    {
+      "name": "PUT /api/workflow maxParallelModels 为负 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"maxParallelModels 必须是非负数字\"}"
+    },
+    {
+      "name": "PUT /api/workflow 合法工作流 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "合法工作流确实被保存",
+      "pass": true,
+      "detail": "id=wf_d8_verify"
+    },
+    {
+      "name": "POST /api/workflow-templates 显式覆盖内置模板 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"内置模板不可覆盖，请另存为自定义模板\"}"
+    },
+    {
+      "name": "内置模板内容未被改动",
+      "pass": true,
+      "detail": "id=tpl_dual_review"
+    },
+    {
+      "name": "PUT /api/workflow 用内置 id 保存 → 200 但内置模板不被回写",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "POST /api/workflow-templates 非法工作流 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"工作流至少需要一个阶段节点\"}"
+    },
+    {
+      "name": "POST /api/workflow-templates 自定义模板 → 201",
+      "pass": true,
+      "detail": "status=201 id=tpl_mxhfx24d_0jr"
+    },
+    {
+      "name": "PUT /api/workbench 数组请求体 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"请求体必须是 JSON 对象\"}"
+    },
+    {
+      "name": "PUT /api/workbench skills 不是数组 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"workbench.skills 必须是数组\"}"
+    },
+    {
+      "name": "PUT /api/workbench 合法请求体 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "PUT /api/assistant/settings providerId 非字符串 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 providerId 必须是字符串或 null\"}"
+    },
+    {
+      "name": "PUT /api/assistant/settings briefing 非布尔 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"字段 briefing 必须是布尔值\"}"
+    },
+    {
+      "name": "PUT /api/assistant/settings 合法请求体 → 200",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "验证后已还原原工作流",
+      "pass": true,
+      "detail": "status=200"
+    }
+  ]
+}

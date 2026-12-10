@@ -1,0 +1,73 @@
+{
+  "at": "2026-12-10T10:54:49.433Z",
+  "defect": "D10",
+  "pass": 13,
+  "total": 13,
+  "results": [
+    {
+      "name": "建立授权沙箱会话",
+      "pass": true,
+      "detail": "status=201 id=room_mxhfx2bb_8e88"
+    },
+    {
+      "name": "PUT /api/workspace/write 文件名含冒号 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"文件路径包含非法字符（< > : \\\" | ? * 或控制字符）：bad:name.txt\"}"
+    },
+    {
+      "name": "被拒绝的写入没有在磁盘上产生任何文件/备用数据流",
+      "pass": true,
+      "detail": "before= after="
+    },
+    {
+      "name": "PUT /api/workspace/write 文件名含 ? → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "PUT /api/workspace/write 文件名含 * → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "PUT /api/workspace/write Windows 保留设备名 → 400",
+      "pass": true,
+      "detail": "status=400 body={\"error\":\"文件路径是 Windows 保留设备名：CON.txt\"}"
+    },
+    {
+      "name": "PUT /api/workspace/write 结尾是点 → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "PUT /api/workspace/write 合法文件名 → 200 且文件存在",
+      "pass": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "POST /api/workspace/create 名称含冒号 → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "POST /api/workspace/create 保留设备名 → 400",
+      "pass": true,
+      "detail": "status=400"
+    },
+    {
+      "name": "上传文件名含冒号被净化（不产生备用数据流）",
+      "pass": true,
+      "detail": "status=201 stored=mxhfx2f3_bad_name.txt"
+    },
+    {
+      "name": "上传目录里没有名为 bad 的文件/流",
+      "pass": true,
+      "detail": "files=mxhfx2f3_bad_name.txt"
+    },
+    {
+      "name": "工作流节点 id 含冒号 → 400（节点 id 会变成产物文件名）",
+      "pass": true,
+      "detail": "status=400"
+    }
+  ]
+}

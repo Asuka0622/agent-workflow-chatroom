@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-10T10:30:04.958Z",
+  "at": "2026-12-10T10:55:07.882Z",
   "pass": 15,
   "total": 15,
   "results": [
@@ -71,7 +71,7 @@
     {
       "name": "test 接口用已存密钥（不报「未填写 API Key」）",
       "pass": true,
-      "detail": "status=200 body={\"ok\":false,\"latencyMs\":129,\"message\":\"CLI「powershell」退出码 255。\\n'Out-String' �����ڲ����ⲿ���Ҳ���ǿ����еĳ���\\r\\n"
+      "detail": "status=200 body={\"ok\":false,\"latencyMs\":127,\"message\":\"CLI「powershell」退出码 255。\\n'Out-String' �����ڲ����ⲿ���Ҳ���ǿ����еĳ���\\r\\n"
     },
     {
       "name": "配置已还原",

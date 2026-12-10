@@ -1,0 +1,33 @@
+{
+  "at": "2026-12-10T10:54:49.433Z",
+  "defect": "D11",
+  "pass": 5,
+  "total": 5,
+  "results": [
+    {
+      "name": "GET /api/health 不带 x-powered-by",
+      "pass": true,
+      "detail": "x-powered-by=null"
+    },
+    {
+      "name": "GET / 不带 x-powered-by",
+      "pass": true,
+      "detail": "x-powered-by=null"
+    },
+    {
+      "name": "POST /mcp（401） 不带 x-powered-by",
+      "pass": true,
+      "detail": "x-powered-by=null"
+    },
+    {
+      "name": "GET /assets/verify-d11-missing.js 不带 x-powered-by",
+      "pass": true,
+      "detail": "x-powered-by=null"
+    },
+    {
+      "name": "全部验证后服务仍健康",
+      "pass": true,
+      "detail": "status=200"
+    }
+  ]
+}

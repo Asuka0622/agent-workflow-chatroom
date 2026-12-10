@@ -1,0 +1,28 @@
+{
+  "at": "2026-12-10T10:54:49.433Z",
+  "defect": "D12",
+  "pass": 4,
+  "total": 4,
+  "results": [
+    {
+      "name": "右栏所有中文行都经过 tr()",
+      "pass": true,
+      "detail": "中文行=91 未接=0"
+    },
+    {
+      "name": "tr() 调用数量与中文行数量匹配",
+      "pass": true,
+      "detail": "tr()=102 中文行=91"
+    },
+    {
+      "name": "组件引入了 useI18n 并取出 tr",
+      "pass": true,
+      "detail": "src/components/TaskWorkspaceDrawer.tsx"
+    },
+    {
+      "name": "右栏以外仍未接 i18n 的组件已记录为遗留（不在本次范围）",
+      "pass": true,
+      "detail": "遗留：StageDrawer.tsx, NodeDrawer.tsx, NewRunModal.tsx, SimpleFlow.tsx, WorkflowCanvas.tsx, RinneMascot.tsx"
+    }
+  ]
+}

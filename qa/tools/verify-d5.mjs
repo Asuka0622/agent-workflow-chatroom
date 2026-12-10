@@ -26,6 +26,15 @@ const hit = async (p, method = 'GET', body) => {
   return { status: r.status, ctype: r.headers.get('content-type') || '', text, json };
 };
 
+// D9 之后 POST /mcp 需要令牌：先取一次，脚本里的正向 MCP 调用都带上
+const MCP_TOKEN = (await (await fetch(`${BASE}/api/mcp/token`)).json()).token || '';
+const mcpPost = (p, body) =>
+  fetch(BASE + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(MCP_TOKEN ? { Authorization: `Bearer ${MCP_TOKEN}` } : {}) },
+    body: JSON.stringify(body),
+  });
+
 const isJson404 = (r) => r.status === 404 && r.json && typeof r.json.error === 'string' && !r.text.includes('<html');
 
 // ---------- A. 未知 API 路径 → 404 JSON ----------
@@ -71,12 +80,24 @@ for (const p of ok200) {
   const r = await hit(p);
   rec(`正常 ${p} → 200`, r.status === 200 && !r.text.includes('<html'), `status=${r.status} ctype=${r.ctype}`);
 }
-const mcp = await hit('/mcp', 'POST', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+const mcpRes = await mcpPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+const mcpText = await mcpRes.text();
+let mcpJson = null;
+try {
+  mcpJson = JSON.parse(mcpText);
+} catch {}
+const mcp = { status: mcpRes.status, text: mcpText, json: mcpJson };
 rec(
-  'POST /mcp tools/list → 200 JSON-RPC',
+  'POST /mcp tools/list（带令牌）→ 200 JSON-RPC',
   mcp.status === 200 && !!mcp.json && (Array.isArray(mcp.json.result?.tools) || !!mcp.json.error),
   `status=${mcp.status} body=${mcp.text.slice(0, 90)}`,
 );
+const mcpNoToken = await fetch(`${BASE}/mcp`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+});
+rec('POST /mcp 不带令牌 → 401（D9 已修）', mcpNoToken.status === 401, `status=${mcpNoToken.status}`);
 
 // ---------- C. 前端页面与静态资源仍正常 ----------
 const home = await hit('/');
@@ -92,8 +113,8 @@ if (asset) {
 }
 const missingAsset = await hit('/assets/definitely-missing.js');
 rec(
-  '缺失静态资源仍被兜底为 HTML（D13 未修，记录现状）',
-  missingAsset.status === 200 && missingAsset.text.includes('<html'),
+  '缺失静态资源返回 404 文本（D13 已修，不再兜底成 HTML）',
+  missingAsset.status === 404 && !missingAsset.text.includes('<html'),
   `status=${missingAsset.status} ctype=${missingAsset.ctype}`,
 );
 

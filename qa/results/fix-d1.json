@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-10T10:30:03.118Z",
+  "at": "2026-12-10T10:55:05.306Z",
   "pass": 16,
   "total": 16,
   "results": [
@@ -71,12 +71,12 @@
     {
       "name": "已保存的安装命令 → 200 放行",
       "pass": true,
-      "detail": "status=200 body={\"ok\":true,\"launched\":\"npm install -g @anthropic-ai/claude-code\",\"autoRun\":true,\"pid\":1670"
+      "detail": "status=200 body={\"ok\":true,\"launched\":\"npm install -g @anthropic-ai/claude-code\",\"autoRun\":true,\"pid\":2826"
     },
     {
       "name": "测试终端已关闭",
       "pass": true,
-      "detail": "pid=16700"
+      "detail": "pid=28268"
     },
     {
       "name": "autoRun=false 仍可打开终端（不执行）",

@@ -1,7 +1,7 @@
 {
-  "at": "2026-12-10T10:30:07.004Z",
-  "pass": 31,
-  "total": 31,
+  "at": "2026-12-10T10:55:09.618Z",
+  "pass": 32,
+  "total": 32,
   "results": [
     {
       "name": "未知 GET /api/does-not-exist → 404 JSON",
@@ -129,9 +129,14 @@
       "detail": "status=200 ctype=application/json; charset=utf-8"
     },
     {
-      "name": "POST /mcp tools/list → 200 JSON-RPC",
+      "name": "POST /mcp tools/list（带令牌）→ 200 JSON-RPC",
       "pass": true,
       "detail": "status=200 body={\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"chatroom_join\",\"description\":\"Register"
+    },
+    {
+      "name": "POST /mcp 不带令牌 → 401（D9 已修）",
+      "pass": true,
+      "detail": "status=401"
     },
     {
       "name": "GET / → 200 HTML",
@@ -144,19 +149,19 @@
       "detail": "status=200"
     },
     {
-      "name": "GET /assets/index-Cl3TGWIu.js → 200 JS",
+      "name": "GET /assets/index-C6uh0Own.js → 200 JS",
       "pass": true,
       "detail": "status=200 ctype=text/javascript; charset=utf-8"
     },
     {
-      "name": "缺失静态资源仍被兜底为 HTML（D13 未修，记录现状）",
+      "name": "缺失静态资源返回 404 文本（D13 已修，不再兜底成 HTML）",
       "pass": true,
-      "detail": "status=200 ctype=text/html; charset=utf-8"
+      "detail": "status=404 ctype=text/plain; charset=utf-8"
     },
     {
       "name": "前端 72 个 API 路径在服务端均有路由",
       "pass": true,
-      "detail": "server 路由 88 个"
+      "detail": "server 路由 89 个"
     }
   ]
 }
