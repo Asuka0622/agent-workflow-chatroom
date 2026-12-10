@@ -1,23 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ExternalLink, Loader2, Search, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Loader2, Search } from 'lucide-react';
 import type { PluginKind, WorkbenchConfig, WorkbenchPlugin } from '../../shared/types';
 import { MCP_CATALOG, MCP_CATEGORY_LABEL, buildFromCatalog, type McpCatalogCategory, type McpCatalogEntry } from '../../shared/mcpCatalog';
 import { parseMcpText, type McpServerDraft } from '../../shared/mcpImport';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { ExtensionBrandIcon, officialMcpIcon } from './ExtensionBrandIcon';
+import { pluginExtensionKind, type LocalPluginKind } from './ExtensionCenter';
 
 type Mode = 'catalog' | 'paste' | 'local' | 'custom';
 
 interface Props {
   workbench: WorkbenchConfig;
-  onSaveWorkbench: (next: WorkbenchConfig, toastMsg?: string) => Promise<void>;
-  onClose: () => void;
+  target: 'plugin' | 'mcp';
+  initialPluginKind?: LocalPluginKind;
+  catalogEntry?: McpCatalogEntry;
+  onSaveWorkbench: (next: WorkbenchConfig, toastMsg?: string) => Promise<boolean>;
+  onSaved: () => void;
 }
-
-const LOCAL_TOOLS: Array<{ name: string; description: string; command: string; args: string[] }> = [
-  { name: 'Git 变更检查', description: '查看仓库暂存与未提交改动', command: 'git', args: ['diff', '--stat'] },
-  { name: 'TypeScript 校验', description: '检查当前项目类型错误', command: 'npm', args: ['run', 'typecheck'] },
-];
 
 const makeId = () => `plugin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
@@ -36,20 +36,28 @@ function describe(d: Pick<McpServerDraft, 'kind' | 'command' | 'args' | 'url'>):
 }
 
 /** Add MCP servers: a curated list, paste anything (commands / JSON / Codex TOML), import from this machine, or by hand. */
-export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClose }) => {
+export const McpAddPanel: React.FC<Props> = ({
+  workbench, target, initialPluginKind, catalogEntry, onSaveWorkbench, onSaved,
+}) => {
   const { tr } = useI18n();
-  const [mode, setMode] = useState<Mode>('catalog');
-  const [query, setQuery] = useState('');
-  const [openEntry, setOpenEntry] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>(target === 'plugin' ? 'custom' : 'catalog');
+  const [query, setQuery] = useState(catalogEntry?.name || '');
+  const [openEntry, setOpenEntry] = useState<string | null>(catalogEntry?.inputs?.length ? catalogEntry.id : null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [scan, setScan] = useState<Awaited<ReturnType<typeof api.discoverMcp>>['sources'] | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [custom, setCustom] = useState({ name: '', kind: 'mcp_stdio' as PluginKind, command: '', args: '', url: '', env: '', headers: '' });
+  const [custom, setCustom] = useState({
+    name: '', kind: (target === 'plugin' ? initialPluginKind || 'cli_tool' : 'mcp_stdio') as PluginKind,
+    command: '', args: '', url: '', env: '', headers: '',
+  });
 
-  const names = useMemo(() => new Set(workbench.plugins.map((p) => p.name)), [workbench.plugins]);
+  const names = useMemo(
+    () => new Set(workbench.plugins.filter((plugin) => pluginExtensionKind(plugin.kind) === target).map((plugin) => plugin.name)),
+    [workbench.plugins, target],
+  );
   const parsed = useMemo(() => (pasteText.trim() ? parseMcpText(pasteText) : null), [pasteText]);
 
   /** Add (or update and enable, when the name exists) and close. */
@@ -57,12 +65,11 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
     const now = new Date().toISOString();
     let plugins = [...workbench.plugins];
     for (const it of items) {
-      const existing = plugins.find((p) => p.name === it.name);
+      const existing = plugins.find((p) => p.name === it.name && pluginExtensionKind(p.kind) === target);
       const next: WorkbenchPlugin = { id: existing?.id || makeId(), ...it, enabled: it.enabled ?? true, updatedAt: now };
       plugins = existing ? plugins.map((p) => (p.id === existing.id ? next : p)) : [next, ...plugins];
     }
-    await onSaveWorkbench({ ...workbench, plugins }, toast);
-    onClose();
+    if (await onSaveWorkbench({ ...workbench, plugins }, toast)) onSaved();
   };
 
   const fromDraft = (d: McpServerDraft, source: string) => ({
@@ -99,7 +106,7 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
 
   return (
     <div className="wb-inline-drawer mcp-add">
-      <div className="mcp-add-head">
+      {target === 'mcp' && <div className="mcp-add-head">
         <div className="studio-segmented">
           {(
             [
@@ -114,10 +121,7 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
             </button>
           ))}
         </div>
-        <button type="button" className="mini-icon-btn" onClick={onClose} aria-label={tr('关闭', 'Close')}>
-          <X size={14} />
-        </button>
-      </div>
+      </div>}
 
       {mode === 'catalog' && (
         <div className="mcp-catalog">
@@ -135,9 +139,11 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
                   {items.map((e) => {
                     const added = names.has(e.name);
                     const open = openEntry === e.id;
+                    const brandIcon = officialMcpIcon(e.id);
                     return (
                       <div key={e.id} className={`mcp-card ${open ? 'is-open' : ''}`}>
                         <div className="mcp-card-top">
+                          {brandIcon && <ExtensionBrandIcon src={brandIcon} compact />}
                           <strong>{e.name}</strong>
                           <span className="wb-mini-tag">{e.kind === 'mcp_http' ? tr('远程', 'Remote') : tr('本机', 'Local')}</span>
                           {e.needs === 'node' && <span className="mcp-tag">Node.js</span>}
@@ -201,32 +207,6 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
               </section>
             );
           })}
-          {!query.trim() && (
-            <section>
-              <h4>{tr('本机命令工具（不是 MCP，只能在这里点「测试」运行）', 'Local command tools (not MCP)')}</h4>
-              <div className="mcp-cards">
-                {LOCAL_TOOLS.map((t) => (
-                  <div key={t.name} className="mcp-card">
-                    <div className="mcp-card-top">
-                      <strong>{t.name}</strong>
-                      {names.has(t.name) && <span className="mcp-tag is-added">{tr('已添加', 'Added')}</span>}
-                    </div>
-                    <p>{t.description}</p>
-                    <div className="mcp-card-actions">
-                      <code>{[t.command, ...t.args].join(' ')}</code>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void save([{ name: t.name, kind: 'cli_tool', description: t.description, command: t.command, args: t.args }], tr(`已添加「${t.name}」`, `Added "${t.name}"`))}
-                      >
-                        {tr('添加', 'Add')}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       )}
 
@@ -348,11 +328,18 @@ export const McpAddPanel: React.FC<Props> = ({ workbench, onSaveWorkbench, onClo
         <div className="mcp-custom">
           <div className="grid-2">
             <input className="input" placeholder={tr('名称', 'Name')} value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
-            <select className="select" value={custom.kind} onChange={(e) => setCustom({ ...custom, kind: e.target.value as PluginKind })}>
-              <option value="mcp_stdio">{tr('MCP（本机命令）', 'MCP (local command)')}</option>
-              <option value="mcp_http">{tr('MCP（远程地址）', 'MCP (URL)')}</option>
-              <option value="cli_tool">{tr('本机命令工具', 'Local CLI tool')}</option>
-              <option value="webhook">Webhook</option>
+            <select className="select" aria-label={tr('类型', 'Type')} value={custom.kind} onChange={(e) => setCustom({ ...custom, kind: e.target.value as PluginKind })}>
+              {target === 'mcp' ? (
+                <>
+                  <option value="mcp_stdio">{tr('MCP（本机命令）', 'MCP (local command)')}</option>
+                  <option value="mcp_http">{tr('MCP（远程地址）', 'MCP (URL)')}</option>
+                </>
+              ) : (
+                <>
+                  <option value="cli_tool">{tr('本机命令工具', 'Local CLI tool')}</option>
+                  <option value="webhook">Webhook</option>
+                </>
+              )}
             </select>
           </div>
           {custom.kind === 'mcp_stdio' || custom.kind === 'cli_tool' ? (

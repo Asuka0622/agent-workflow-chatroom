@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Blocks,
   BookOpen,
@@ -12,7 +12,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -25,11 +24,29 @@ import type {
   WorkbenchSkill,
   WorkflowTemplate,
 } from '../../shared/types';
+import { buildFromCatalog, type McpCatalogEntry } from '../../shared/mcpCatalog';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { ExtensionBrandIcon, officialPluginIcon } from './ExtensionBrandIcon';
+import {
+  ExtensionCenterHeader,
+  ExtensionCenterNavigation,
+  ExtensionDirectory,
+  matchesExtension,
+  needsMcpSetup,
+  pluginExtensionKind,
+  type ExtensionAddAction,
+  type ExtensionFilter,
+  type ExtensionKind,
+  type ExtensionScope,
+  type LocalPluginKind,
+} from './ExtensionCenter';
 import { McpAddPanel } from './McpAddPanel';
 
-export type WorkbenchModalTab = 'skills' | 'plugins' | 'knowledge' | 'automation';
+export type WorkbenchModalTab = 'extensions' | 'installed' | 'knowledge' | 'automation';
+
+type WorkbenchPage = Exclude<WorkbenchModalTab, 'installed'>;
+type PluginEditor = { kind: 'plugin'; pluginKind?: LocalPluginKind } | { kind: 'mcp'; entry?: McpCatalogEntry };
 
 export interface WorkbenchMemberOption {
   id: string;
@@ -182,7 +199,16 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   onInsertPrompt,
 }) => {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<WorkbenchModalTab>(initialTab);
+  const [tab, setTab] = useState<WorkbenchPage>(initialTab === 'installed' ? 'extensions' : initialTab);
+  const [extensionScope, setExtensionScope] = useState<ExtensionScope>(initialTab === 'installed' ? 'installed' : 'catalog');
+  const [extensionFilter, setExtensionFilter] = useState<ExtensionFilter>('all');
+  const [extensionQuery, setExtensionQuery] = useState('');
+  const [pluginEditor, setPluginEditor] = useState<PluginEditor | null>(null);
+  const [extensionBusy, setExtensionBusy] = useState(false);
+  const [extensionError, setExtensionError] = useState('');
+  const extensionOperation = useRef(false);
+  const extensionDialogRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLFieldSetElement>(null);
   const [autoSubTab, setAutoSubTab] = useState<'templates' | 'schedules'>('templates');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState('');
@@ -223,8 +249,6 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const [skillUrlErr, setSkillUrlErr] = useState('');
   const skillFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Plugin fields
-
   // Knowledge fields
   const [docTitle, setDocTitle] = useState('');
   const [docContent, setDocContent] = useState('');
@@ -238,11 +262,99 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const [schedInterval, setSchedInterval] = useState(60);
   const [schedPrompt, setSchedPrompt] = useState('');
 
-  const switchTab = (next: WorkbenchModalTab) => {
-    setTab(next);
+  const closeEditors = () => {
     setShowAddForm(false);
     setShowSkillImport(false);
+    setPluginEditor(null);
+    setExtensionError('');
+  };
+
+  const switchTab = (next: WorkbenchPage) => {
+    setTab(next);
+    closeEditors();
     setExpandedId(null);
+  };
+
+  const showExtensions = tab === 'extensions';
+  useEffect(() => {
+    if (!showExtensions) return;
+    const previousFocus = document.activeElement;
+    extensionDialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+    };
+  }, [showExtensions]);
+
+  const editorOpen = showAddForm || showSkillImport || pluginEditor !== null;
+  const showInstalled = showExtensions && !editorOpen && extensionScope === 'installed';
+  const filterQuery = extensionQuery.trim().toLowerCase();
+  const installedSkills = showInstalled && (extensionFilter === 'all' || extensionFilter === 'skill')
+    ? workbench.skills.filter((skill) => matchesExtension(filterQuery, skill.name, skill.trigger, skill.description, skill.category))
+    : [];
+  const installedPlugins = showInstalled
+    ? workbench.plugins.filter((plugin) => (extensionFilter === 'all' || pluginExtensionKind(plugin.kind) === extensionFilter)
+      && matchesExtension(filterQuery, plugin.name, plugin.description, plugin.command, plugin.source))
+    : [];
+
+  const openExtensionView = (scope: ExtensionScope, filter: ExtensionFilter, query = extensionQuery, itemId: string | null = null) => {
+    closeEditors();
+    setExtensionScope(scope);
+    setExtensionFilter(filter);
+    setExtensionQuery(query);
+    setExpandedId(itemId);
+    contentRef.current?.scrollTo({ top: 0 });
+  };
+
+  const performExtensionOperation = async (perform: () => Promise<void>) => {
+    if (extensionOperation.current) return false;
+    extensionOperation.current = true;
+    setExtensionBusy(true);
+    setExtensionError('');
+    try {
+      await perform();
+      return true;
+    } catch (error) {
+      setExtensionError(error instanceof Error ? error.message : tr('操作失败，请重试。', 'The operation failed. Try again.'));
+      return false;
+    } finally {
+      extensionOperation.current = false;
+      setExtensionBusy(false);
+    }
+  };
+
+  const saveExtension = (next: WorkbenchConfig, message?: string) =>
+    performExtensionOperation(() => onSaveWorkbench(next, message));
+
+  const openPluginEditor = (editor: PluginEditor) => {
+    closeEditors();
+    setPluginEditor(editor);
+    contentRef.current?.scrollTo({ top: 0 });
+  };
+
+  const finishExtension = (kind: ExtensionKind) => openExtensionView('installed', kind, '');
+
+  const installSkillPreset = (skill: WorkbenchSkill) =>
+    saveExtension(
+      { ...workbench, skills: [{ ...skill, updatedAt: new Date().toISOString() }, ...workbench.skills] },
+      tr(`已添加「${skill.name}」`, `Added "${skill.name}"`),
+    );
+
+  const installPluginPreset = (plugin: WorkbenchPlugin) =>
+    saveExtension(
+      { ...workbench, plugins: [{ ...plugin, updatedAt: new Date().toISOString() }, ...workbench.plugins] },
+      tr(`已添加「${plugin.name}」`, `Added "${plugin.name}"`),
+    );
+
+  const addDirectoryMcp = (entry: McpCatalogEntry) => {
+    if (needsMcpSetup(entry)) {
+      openPluginEditor({ kind: 'mcp', entry });
+      return;
+    }
+    const { command, args, url, env, headers } = buildFromCatalog(entry, {});
+    void installPluginPreset({
+      id: makeId('plugin'), name: entry.name, kind: entry.kind, description: entry.description,
+      enabled: true, source: entry.id, command, args, url, env, headers, updatedAt: '',
+    });
   };
 
   const runDiscoverLocalSkills = async (dirOverride?: string) => {
@@ -261,14 +373,18 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     }
   };
 
-  const openSkillImportDrawer = () => {
-    const next = !showSkillImport;
-    setShowSkillImport(next);
-    if (next) {
-      setShowAddForm(false);
-      if (skillImportMode === 'scan' && discoveredSkills.length === 0) {
-        void runDiscoverLocalSkills();
-      }
+  const openExtensionAdd = (action: ExtensionAddAction) => {
+    if (action === 'mcp' || action === 'plugin') {
+      openPluginEditor({ kind: action });
+      return;
+    }
+    closeEditors();
+    contentRef.current?.scrollTo({ top: 0 });
+    if (action === 'skill') {
+      setShowAddForm(true);
+    } else {
+      setShowSkillImport(true);
+      if (skillImportMode === 'scan' && discoveredSkills.length === 0) void runDiscoverLocalSkills();
     }
   };
 
@@ -276,7 +392,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     items: Array<{ name: string; description: string; prompt: string; trigger?: string }>,
     label: string,
   ) => {
-    if (items.length === 0) return;
+    if (items.length === 0) return false;
     const now = new Date().toISOString();
     const created: WorkbenchSkill[] = items.map((item) => ({
       id: makeId('skill'),
@@ -289,12 +405,14 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       targetMemberIds: importTargetIds.length > 0 ? [...importTargetIds] : undefined,
       updatedAt: now,
     }));
-    await onSaveWorkbench(
+    const saved = await saveExtension(
       { ...workbench, skills: [...created, ...workbench.skills] },
       `${label}（共 ${created.length} 个 Skill）`,
     );
+    if (!saved) return false;
     setSelectedDiscoverKeys([]);
-    setShowSkillImport(false);
+    finishExtension('skill');
+    return true;
   };
 
   const handleImportDiscovered = async () => {
@@ -326,8 +444,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     setSkillUrlErr('');
     try {
       const res = await api.importSkillsFromUrl(u);
-      await commitImportedSkills(res.skills, '已从链接导入');
-      setSkillUrlInput('');
+      if (await commitImportedSkills(res.skills, '已从链接导入')) setSkillUrlInput('');
     } catch (err) {
       setSkillUrlErr(err instanceof Error ? err.message : '拉取链接失败');
     } finally {
@@ -359,7 +476,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
           }
         : x,
     );
-    void onSaveWorkbench({ ...workbench, skills });
+    void saveExtension({ ...workbench, skills });
   };
 
   const clearSkillTargets = (skill: WorkbenchSkill) => {
@@ -368,7 +485,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
         ? { ...x, targetMemberIds: undefined, updatedAt: new Date().toISOString() }
         : x,
     );
-    void onSaveWorkbench({ ...workbench, skills });
+    void saveExtension({ ...workbench, skills });
   };
 
   const handleAddSkill = async () => {
@@ -390,16 +507,17 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       targetMemberIds: skillTargetIds.length > 0 ? [...skillTargetIds] : undefined,
       updatedAt: new Date().toISOString(),
     };
-    await onSaveWorkbench(
+    const saved = await saveExtension(
       { ...workbench, skills: [item, ...workbench.skills] },
       `已添加「${item.name}」`,
     );
+    if (!saved) return;
     setSkillName('');
     setSkillTrigger('');
     setSkillPrompt('');
     setSkillAutoInject(false);
     setSkillTargetIds([]);
-    setShowAddForm(false);
+    finishExtension('skill');
   };
 
   const handleAddDoc = async () => {
@@ -485,25 +603,42 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal wb-modal-clean" onClick={(e) => e.stopPropagation()}>
-        {/* Ultra-clean Header with Segmented Tabs */}
+      <div
+        ref={extensionDialogRef}
+        className={showExtensions ? 'modal extension-center' : 'modal wb-modal-clean'}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={showExtensions ? -1 : undefined}
+        aria-labelledby={showExtensions ? 'extension-center-title' : undefined}
+        aria-label={showExtensions ? undefined : tr('工作台', 'Workbench')}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {showExtensions ? (
+          <>
+            <ExtensionCenterHeader
+              query={extensionQuery}
+              onQueryChange={setExtensionQuery}
+              onAdd={openExtensionAdd}
+              onClose={onClose}
+              busy={extensionBusy}
+            />
+            <ExtensionCenterNavigation
+              scope={extensionScope}
+              filter={extensionFilter}
+              onScopeChange={(scope) => openExtensionView(scope, extensionFilter)}
+              onFilterChange={(filter) => openExtensionView(extensionScope, filter)}
+            />
+          </>
+        ) : (
+          <>
         <div className="wb-clean-header">
           <div className="wb-seg-nav">
             <button
               type="button"
-              className={tab === 'skills' ? 'active' : ''}
-              onClick={() => switchTab('skills')}
-            >
-              <Sparkles size={13} />
-              <span>{tr('技能', 'Skills')}</span>
-            </button>
-            <button
-              type="button"
-              className={tab === 'plugins' ? 'active' : ''}
-              onClick={() => switchTab('plugins')}
+              onClick={() => switchTab('extensions')}
             >
               <Blocks size={13} />
-              <span>{tr('插件 / MCP', 'Plugins / MCP')}</span>
+              <span>{tr('扩展中心', 'Extensions')}</span>
             </button>
             <button
               type="button"
@@ -527,7 +662,6 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
           </button>
         </div>
 
-        {/* Clean Action Bar */}
         <div className="wb-clean-toolbar">
           {tab === 'automation' ? (
             <div className="studio-segmented">
@@ -554,33 +688,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
             </div>
           ) : (
             <span className="wb-toolbar-hint">
-              {tab === 'skills' && tr('点击开关启用，或在聊天框输入 / 快捷调用', 'Toggle to enable, or type / in chat to invoke')}
-              {tab === 'plugins' && tr('一键添加常用 MCP 或本地工具，开箱即用', 'One-click MCP servers or local CLI tools')}
               {tab === 'knowledge' && tr('开启开关后自动共享给所有模型，也支持直接拖文件进聊天框', 'Pinned docs are shared with all models automatically')}
             </span>
           )}
 
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            {tab === 'skills' && (
-              <>
-                <input
-                  ref={skillFileInputRef}
-                  type="file"
-                  multiple
-                  accept=".md,.mdc,.txt,.json"
-                  style={{ display: 'none' }}
-                  onChange={(e) => void handleUploadSkillFiles(e)}
-                />
-                <button
-                  type="button"
-                  className={`btn btn-sm ${showSkillImport ? 'btn-ink' : ''}`}
-                  onClick={openSkillImportDrawer}
-                >
-                  <FileUp size={13} />
-                  {tr('导入 Skill', 'Import Skill')}
-                </button>
-              </>
-            )}
             {tab === 'knowledge' && (
               <>
                 <input
@@ -613,11 +725,41 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
             </button>
           </div>
         </div>
+          </>
+        )}
 
-        <div className="modal-body wb-clean-body">
+        <fieldset
+          ref={contentRef}
+          className={showExtensions ? 'modal-body wb-clean-body wb-content-controls extension-content' : 'modal-body wb-clean-body wb-content-controls'}
+          disabled={showExtensions && extensionBusy}
+        >
+          {showExtensions && extensionError && <p className="extension-error" role="alert">{extensionError}</p>}
+          {showExtensions && !editorOpen && extensionScope === 'catalog' && (
+            <ExtensionDirectory
+              workbench={workbench}
+              filter={extensionFilter}
+              query={filterQuery}
+              busy={extensionBusy}
+              onFilterChange={(filter) => openExtensionView('catalog', filter)}
+              onManage={(kind, id, name) => openExtensionView('installed', kind, name, id)}
+              onInstallSkill={(skill) => void installSkillPreset(skill)}
+              onInstallPlugin={(plugin) => void installPluginPreset(plugin)}
+              onConfigureWebhook={() => openPluginEditor({ kind: 'plugin', pluginKind: 'webhook' })}
+              onAddMcp={addDirectoryMcp}
+            />
+          )}
           {/* ===== INLINE COMPACT ADD DRAWERS ===== */}
-          {showSkillImport && tab === 'skills' && (
+          {showExtensions && showSkillImport && (
             <div className="wb-inline-drawer">
+              <div className="extension-editor-title"><h2>{tr('导入 Skill', 'Import skill')}</h2></div>
+              <input
+                ref={skillFileInputRef}
+                type="file"
+                multiple
+                accept=".md,.mdc,.txt,.json"
+                hidden
+                onChange={(e) => void handleUploadSkillFiles(e)}
+              />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
                 <div className="studio-segmented">
                   <button
@@ -880,19 +1022,20 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
             </div>
           )}
 
-          {showAddForm && tab === 'skills' && (
+          {showExtensions && showAddForm && (
             <div className="wb-inline-drawer">
+              <div className="extension-editor-title"><h2>{tr('新建 Skill', 'Create skill')}</h2></div>
               <div className="grid-2" style={{ marginBottom: 8 }}>
                 <input
                   className="input"
                   autoFocus
-                  placeholder="技能名称，如：代码审查"
+                  placeholder={tr('技能名称，如：代码审查', 'Skill name, e.g. Code review')}
                   value={skillName}
                   onChange={(e) => setSkillName(e.target.value)}
                 />
                 <input
                   className="input"
-                  placeholder="触发词（可选），如 /review"
+                  placeholder={tr('触发词（可选），如 /review', 'Optional shortcut, e.g. /review')}
                   value={skillTrigger}
                   onChange={(e) => setSkillTrigger(e.target.value)}
                 />
@@ -900,7 +1043,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
               <textarea
                 className="textarea"
                 rows={2}
-                placeholder="输入指令内容..."
+                placeholder={tr('输入指令内容…', 'Enter skill instructions…')}
                 value={skillPrompt}
                 onChange={(e) => setSkillPrompt(e.target.value)}
               />
@@ -956,7 +1099,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                 </label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button type="button" className="btn btn-sm" onClick={() => setShowAddForm(false)}>
-                    取消
+                    {tr('取消', 'Cancel')}
                   </button>
                   <button
                     type="button"
@@ -964,15 +1107,29 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                     disabled={!skillName.trim() || !skillPrompt.trim()}
                     onClick={() => void handleAddSkill()}
                   >
-                    保存
+                    {tr('保存', 'Save')}
                   </button>
                 </div>
               </div>
             </div>
           )}
 
-          {showAddForm && tab === 'plugins' && (
-            <McpAddPanel workbench={workbench} onSaveWorkbench={onSaveWorkbench} onClose={() => setShowAddForm(false)} />
+          {showExtensions && pluginEditor && (
+            <>
+              <div className="extension-editor-title">
+                <h2>{pluginEditor.kind === 'mcp' ? tr('添加 MCP', 'Add MCP') : tr('添加插件', 'Add plugin')}</h2>
+                <button type="button" className="btn btn-sm" onClick={closeEditors}>{tr('取消', 'Cancel')}</button>
+              </div>
+              <McpAddPanel
+                key={pluginEditor.kind === 'mcp' ? pluginEditor.entry?.id || 'mcp' : pluginEditor.pluginKind || 'plugin'}
+                workbench={workbench}
+                target={pluginEditor.kind}
+                catalogEntry={pluginEditor.kind === 'mcp' ? pluginEditor.entry : undefined}
+                initialPluginKind={pluginEditor.kind === 'plugin' ? pluginEditor.pluginKind : undefined}
+                onSaveWorkbench={saveExtension}
+                onSaved={() => finishExtension(pluginEditor.kind)}
+              />
+            </>
           )}
 
           {showAddForm && tab === 'knowledge' && (
@@ -1096,21 +1253,28 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
           )}
 
           {/* ===== CLEAN CALM LISTS ===== */}
-          {tab === 'skills' && (
-            <div className="wb-clean-list">
-              {workbench.skills.map((s) => {
+          {showInstalled && (
+            <div className="extension-managed">
+            {!installedSkills.length && !installedPlugins.length && (
+              <p className="extension-empty" role="status">
+                {filterQuery ? tr('没有找到匹配的扩展', 'No matching extensions') : tr('还没有添加此类扩展', 'No extensions added in this category')}
+              </p>
+            )}
+            {installedSkills.length > 0 && (
+              <section className="extension-section">
+              <div className="extension-section-heading"><h2>{tr('Skill', 'Skills')}</h2></div>
+              <div className="wb-clean-list">
+              {installedSkills.map((s) => {
                 const open = expandedId === s.id;
                 return (
                   <div key={s.id} className={`wb-row ${s.enabled ? '' : 'is-off'}`}>
-                    <div
-                      className="wb-row-main"
-                      onClick={() => setExpandedId(open ? null : s.id)}
-                    >
+                    <div className="wb-row-main">
+                      <button type="button" className="extension-row-toggle" aria-expanded={open} onClick={() => setExpandedId(open ? null : s.id)}>
                       <span className="wb-row-chevron">
                         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       </span>
-                      <div className="wb-row-text">
-                        <div className="wb-row-title-line">
+                      <span className="wb-row-text">
+                        <span className="wb-row-title-line">
                           <span className="wb-row-title">{s.name}</span>
                           {s.trigger && <code className="wb-code-tag">{s.trigger}</code>}
                           {s.autoInject && <span className="wb-mini-tag accent">自动生效</span>}
@@ -1119,10 +1283,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                               {formatSkillScope(s.targetMemberIds)}
                             </span>
                           )}
-                        </div>
-                        <div className="wb-row-sub">{s.description}</div>
-                      </div>
-                      <div className="wb-row-ops" onClick={(e) => e.stopPropagation()}>
+                        </span>
+                        <span className="wb-row-sub">{s.description}</span>
+                      </span>
+                      </button>
+                      <div className="wb-row-ops">
                         <button
                           type="button"
                           className="wb-ghost-action"
@@ -1140,7 +1305,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                             const skills = workbench.skills.map((x) =>
                               x.id === s.id ? { ...x, enabled: checked } : x,
                             );
-                            void onSaveWorkbench({ ...workbench, skills });
+                            void saveExtension({ ...workbench, skills });
                           }}
                         />
                       </div>
@@ -1191,7 +1356,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                                     ? { ...x, autoInject: e.target.checked, enabled: true }
                                     : x,
                                 );
-                                void onSaveWorkbench({ ...workbench, skills });
+                                void saveExtension({ ...workbench, skills });
                               }}
                             />
                             <span>
@@ -1205,7 +1370,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                             className="wb-del-link"
                             onClick={() => {
                               const skills = workbench.skills.filter((x) => x.id !== s.id);
-                              void onSaveWorkbench({ ...workbench, skills }, '已删除');
+                              void saveExtension({ ...workbench, skills }, tr('已删除', 'Removed'));
                             }}
                           >
                             <Trash2 size={12} />
@@ -1217,35 +1382,43 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                   </div>
                 );
               })}
-            </div>
-          )}
+              </div>
+              </section>
+            )}
 
-          {tab === 'plugins' && (
-            <div className="wb-clean-list">
-              <p className="mcp-who-note">
+            {(['plugin', 'mcp'] as const).map((kind) => {
+              const items = installedPlugins.filter((item) => pluginExtensionKind(item.kind) === kind);
+              if (!items.length) return null;
+              return (
+              <section className="extension-section" key={kind}>
+              <div className="extension-section-heading">
+                <h2>{kind === 'mcp' ? tr('MCP 服务', 'MCP servers') : tr('插件', 'Plugins')}</h2>
+              </div>
+              {kind === 'mcp' && <p className="mcp-who-note">
                 {tr(
                   '启用的 MCP 会接给 Claude、Codex 成员：它们每次回复都会启动这些服务器，并且可以直接调用里面的工具（不再逐个确认）。启用太多会让回复变慢。按量 API 成员和外部 agent 用不了这里的 MCP（外部 agent 用它自己的配置）。',
                   'Enabled MCP servers are given to Claude and Codex members, which start them on every reply and may call their tools without asking. Too many slows replies down. API members and external agents do not get them.',
                 )}
-              </p>
-              {workbench.plugins.map((p) => {
+              </p>}
+              <div className="wb-clean-list">
+              {items.map((p) => {
                 const open = expandedId === p.id;
                 const isTesting = testingId === p.id;
+                const brandIcon = officialPluginIcon(p);
                 const cmdPreview =
                   p.kind === 'mcp_stdio' || p.kind === 'cli_tool'
                     ? `${p.command || ''} ${(p.args || []).join(' ')}`.trim()
                     : p.url || '';
                 return (
                   <div key={p.id} className={`wb-row ${p.enabled ? '' : 'is-off'}`}>
-                    <div
-                      className="wb-row-main"
-                      onClick={() => setExpandedId(open ? null : p.id)}
-                    >
+                    <div className="wb-row-main">
+                      <button type="button" className="extension-row-toggle" aria-expanded={open} onClick={() => setExpandedId(open ? null : p.id)}>
                       <span className="wb-row-chevron">
                         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       </span>
-                      <div className="wb-row-text">
-                        <div className="wb-row-title-line">
+                      {brandIcon && <ExtensionBrandIcon src={brandIcon} compact />}
+                      <span className="wb-row-text">
+                        <span className="wb-row-title-line">
                           <span className="wb-row-title">{p.name}</span>
                           <span className="wb-mini-tag">{PLUGIN_SHORT_KIND[p.kind]}</span>
                           {p.lastTestOk !== undefined && (
@@ -1254,10 +1427,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                               title={p.lastTestMessage}
                             />
                           )}
-                        </div>
-                        <div className="wb-row-sub">{p.description}</div>
-                      </div>
-                      <div className="wb-row-ops" onClick={(e) => e.stopPropagation()}>
+                        </span>
+                        <span className="wb-row-sub">{p.description}</span>
+                      </span>
+                      </button>
+                      <div className="wb-row-ops">
                         <button
                           type="button"
                           className="wb-ghost-action"
@@ -1266,21 +1440,22 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                             setTestingId(p.id);
                             setExpandedId(p.id);
                             try {
-                              await onTestPlugin(p.id);
+                              await performExtensionOperation(() => onTestPlugin(p.id));
                             } finally {
                               setTestingId('');
                             }
                           }}
                         >
-                          {isTesting ? <Loader2 size={12} className="spin" /> : '测试'}
+                          {isTesting ? <Loader2 size={12} className="spin" aria-label={tr('正在测试', 'Testing')} /> : tr('测试', 'Test')}
                         </button>
                         <PillSwitch
                           checked={p.enabled}
+                          title={p.enabled ? tr('已开启', 'Enabled') : tr('已关闭', 'Disabled')}
                           onChange={(checked) => {
                             const plugins = workbench.plugins.map((x) =>
                               x.id === p.id ? { ...x, enabled: checked } : x,
                             );
-                            void onSaveWorkbench({ ...workbench, plugins });
+                            void saveExtension({ ...workbench, plugins });
                           }}
                         />
                       </div>
@@ -1307,11 +1482,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                             className="wb-del-link"
                             onClick={() => {
                               const plugins = workbench.plugins.filter((x) => x.id !== p.id);
-                              void onSaveWorkbench({ ...workbench, plugins }, '已删除');
+                              void saveExtension({ ...workbench, plugins }, tr('已删除', 'Removed'));
                             }}
                           >
                             <Trash2 size={12} />
-                            移除插件
+                            {kind === 'mcp' ? tr('移除 MCP', 'Remove MCP') : tr('移除插件', 'Remove plugin')}
                           </button>
                         </div>
                       </div>
@@ -1319,6 +1494,10 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                   </div>
                 );
               })}
+              </div>
+              </section>
+              );
+            })}
             </div>
           )}
 
@@ -1540,7 +1719,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
               })}
             </div>
           )}
-        </div>
+        </fieldset>
       </div>
     </div>
   );

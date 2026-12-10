@@ -2845,34 +2845,18 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  className={`wb-nav-btn ${workbenchTab === 'skills' ? 'active' : ''}`}
-                  onClick={() => setWorkbenchTab('skills')}
+                  className={`wb-nav-btn ${workbenchTab === 'extensions' || workbenchTab === 'installed' ? 'active' : ''}`}
+                  onClick={() => setWorkbenchTab('extensions')}
                   title={tr(
-                    '管理可复用提示词技能与全局自动注入规则（输入框打 / 也可唤起）',
-                    'Manage reusable prompt skills & auto-inject rules (type / in composer)',
+                    '浏览和管理插件、Skill 与 MCP 服务',
+                    'Browse and manage plugins, skills, and MCP servers',
                   )}
                 >
                   <span className="wb-nav-idx">03</span>
-                  <Sparkles size={13} />
-                  <span className="wb-nav-label">{tr('技能 Skills', 'Skills')}</span>
-                  <span className="wb-nav-count">
-                    {workbench.skills.filter((s) => s.enabled).length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={`wb-nav-btn ${workbenchTab === 'plugins' ? 'active' : ''}`}
-                  onClick={() => setWorkbenchTab('plugins')}
-                  title={tr(
-                    '接入与检测本地 MCP Server、CLI 工具或 Webhook 插件',
-                    'Manage local MCP servers, CLI tools, and Webhook plugins',
-                  )}
-                >
-                  <span className="wb-nav-idx">04</span>
                   <Blocks size={13} />
-                  <span className="wb-nav-label">{tr('插件 / MCP', 'Plugins / MCP')}</span>
+                  <span className="wb-nav-label">{tr('扩展中心', 'Extensions')}</span>
                   <span className="wb-nav-count">
-                    {workbench.plugins.filter((p) => p.enabled).length}
+                    {workbench.skills.length + workbench.plugins.length}
                   </span>
                 </button>
                 <button
@@ -2932,17 +2916,9 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  className={`wb-dock-btn ${workbenchTab === 'skills' ? 'active' : ''}`}
-                  title={`03 ${tr('技能 Skills', 'Skills')}`}
-                  onClick={() => setWorkbenchTab('skills')}
-                >
-                  <Sparkles size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`wb-dock-btn ${workbenchTab === 'plugins' ? 'active' : ''}`}
-                  title={`04 ${tr('插件 / MCP', 'Plugins / MCP')}`}
-                  onClick={() => setWorkbenchTab('plugins')}
+                  className={`wb-dock-btn ${workbenchTab === 'extensions' || workbenchTab === 'installed' ? 'active' : ''}`}
+                  title={tr('扩展中心', 'Extensions')}
+                  onClick={() => setWorkbenchTab('extensions')}
                 >
                   <Blocks size={14} />
                 </button>
@@ -5241,7 +5217,7 @@ export const App: React.FC = () => {
                       className="quick-ext-manage-link"
                       onClick={() => {
                         setShowQuickExtMenu(false);
-                        setWorkbenchTab('skills');
+                        setWorkbenchTab('installed');
                       }}
                     >
                       {tr('全部管理 →', 'Manage All →')}

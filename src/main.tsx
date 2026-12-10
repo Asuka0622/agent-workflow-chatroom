@@ -8,6 +8,7 @@ import './styles.css';
 import './apple.css';
 // Optional alternate skin keyed on html[data-skin='terminal']
 import './skins/terminal.css';
+import './extension-center.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
