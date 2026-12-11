@@ -10,7 +10,7 @@ import type {
 } from '../shared/types.js';
 import { runShellCommand } from './cliRunner.js';
 import { probePlugin } from './mcpProbe.js';
-import { listRuns, loadWorkbench, saveWorkbench } from './store.js';
+import { listRuns, loadWorkbench, saveWorkbench, updateWorkbench } from './store.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -163,49 +163,54 @@ export class WorkbenchScheduler {
 
   private async tick(): Promise<void> {
     if (!this.runner) return;
-    const wb = loadWorkbench();
+    let wb = loadWorkbench();
     const now = Date.now();
-    let dirty = false;
 
-    for (const sched of wb.schedules) {
-      if (!sched.enabled) continue;
+    for (const { id } of wb.schedules) {
+      const sched = wb.schedules.find((item) => item.id === id);
+      if (!sched?.enabled) continue;
       if (this.runningIds.has(sched.id)) continue;
 
       const intervalMs = Math.max(1, sched.intervalMinutes || 60) * 60_000;
       const dueAt = sched.nextRunAt ? Date.parse(sched.nextRunAt) : 0;
       if (!dueAt) {
         sched.nextRunAt = new Date(now + intervalMs).toISOString();
-        dirty = true;
-        continue;
+        saveWorkbench(wb);
+      } else if (now >= dueAt) {
+        await this.executeTask(sched);
+        wb = this.saveRunStatus(sched);
       }
-
-      if (now >= dueAt) {
-        await this.executeTask(wb, sched);
-        dirty = true;
-      }
-    }
-
-    if (dirty) {
-      saveWorkbench(wb);
     }
   }
 
   async runNow(taskId: string, preferredRoomId?: string): Promise<{ ok: boolean; workbench: WorkbenchConfig; message: string }> {
-    const wb = loadWorkbench();
-    const sched = wb.schedules.find((s) => s.id === taskId);
+    if (this.runningIds.has(taskId)) throw new Error('此定时任务正在执行');
+    const sched = loadWorkbench().schedules.find((s) => s.id === taskId);
     if (!sched) {
       throw new Error('未找到对应的定时任务');
     }
-    const msg = await this.executeTask(wb, sched, preferredRoomId);
-    saveWorkbench(wb);
+    const msg = await this.executeTask(sched, preferredRoomId);
+    const wb = this.saveRunStatus(sched);
     return { ok: sched.lastStatus === 'ok', workbench: wb, message: msg };
   }
 
-  private async executeTask(
-    _wb: WorkbenchConfig,
-    sched: ScheduledTask,
-    preferredRoomId?: string,
-  ): Promise<string> {
+  private saveRunStatus(sched: ScheduledTask): WorkbenchConfig {
+    return updateWorkbench((current) => {
+      const existing = current.schedules.find((item) => item.id === sched.id);
+      if (!existing) return current;
+      const timingUnchanged = existing.updatedAt === sched.updatedAt && existing.intervalMinutes === sched.intervalMinutes;
+      const updated: ScheduledTask = {
+        ...existing,
+        lastRunAt: sched.lastRunAt,
+        lastStatus: sched.lastStatus,
+        lastSummary: sched.lastSummary,
+        nextRunAt: timingUnchanged ? sched.nextRunAt : existing.nextRunAt,
+      };
+      return { ...current, schedules: current.schedules.map((item) => item === existing ? updated : item) };
+    });
+  }
+
+  private async executeTask(sched: ScheduledTask, preferredRoomId?: string): Promise<string> {
     if (!this.runner) {
       sched.lastStatus = 'error';
       sched.lastSummary = '调度器尚未就绪';

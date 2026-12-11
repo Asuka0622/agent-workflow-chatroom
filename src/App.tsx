@@ -63,6 +63,7 @@ import type {
   ThinkingLevel,
   TokenUsage,
   WorkbenchConfig,
+  WorkbenchSnapshot,
   WorkflowDefinition,
   WorkflowNodeConfig,
   WorkflowPresetTemplate,
@@ -74,7 +75,7 @@ import {
   getThinkingFullLabel,
   getThinkingLabel,
 } from '../shared/thinkingOptions';
-import { api, subscribeAgents, subscribeAssistant, subscribeRun } from './api';
+import { api, subscribeAgents, subscribeAssistant, subscribeRun, WorkbenchConflictError } from './api';
 import { isSameWorkflowCanvas, useWorkflowPreflight, type WorkflowPreflightScope } from './useWorkflowPreflight';
 import { ApprovalModal } from './components/ApprovalModal';
 import { InviteAgentModal } from './components/InviteAgentModal';
@@ -95,6 +96,7 @@ import {
 import {
   WorkbenchModal,
   type WorkbenchModalTab,
+  type WorkbenchSaveResult,
 } from './components/WorkbenchModal';
 import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
 import { CollabBar } from './components/CollabBar';
@@ -110,8 +112,11 @@ import {
   AppleSkeletonList,
   AppleSpinner,
   AppleTypingDots,
+  LiquidGlassFilters,
   useAppleTapPulse,
+  useLiquidGlassLight,
 } from './components/AppleMotion';
+import { GlassRange, LiquidGlassDefinitions } from './components/LiquidGlass';
 import { SharedBrowserPanel } from './components/SharedBrowserPanel';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
@@ -122,6 +127,8 @@ import {
   buildStandbyPrompt,
   diagnoseMessageError,
 } from './components/TroubleshootModal';
+
+const CHAT_TEXT_SIZES = ['compact', 'standard', 'comfortable'] as const;
 
 const QUICK_PROMPTS = [
   {
@@ -231,8 +238,9 @@ export const App: React.FC = () => {
     return SKINS.some((s) => s.id === saved) ? (saved as SkinId) : 'apple';
   });
 
-  // Global pointer-origin Apple Liquid Glass tap wave on buttons, cards & pills
+  // Global pointer-origin Apple Liquid Glass tap wave & cursor-tracking specular sheen
   useAppleTapPulse(skin !== 'terminal');
+  useLiquidGlassLight(skin !== 'terminal');
   const [sendLaunching, setSendLaunching] = useState(false);
   const [composerPulse, setComposerPulse] = useState(false);
   const focusMainComposer = useCallback(() => {
@@ -249,7 +257,7 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem('ag_chat_font');
     return saved === 'serif' || saved === 'mono' ? saved : 'sans';
   });
-  const [textSize, setTextSize] = useState<'compact' | 'standard' | 'comfortable'>(() => {
+  const [textSize, setTextSize] = useState<(typeof CHAT_TEXT_SIZES)[number]>(() => {
     const saved = localStorage.getItem('ag_chat_text_size');
     return saved === 'compact' || saved === 'comfortable' ? saved : 'standard';
   });
@@ -322,13 +330,11 @@ export const App: React.FC = () => {
 
   const [workflow, setWorkflow] = useState<WorkflowDefinition | null>(null);
   const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowPresetTemplate[]>([]);
-  const [workbench, setWorkbench] = useState<WorkbenchConfig>({
-    skills: [],
-    plugins: [],
-    knowledge: [],
-    templates: [],
-    schedules: [],
+  const [workbenchSnapshot, setWorkbenchSnapshot] = useState<WorkbenchSnapshot>({
+    workbench: { skills: [], plugins: [], knowledge: [], templates: [], schedules: [] },
+    revision: '',
   });
+  const { workbench } = workbenchSnapshot;
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [providerHealth, setProviderHealth] = useState<Record<string, ProviderHealth>>({});
   const [connectedAgents, setConnectedAgents] = useState<ConnectedAgent[]>([]);
@@ -782,12 +788,12 @@ export const App: React.FC = () => {
       api.listRuns(),
       api.getHealth(),
       api.listAgents(),
-      api.getWorkbench().catch(() => ({ workbench: null })),
+      api.getWorkbench().catch(() => null),
       api.getUsage().catch(() => ({ usage: {} as Record<string, MemberUsageRecord> })),
     ]);
     setWorkflow(wfRes.workflow);
     setWorkflowTemplates(wfTplRes.templates);
-    if (wbRes.workbench) setWorkbench(wbRes.workbench);
+    if (wbRes) setWorkbenchSnapshot(wbRes);
     setMemberUsage(usageRes.usage || {});
     setProviders(provRes.providers);
     setConnectedAgents(agentsRes.agents);
@@ -1234,7 +1240,7 @@ export const App: React.FC = () => {
     setRunningQuickPluginId(pluginId);
     try {
       const res = await api.testWorkbenchPlugin(pluginId, repoPath);
-      setWorkbench(res.workbench);
+      setWorkbenchSnapshot({ workbench: res.workbench, revision: res.revision });
       const snippet = `\n【${pluginName} 执行结果】\n\`\`\`\n${res.result.message}\n\`\`\`\n`;
       setInput((prev) => `${prev.replace(/(?:^|\s)\/[^\s/]*$/, '').trimEnd()}${prev.trim() ? '\n' : ''}${snippet.trimStart()}`);
       setSlashQuery(null);
@@ -1453,16 +1459,27 @@ export const App: React.FC = () => {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
-  const handleSaveWorkbench = async (next: WorkbenchConfig, toastMsg?: string) => {
-    const { workbench: saved } = await api.saveWorkbench(next);
-    setWorkbench(saved);
-    if (toastMsg) flash(toastMsg);
+  const handleSaveWorkbench = async (next: WorkbenchConfig, toastMsg?: string): Promise<WorkbenchSaveResult> => {
+    try {
+      const saved = await api.saveWorkbench(workbenchSnapshot, next);
+      setWorkbenchSnapshot(saved);
+      if (toastMsg) flash(toastMsg);
+      return { ok: true };
+    } catch (error) {
+      let message = error instanceof Error ? error.message : tr('保存失败，请重试。', 'Save failed. Try again.');
+      if (error instanceof WorkbenchConflictError) {
+        setWorkbenchSnapshot(error.latest);
+        message = tr('工作台已更新，请核对最新配置后重试。', 'The workbench has changed. Review the latest configuration and try again.');
+      }
+      flash(message);
+      return { ok: false, error: message };
+    }
   };
 
   const handleTestPlugin = async (pluginId: string) => {
     try {
       const res = await api.testWorkbenchPlugin(pluginId, repoPath);
-      setWorkbench(res.workbench);
+      setWorkbenchSnapshot({ workbench: res.workbench, revision: res.revision });
       flash(
         res.result.ok
           ? `插件检测通过 (${res.result.latencyMs}ms)`
@@ -1476,7 +1493,7 @@ export const App: React.FC = () => {
   const handleRunSchedule = async (scheduleId: string) => {
     try {
       const res = await api.runScheduledTask(scheduleId, activeRun?.id);
-      setWorkbench(res.workbench);
+      setWorkbenchSnapshot({ workbench: res.workbench, revision: res.revision });
       flash(res.ok ? `已触发执行：${res.message}` : `触发失败：${res.message}`);
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
@@ -2552,10 +2569,10 @@ export const App: React.FC = () => {
       source: 'manual' as const,
       updatedAt: new Date().toISOString(),
     };
-    const nextKb = [newDoc, ...workbench.knowledge];
-    const saved = await api.saveWorkbench({ ...workbench, knowledge: nextKb });
-    setWorkbench(saved.workbench);
-    flash(`已存入全局资料库「${newDoc.title}」`);
+    await handleSaveWorkbench(
+      { ...workbench, knowledge: [newDoc, ...workbench.knowledge] },
+      `已存入全局资料库「${newDoc.title}」`,
+    );
   };
 
   const handleExportMarkdown = async () => {
@@ -2717,6 +2734,8 @@ export const App: React.FC = () => {
 
   return (
     <div className="studio-app">
+      {skin !== 'terminal' && <LiquidGlassFilters enabled />}
+      {skin !== 'terminal' && (showAppearanceMenu || workbenchTab) && <LiquidGlassDefinitions />}
       {/* ===== Left Collapsible, Resizable, Unified-Scroll Sidebar ===== */}
       <div
         className={`studio-sidebar-shell ${sidebarCollapsed ? 'is-collapsed' : ''} ${isResizingSidebar ? 'is-resizing' : ''}`}
@@ -3164,9 +3183,9 @@ export const App: React.FC = () => {
                         : isOffline
                           ? tr('离线', 'Offline')
                           : m.listening
-                            ? tr('⚡ 监听待命', '⚡ Listening')
+                            ? tr('监听待命', 'Listening')
                             : m.bridgeActive
-                              ? tr('📁 文件桥接', '📁 File-Bridge')
+                              ? tr('文件桥接', 'File-Bridge')
                               : m.needsWake
                                 ? tr('未监听 · 需唤醒', 'Not listening')
                                 : tr('就绪 · 可直连', 'Ready');
@@ -3291,9 +3310,8 @@ export const App: React.FC = () => {
                               name={m.name}
                               avatar={m.avatar}
                               color={m.color}
-                              size={24}
-                              radius={7}
-                              status={isWorking ? 'busy' : isOffline || m.needsWake ? 'off' : 'on'}
+                              size={26}
+                              radius={8}
                             />
                             <div className="studio-member-body">
                               <span className="studio-member-name">{m.name}</span>
@@ -3907,37 +3925,12 @@ export const App: React.FC = () => {
 
               <div className="ap-ctrl-row">
                 <span className="ap-ctrl-label">{tr('字号显示', 'Text Size')}</span>
-                <div
-                  className="ap-ctrl-seg is-3way"
-                  style={
-                    {
-                      '--seg-idx': textSize === 'compact' ? 0 : textSize === 'standard' ? 1 : 2,
-                    } as React.CSSProperties
-                  }
-                >
-                  <span className="ap-seg-slider" aria-hidden="true" />
-                  <button
-                    type="button"
-                    className={textSize === 'compact' ? 'active' : ''}
-                    onClick={() => setTextSize('compact')}
-                  >
-                    {tr('紧凑', 'Small')}
-                  </button>
-                  <button
-                    type="button"
-                    className={textSize === 'standard' ? 'active' : ''}
-                    onClick={() => setTextSize('standard')}
-                  >
-                    {tr('标准', 'Default')}
-                  </button>
-                  <button
-                    type="button"
-                    className={textSize === 'comfortable' ? 'active' : ''}
-                    onClick={() => setTextSize('comfortable')}
-                  >
-                    {tr('舒展', 'Large')}
-                  </button>
-                </div>
+                <GlassRange
+                  label={tr('字号显示', 'Text Size')}
+                  options={[tr('紧凑', 'Small'), tr('标准', 'Default'), tr('舒展', 'Large')]}
+                  value={CHAT_TEXT_SIZES.indexOf(textSize)}
+                  onChange={(index) => setTextSize(CHAT_TEXT_SIZES[index] ?? 'standard')}
+                />
               </div>
 
               <div className="ap-ctrl-row">

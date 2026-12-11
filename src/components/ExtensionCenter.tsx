@@ -1,4 +1,4 @@
-import React, { useState, type ReactNode } from 'react';
+import React, { useRef, useState, type ReactNode } from 'react';
 import {
   Check, ChevronDown, ChevronRight, CodeXml, Compass, FileText, FileUp, Network,
   Package, Plus, Puzzle, Search, Sparkles, Terminal, Webhook, X,
@@ -40,11 +40,13 @@ interface HeaderProps {
   onAdd: (action: ExtensionAddAction) => void;
   onClose: () => void;
   busy: boolean;
+  savedPulse: number;
 }
 
-export function ExtensionCenterHeader({ query, onQueryChange, onAdd, onClose, busy }: HeaderProps) {
+export function ExtensionCenterHeader({ query, onQueryChange, onAdd, onClose, busy, savedPulse }: HeaderProps) {
   const { tr } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   const actions = [
     { id: 'plugin', label: tr('添加插件', 'Add plugin'), Icon: Terminal },
     { id: 'skill', label: tr('新建 Skill', 'Create skill'), Icon: Sparkles },
@@ -59,16 +61,31 @@ export function ExtensionCenterHeader({ query, onQueryChange, onAdd, onClose, bu
         <h1 id="extension-center-title">{tr('扩展中心', 'Extensions')}</h1>
       </div>
       <div className="extension-center-actions">
-        <label className="extension-search">
-          <Search size={17} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label={tr('搜索扩展', 'Search extensions')}
-            placeholder={tr('搜索扩展', 'Search extensions')}
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-          />
-        </label>
+        <div className="extension-search-shell" data-filled={query.length > 0}>
+          <label className="extension-search">
+            <Search size={17} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              aria-label={tr('搜索扩展', 'Search extensions')}
+              placeholder={tr('搜索扩展', 'Search extensions')}
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="extension-search-clear"
+            aria-label={tr('清空搜索', 'Clear search')}
+            disabled={!query}
+            onClick={() => {
+              onQueryChange('');
+              searchRef.current?.focus();
+            }}
+          >
+            <span className="extension-search-drop"><X size={13} aria-hidden="true" /></span>
+          </button>
+        </div>
         <div
           className="extension-add-menu"
           onBlur={(event) => {
@@ -93,6 +110,11 @@ export function ExtensionCenterHeader({ query, onQueryChange, onAdd, onClose, bu
             <Plus size={17} aria-hidden="true" />
             <span>{tr('添加扩展', 'Add extension')}</span>
             <ChevronDown size={14} aria-hidden="true" />
+            {savedPulse > 0 && (
+              <span className="extension-add-confirmation" key={savedPulse} aria-hidden="true">
+                <Check size={15} /> {tr('已添加', 'Added')}
+              </span>
+            )}
           </button>
           {menuOpen && (
             <div id="extension-add-options" className="extension-add-options">
@@ -124,7 +146,12 @@ export function ExtensionCenterNavigation({ scope, filter, onScopeChange, onFilt
   const { tr } = useI18n();
   return (
     <nav className="extension-navigation" aria-label={tr('扩展导航', 'Extension navigation')}>
-      <div className="extension-navigation-group" role="group" aria-label={tr('范围', 'Scope')}>
+      <div
+        className="extension-navigation-group"
+        role="group"
+        aria-label={tr('范围', 'Scope')}
+        style={{ '--extension-nav-index': scope === 'catalog' ? 0 : 1 } as React.CSSProperties}
+      >
         <button type="button" aria-pressed={scope === 'catalog'} onClick={() => onScopeChange('catalog')}>
           <Compass size={17} aria-hidden="true" /> {tr('目录', 'Directory')}
         </button>
@@ -132,7 +159,12 @@ export function ExtensionCenterNavigation({ scope, filter, onScopeChange, onFilt
           <Package size={17} aria-hidden="true" /> {tr('已添加', 'Installed')}
         </button>
       </div>
-      <div className="extension-navigation-group" role="group" aria-label={tr('扩展类型', 'Extension type')}>
+      <div
+        className="extension-navigation-group"
+        role="group"
+        aria-label={tr('扩展类型', 'Extension type')}
+        style={{ '--extension-nav-index': filter === 'all' ? 0 : EXTENSION_KINDS.indexOf(filter) + 1 } as React.CSSProperties}
+      >
         <button type="button" aria-pressed={filter === 'all'} onClick={() => onFilterChange('all')}>
           {tr('全部', 'All')}
         </button>

@@ -587,6 +587,11 @@ export interface WorkbenchConfig {
   schedules: ScheduledTask[];
 }
 
+export interface WorkbenchSnapshot {
+  workbench: WorkbenchConfig;
+  revision: string;
+}
+
 /** Pre-run check of a workflow: can every step reach its member? */
 export type PreflightLevel = 'ok' | 'warn' | 'error';
 

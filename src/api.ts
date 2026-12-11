@@ -14,10 +14,17 @@ import type {
   ProviderHealth,
   WorkbenchConfig,
   WorkbenchPlugin,
+  WorkbenchSnapshot,
   WorkflowDefinition,
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types';
+
+class RequestError extends Error {
+  constructor(message: string, readonly status: number, readonly data: unknown) {
+    super(message);
+  }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -26,9 +33,78 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `请求失败 (${res.status})`);
+    throw new RequestError((data as { error?: string } | null)?.error || `请求失败 (${res.status})`, res.status, data);
   }
   return data as T;
+}
+
+export class WorkbenchConflictError extends Error {
+  constructor(readonly latest: WorkbenchSnapshot, message = '工作台配置已更新，请根据最新状态重试。') {
+    super(message);
+  }
+}
+
+function rebaseAdditions<T extends { id: string }>(
+  base: T[],
+  edited: T[],
+  latest: T[],
+  sameName?: (left: T, right: T) => boolean,
+): T[] | null {
+  if (base === edited) return latest;
+  const addedCount = edited.length - base.length;
+  if (addedCount < 0 || !base.every((item, index) => {
+    const editedItem = edited[addedCount + index];
+    return item === editedItem || JSON.stringify(item) === JSON.stringify(editedItem);
+  })) return null;
+
+  const added = edited.slice(0, addedCount);
+  if (added.some((item) => latest.some((other) => item.id === other.id || sameName?.(item, other)))) return null;
+  return [...added, ...latest];
+}
+
+function rebaseWorkbenchAdditions(base: WorkbenchConfig, edited: WorkbenchConfig, latest: WorkbenchConfig): WorkbenchConfig | null {
+  const skills = rebaseAdditions(base.skills, edited.skills, latest.skills);
+  const plugins = rebaseAdditions(base.plugins, edited.plugins, latest.plugins,
+    (left, right) => left.name === right.name && left.kind.startsWith('mcp_') === right.kind.startsWith('mcp_'));
+  const knowledge = rebaseAdditions(base.knowledge, edited.knowledge, latest.knowledge);
+  const templates = rebaseAdditions(base.templates, edited.templates, latest.templates);
+  const schedules = rebaseAdditions(base.schedules, edited.schedules, latest.schedules);
+  if (!skills || !plugins || !knowledge || !templates || !schedules) return null;
+  return { skills, plugins, knowledge, templates, schedules };
+}
+
+async function putWorkbench(workbench: WorkbenchConfig, revision: string): Promise<WorkbenchSnapshot> {
+  if (!revision) throw new Error('请重启本地服务以更新工作台保存接口。');
+  try {
+    return await request<WorkbenchSnapshot>('/api/workbench', {
+      method: 'PUT',
+      body: JSON.stringify({ workbench, revision }),
+    });
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 409) {
+      const latest = error.data as WorkbenchSnapshot | null;
+      if (latest?.workbench && typeof latest.revision === 'string') throw new WorkbenchConflictError(latest, error.message);
+    }
+    throw error;
+  }
+}
+
+async function saveWorkbench(base: WorkbenchSnapshot, edited: WorkbenchConfig): Promise<WorkbenchSnapshot> {
+  let latest: WorkbenchSnapshot;
+  if (base.revision) {
+    try {
+      return await putWorkbench(edited, base.revision);
+    } catch (error) {
+      if (!(error instanceof WorkbenchConflictError)) throw error;
+      latest = error.latest;
+    }
+  } else {
+    latest = await request<WorkbenchSnapshot>('/api/workbench');
+  }
+
+  const rebased = rebaseWorkbenchAdditions(base.workbench, edited, latest.workbench);
+  if (!rebased) throw new WorkbenchConflictError(latest);
+  return putWorkbench(rebased, latest.revision);
 }
 
 /** RINNE's state plus the member she currently talks through */
@@ -501,13 +577,9 @@ export const api = {
       method: 'POST',
     }),
 
-  getWorkbench: () => request<{ workbench: WorkbenchConfig }>('/api/workbench'),
+  getWorkbench: () => request<WorkbenchSnapshot>('/api/workbench'),
 
-  saveWorkbench: (workbench: WorkbenchConfig) =>
-    request<{ workbench: WorkbenchConfig }>('/api/workbench', {
-      method: 'PUT',
-      body: JSON.stringify({ workbench }),
-    }),
+  saveWorkbench,
 
   discoverLocalSkills: (cwd?: string, customDir?: string) => {
     const params = new URLSearchParams();
@@ -543,17 +615,16 @@ export const api = {
     }),
 
   testWorkbenchPlugin: (id: string, cwd?: string) =>
-    request<{
+    request<WorkbenchSnapshot & {
       result: { ok: boolean; latencyMs: number; message: string };
       plugin: WorkbenchPlugin;
-      workbench: WorkbenchConfig;
     }>(`/api/workbench/plugins/${id}/test`, {
       method: 'POST',
       body: JSON.stringify({ cwd }),
     }),
 
   runScheduledTask: (id: string, roomId?: string) =>
-    request<{ ok: boolean; workbench: WorkbenchConfig; message: string }>(
+    request<WorkbenchSnapshot & { ok: boolean; message: string }>(
       `/api/workbench/schedules/${id}/run`,
       {
         method: 'POST',

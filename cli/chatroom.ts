@@ -10,6 +10,7 @@ import type {
   ProviderHealth,
   ThinkingLevel,
   WorkbenchConfig,
+  WorkbenchSnapshot,
   WorkflowRun,
 } from '../shared/types.js';
 
@@ -753,7 +754,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'skill') {
     const sub = positionals[1] || 'list';
-    const { workbench } = await apiReq<{ workbench: WorkbenchConfig }>(baseUrl, '/api/workbench');
+    const { workbench, revision } = await apiReq<WorkbenchSnapshot>(baseUrl, '/api/workbench');
     if (sub === 'list') {
       printOutput({ skills: workbench.skills }, asJson, () => {
         for (const s of workbench.skills) {
@@ -763,6 +764,7 @@ async function main(): Promise<void> {
       return;
     }
     if (sub === 'add') {
+      if (!revision) throw new Error('请重启本地服务以更新工作台保存接口。');
       const name = positionals[2] || strFlag(flags, 'name');
       const prompt = strFlag(flags, 'prompt');
       if (!name || !prompt) throw new Error('用法：chatroom skill add <名称> --prompt "<指令>" [--trigger /cmd] [--auto]');
@@ -784,7 +786,7 @@ async function main(): Promise<void> {
       };
       const saved = await apiReq<{ workbench: WorkbenchConfig }>(baseUrl, '/api/workbench', {
         method: 'PUT',
-        body: JSON.stringify({ workbench: next }),
+        body: JSON.stringify({ workbench: next, revision }),
       });
       printOutput(saved.workbench.skills[0], asJson, () => {
         console.log(`已添加技能: ${name}`);
@@ -821,7 +823,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'kb') {
     const sub = positionals[1] || 'list';
-    const { workbench } = await apiReq<{ workbench: WorkbenchConfig }>(baseUrl, '/api/workbench');
+    const { workbench, revision } = await apiReq<WorkbenchSnapshot>(baseUrl, '/api/workbench');
     if (sub === 'list') {
       printOutput({ knowledge: workbench.knowledge }, asJson, () => {
         for (const k of workbench.knowledge) {
@@ -831,6 +833,7 @@ async function main(): Promise<void> {
       return;
     }
     if (sub === 'add') {
+      if (!revision) throw new Error('请重启本地服务以更新工作台保存接口。');
       const title = positionals[2] || strFlag(flags, 'title');
       const filePath = strFlag(flags, 'file');
       const content = filePath
@@ -853,7 +856,7 @@ async function main(): Promise<void> {
       };
       await apiReq(baseUrl, '/api/workbench', {
         method: 'PUT',
-        body: JSON.stringify({ workbench: next }),
+        body: JSON.stringify({ workbench: next, revision }),
       });
       printOutput({ ok: true, title, length: content.length }, asJson, () => {
         console.log(`已存入全局资料库并开启全局注入: ${title}`);

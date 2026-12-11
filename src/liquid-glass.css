@@ -1,0 +1,301 @@
+.studio-app {
+  --rinne-glass-face: linear-gradient(156deg, rgb(255 255 255 / 72%), rgb(249 252 255 / 29%) 49%, rgb(221 236 255 / 46%));
+  --rinne-glass-edge: rgb(79 112 155 / 22%);
+  --rinne-glass-rim: inset 0 1px 1px rgb(255 255 255 / 88%), inset 0 -1px 1px rgb(113 155 201 / 25%);
+  --rinne-glass-shadow: 0 2px 5px rgb(22 44 76 / 16%);
+  --rinne-glass-spring: cubic-bezier(0.28, 1.29, 0.47, 1);
+}
+
+html[data-theme='dark'] .studio-app {
+  --rinne-glass-face: linear-gradient(156deg, rgb(181 211 255 / 35%), rgb(76 111 158 / 21%) 48%, rgb(63 98 142 / 36%));
+  --rinne-glass-edge: rgb(171 206 251 / 25%);
+  --rinne-glass-rim: inset 0 1px 1px rgb(224 239 255 / 48%), inset 0 -1px 1px rgb(102 153 220 / 32%);
+  --rinne-glass-shadow: 0 2px 6px rgb(0 0 0 / 27%);
+}
+
+.rinne-glass-definitions {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* One traveling surface per navigation group. */
+@media (min-width: 681px) {
+  html:not([data-skin='terminal']) .extension-navigation-group {
+    --extension-nav-gap: 3px;
+    position: relative;
+    gap: var(--extension-nav-gap);
+    grid-auto-rows: var(--extension-nav-row-size);
+  }
+
+  html:not([data-skin='terminal']) .extension-navigation-group::before {
+    content: '';
+    position: absolute;
+    inset: var(--extension-nav-offset, 0px) 0 auto;
+    height: var(--extension-nav-row-size);
+    border: 1px solid var(--rinne-glass-edge);
+    border-radius: 12px;
+    background: var(--rinne-glass-face), color-mix(in srgb, var(--ef-blue) 12%, transparent);
+    backdrop-filter: var(--rinne-glass-capsule-filter, blur(3px) saturate(1.1));
+    box-shadow: var(--rinne-glass-rim), 0 1px 2px rgb(20 50 90 / 9%);
+    pointer-events: none;
+    transform: translateY(calc(var(--extension-nav-index) * (var(--extension-nav-row-size) + var(--extension-nav-gap))));
+    transition: transform 290ms var(--rinne-glass-spring);
+  }
+
+  html:not([data-skin='terminal']) .extension-navigation-group + .extension-navigation-group {
+    --extension-nav-offset: var(--extension-nav-separator);
+  }
+
+  html:not([data-skin='terminal']) .extension-navigation-group button { position: relative; }
+  html:not([data-skin='terminal']) .extension-navigation button[aria-pressed='true'] { background: transparent; }
+}
+
+.extension-search-clear {
+  position: absolute;
+  inset: 50% 4px auto auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.extension-search-clear:disabled { pointer-events: none; }
+.extension-search-clear:hover { color: var(--text); }
+
+.extension-search-drop {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--rinne-glass-edge);
+  border-radius: 50%;
+  background: var(--rinne-glass-face), var(--extension-selection);
+  box-shadow: var(--rinne-glass-rim), var(--rinne-glass-shadow);
+  backdrop-filter: var(--rinne-glass-lens-filter, blur(2px));
+  opacity: 0;
+  transform: translateX(5px) scale(0.58, 0.86);
+  transform-origin: right center;
+  transition: transform 240ms var(--rinne-glass-spring), opacity 140ms ease;
+}
+
+.extension-search-shell[data-filled='true'] .extension-search-drop {
+  opacity: 1;
+  transform: none;
+}
+
+html[data-skin='terminal'] .extension-search-drop {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.extension-add-button { position: relative; }
+
+html:not([data-skin='terminal']) .extension-add-button {
+  background-image: linear-gradient(165deg, rgb(255 255 255 / 20%), transparent 62%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 35%), inset 0 -1px 0 rgb(12 62 126 / 24%), 0 2px 5px rgb(32 102 177 / 15%);
+  transition: background-color 150ms ease, transform 270ms var(--rinne-glass-spring);
+}
+
+html:not([data-skin='terminal']) .extension-add-button:hover {
+  background-color: color-mix(in srgb, var(--extension-accent) 87%, var(--text));
+  background-image: linear-gradient(165deg, rgb(255 255 255 / 20%), transparent 62%);
+}
+
+html:not([data-skin='terminal']) .extension-add-button:active:enabled {
+  transform: scale(0.96, 0.89);
+  transition-duration: 110ms;
+}
+
+.extension-add-confirmation {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: inherit;
+  background: linear-gradient(160deg, rgb(255 255 255 / 18%), transparent 60%), #187355;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), inset 0 -1px 0 rgb(0 46 36 / 26%);
+  color: white;
+  pointer-events: none;
+  animation: rinne-add-confirmation 1.15s both;
+}
+
+@keyframes rinne-add-confirmation {
+  0% { opacity: 0; transform: scale(0.88, 0.94); }
+  14% { opacity: 1; transform: scale(1.025, 1.02); }
+  28%, 81% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: none; }
+}
+
+/* The thumb stretches on press and travels independently of the track. */
+html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch {
+  --rinne-switch-position: 0px;
+  --rinne-switch-press-shift: 2px;
+  box-shadow: inset 0 1px 2px rgb(9 28 50 / 14%);
+}
+
+html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch.on {
+  --rinne-switch-position: 16px;
+  --rinne-switch-press-shift: -2px;
+}
+
+html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch .pill-switch-thumb {
+  flex: none;
+  width: 16px !important;
+  background: var(--rinne-glass-face), rgb(250 254 255 / 54%) !important;
+  box-shadow: var(--rinne-glass-rim), 0 1px 3px rgb(10 34 52 / 26%) !important;
+  backdrop-filter: var(--rinne-glass-lens-filter, blur(1px));
+  transform: translateX(var(--rinne-switch-position)) !important;
+  transition: transform 290ms var(--rinne-glass-spring), scale 220ms var(--rinne-glass-spring), translate 220ms var(--rinne-glass-spring) !important;
+}
+
+html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch:active:enabled .pill-switch-thumb {
+  scale: 1.24 0.82;
+  translate: var(--rinne-switch-press-shift);
+}
+
+.rinne-glass-range {
+  --rinne-range-inset: 12px;
+  display: grid;
+  grid-template-columns: minmax(82px, 125px) 43px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rinne-glass-range-control {
+  position: relative;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.rinne-glass-range-control:has(input:focus-visible) { outline: 2px solid var(--ef-blue); }
+
+.rinne-glass-range-track {
+  position: absolute;
+  inset: 0 var(--rinne-range-inset);
+  pointer-events: none;
+}
+
+.rinne-glass-range-rail {
+  position: absolute;
+  inset: calc(50% - 2px) 0 auto;
+  height: 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 19%, transparent);
+}
+
+.rinne-glass-range-rail::after {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+  background:
+    radial-gradient(circle at 3px 50%, currentColor 1px, transparent 1.5px),
+    radial-gradient(circle at 50% 50%, currentColor 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 3px) 50%, currentColor 1px, transparent 1.5px);
+  color: color-mix(in srgb, var(--text) 73%, transparent);
+}
+
+.rinne-glass-range-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ef-blue);
+  transform: scaleX(var(--rinne-range-ratio));
+  transform-origin: left;
+  transition: transform 230ms var(--rinne-glass-spring);
+}
+
+.rinne-glass-range-travel {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(var(--rinne-range-ratio) * 100%));
+  transition: transform 230ms var(--rinne-glass-spring);
+}
+
+.rinne-glass-range-lens {
+  position: absolute;
+  inset: 50% auto auto 0;
+  width: 24px;
+  height: 19px;
+  border: 1px solid var(--rinne-glass-edge);
+  border-radius: 999px;
+  background: var(--rinne-glass-face);
+  backdrop-filter: var(--rinne-glass-lens-filter, blur(0.7px) saturate(1.15));
+  box-shadow: var(--rinne-glass-rim), var(--rinne-glass-shadow);
+  translate: -50% -50%;
+  transition: scale 270ms var(--rinne-glass-spring);
+}
+
+.rinne-glass-range-control[data-dragging='true'] :is(.rinne-glass-range-travel, .rinne-glass-range-fill) { transition: none; }
+html:not([data-skin='terminal']) .rinne-glass-range-control[data-dragging='true'] .rinne-glass-range-lens { scale: 1.4 1.46; }
+
+.rinne-glass-range-control input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  opacity: 0;
+  cursor: ew-resize;
+}
+
+.rinne-glass-range-control input::-webkit-slider-thumb { appearance: none; width: 24px; height: 28px; }
+.rinne-glass-range-control input::-moz-range-thumb { width: 24px; height: 28px; border: 0; }
+
+.rinne-glass-range-value {
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: end;
+}
+
+html[data-skin='terminal'] .rinne-glass-range-lens {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.studio-app:has(> .rinne-glass-definitions) {
+  --rinne-glass-capsule-filter: url(#rinne-glass-capsule) saturate(1.16);
+  --rinne-glass-lens-filter: url(#rinne-glass-lens) saturate(1.19);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-skin='terminal']) .extension-navigation-group::before,
+  .extension-search-drop,
+  html:not([data-skin='terminal']) .extension-add-button,
+  html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch .pill-switch-thumb,
+  .rinne-glass-range-control :is(.rinne-glass-range-lens, .rinne-glass-range-travel, .rinne-glass-range-fill) {
+    transition: none !important;
+  }
+
+  .extension-search-drop,
+  html:not([data-skin='terminal']) .extension-add-button:active:enabled { transform: none; }
+  html:not([data-skin='terminal']) :is(.extension-center, .ap-ctrl-popover) .pill-switch:active:enabled .pill-switch-thumb { scale: none; translate: none; }
+  html:not([data-skin='terminal']) .rinne-glass-range-control[data-dragging='true'] .rinne-glass-range-lens { scale: none; }
+  .extension-add-confirmation { animation-name: rinne-add-confirmation-fade; }
+}
+
+@keyframes rinne-add-confirmation-fade {
+  0%, 81% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (forced-colors: active) {
+  .extension-search-shell:focus-within .extension-search { outline: 2px solid Highlight; outline-offset: 2px; }
+  .rinne-glass-range-track { display: none; }
+  .rinne-glass-range-control input { appearance: auto; opacity: 1; }
+}

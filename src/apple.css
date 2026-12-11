@@ -34,28 +34,30 @@ html:not([data-skin='terminal'])[data-theme='light'] {
   --ap-red-soft: rgba(255, 59, 48, 0.12);
   --ap-indigo: #5856d6;
 
-  /* Apple macOS Tahoe Atmospheric Backdrop & Translucent Material Tokens (Light) */
-  --bg-canvas: #eef2f8;
-  --bg-sidebar: linear-gradient(165deg, rgba(255, 255, 255, 0.64) 0%, rgba(255, 255, 255, 0.44) 56%, rgba(244, 248, 255, 0.56) 100%);
-  --bg-elevated: rgba(255, 255, 255, 0.72);
-  --bg-subtle: rgba(255, 255, 255, 0.52);
-  --bg-hover: rgba(15, 28, 60, 0.055);
-  --bg-user: rgba(255, 255, 255, 0.68);
-  --border: rgba(15, 28, 60, 0.085);
-  --border-strong: rgba(15, 28, 60, 0.14);
-  --ap-glass-edge: rgba(255, 255, 255, 0.82);
+  /* Apple Pure Studio / Silver-Titanium Architectural Backdrop + Crystal Liquid Glass (Light) */
+  --bg-canvas: #ececf1;
+  --bg-sidebar:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.28) 48%, rgba(255, 255, 255, 0.44) 100%);
+  --bg-elevated: rgba(255, 255, 255, 0.90);
+  --bg-subtle: rgba(0, 0, 0, 0.04);
+  --bg-hover: rgba(0, 0, 0, 0.05);
+  --bg-user: #111111;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --ap-glass-edge: rgba(255, 255, 255, 0.88);
+  /* Neutral Architectural Silver-Pearl Studio Light Field (ZERO blue-purple AI neon — pure titanium/pearl luminance contrast so Liquid Glass visibly refracts!) */
   --ap-stage-backdrop:
-    radial-gradient(64% 52% at 10% 8%, rgba(74, 158, 255, 0.24) 0%, transparent 66%),
-    radial-gradient(54% 48% at 88% 12%, rgba(96, 206, 255, 0.20) 0%, transparent 64%),
-    radial-gradient(58% 54% at 22% 92%, rgba(132, 118, 252, 0.18) 0%, transparent 66%),
-    radial-gradient(48% 44% at 84% 86%, rgba(64, 196, 255, 0.15) 0%, transparent 64%),
-    linear-gradient(148deg, #e5edf9 0%, #f0f4fb 48%, #e8ecf8 100%);
-  --text: #14151a;
-  --text-secondary: #3f434d;
-  --text-muted: #656a78;
-  --ink: #007aff;
+    radial-gradient(62% 54% at 12% 8%, rgba(255, 255, 255, 0.92) 0%, transparent 58%),
+    radial-gradient(56% 50% at 88% 12%, rgba(206, 210, 222, 0.55) 0%, transparent 58%),
+    radial-gradient(58% 52% at 22% 92%, rgba(212, 208, 202, 0.48) 0%, transparent 60%),
+    radial-gradient(50% 48% at 84% 86%, rgba(255, 255, 255, 0.80) 0%, transparent 60%),
+    linear-gradient(148deg, #e3e5ec 0%, #f4f4f7 48%, #e6e7ec 100%);
+  --text: #111111;
+  --text-secondary: #4a4a52;
+  --text-muted: #71717a;
+  --ink: #111111;
   --ink-text: #ffffff;
-  --ink-hover: #0066d6;
+  --ink-hover: #27272a;
   --code-bg: rgba(118, 118, 128, 0.11);
   --code-block-bg: #1c1c1e;
   --code-block-text: #f5f5f7;
@@ -80,57 +82,93 @@ html:not([data-skin='terminal'])[data-theme='light'] {
   --jr-hair: rgba(0, 0, 0, 0.055);
   --jr-grain: none;
 
-  /* Authentic Apple Liquid Glass Tokens (Light — 3-tier optical hierarchy) */
-  /* Tier 1 (Chrome / Pills / Dock): genuinely translucent glass */
-  --ap-lg-bg: linear-gradient(158deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.54) 54%, rgba(244, 249, 255, 0.66) 100%);
-  /* Tier 2 (Composer / Runbar / Sheets): frosted readable glass */
-  --ap-lg-bg-strong: linear-gradient(158deg, rgba(255, 255, 255, 0.90) 0%, rgba(250, 252, 255, 0.85) 54%, rgba(245, 249, 255, 0.88) 100%);
-  /* Tier 3 (Expanded Popovers / Dropdowns / Menus): high-legibility thick frosted glass, zero background text bleed */
-  --ap-glass-popover: linear-gradient(160deg, rgba(255, 255, 255, 0.96) 0%, rgba(247, 250, 255, 0.93) 100%);
-  --ap-glass-edge-strong: rgba(15, 28, 60, 0.13);
-  --ap-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96);
-  --shadow-lg: 0 18px 48px rgba(15, 28, 60, 0.16), 0 4px 14px rgba(15, 28, 60, 0.08);
-  --ap-lg-blur: blur(22px) saturate(205%) brightness(1.03);
-  --ap-lg-blur-heavy: blur(34px) saturate(190%) brightness(1.02);
+  /* Apple iOS 26 / macOS Tahoe Liquid Glass — Pure Neutral Crystal Lens Physics (Light) */
+  /* Tier 1 (Floating Topbar Pills / Progress Pill / Dock): crystal-clear water-droplet meniscus with readable veil */
+  --ap-lg-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.64) 0%,
+    rgba(255, 255, 255, 0.36) 44%,
+    rgba(246, 247, 252, 0.30) 56%,
+    rgba(255, 255, 255, 0.54) 100%
+  );
+  /* Tier 2 (Floating Composer Capsule / Runbar): sculpted thick crystal lens, scrolls visibly beneath */
+  --ap-lg-bg-strong: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.66) 0%,
+    rgba(255, 255, 255, 0.42) 48%,
+    rgba(248, 249, 253, 0.36) 56%,
+    rgba(255, 255, 255, 0.58) 100%
+  );
+  /* Tier 3 (Expanded Popovers / Dropdowns / Menus): thick frosted crystal, zero background text bleed */
+  --ap-glass-popover: linear-gradient(168deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 248, 251, 0.86) 54%, rgba(255, 255, 255, 0.90) 100%);
+  --ap-glass-edge-strong: rgba(255, 255, 255, 0.88);
+  --ap-glass-rim:
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.72),
+    inset 0 -8px 16px -10px rgba(0, 0, 0, 0.08);
+  --ap-lg-sheen-color: rgba(255, 255, 255, 0.62);
+  --shadow-lg:
+    0 0 0 0.5px rgba(0, 0, 0, 0.10),
+    0 20px 52px -6px rgba(0, 0, 0, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.06);
+  /* Optical convex-lens refraction + crystal water-droplet clarity (edge bends cleanly while text stays 100% legible) */
+  --ap-lg-lens: url(#ap-liquid-lens) blur(6.5px) saturate(215%) contrast(1.06) brightness(1.05);
+  --ap-lg-lens-soft: url(#ap-liquid-lens-soft) blur(7.5px) saturate(200%) contrast(1.04) brightness(1.04);
+  --ap-lg-blur: blur(18px) saturate(210%) contrast(1.08) brightness(1.05);
+  --ap-lg-blur-heavy: blur(26px) saturate(195%) contrast(1.05) brightness(1.04);
+  /* 135° Pure Diamond-Silver Specular Meniscus Bevel (blazing top-left lip + crisp shadow waist + bright bottom-right internal bounce) */
   --ap-lg-rim-grad: linear-gradient(
     135deg,
     rgba(255, 255, 255, 1) 0%,
-    rgba(255, 255, 255, 0.52) 26%,
-    rgba(255, 255, 255, 0.08) 52%,
-    rgba(255, 255, 255, 0.58) 82%,
-    rgba(255, 255, 255, 0.94) 100%
+    rgba(255, 255, 255, 0.84) 22%,
+    rgba(0, 0, 0, 0.09) 48%,
+    rgba(255, 255, 255, 0.28) 64%,
+    rgba(255, 255, 255, 0.94) 88%,
+    rgba(255, 255, 255, 1) 100%
   );
   --ap-lg-shadow:
-    0 0 0 0.5px rgba(15, 28, 60, 0.085),
-    0 4px 12px rgba(15, 28, 60, 0.06),
-    0 14px 36px rgba(15, 28, 60, 0.095),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
-    inset 0 -1px 2px rgba(0, 72, 168, 0.06);
-  --ap-lg-pill-shadow:
-    0 0 0 0.5px rgba(15, 28, 60, 0.08),
-    0 4px 14px rgba(15, 28, 60, 0.075),
-    0 10px 26px rgba(15, 28, 60, 0.065),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
-    inset 0 -1px 1.5px rgba(0, 72, 168, 0.055);
-  --ap-sidebar-shadow:
-    0 0 0 0.5px rgba(15, 28, 60, 0.08),
-    0 8px 28px rgba(15, 28, 60, 0.075),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.92),
-    inset 0 -1px 1.5px rgba(0, 72, 168, 0.045);
-  --ap-topbar-fade: linear-gradient(to bottom, rgba(232, 239, 251, 0.42) 0%, transparent 72%);
-  --ap-seg-bg: rgba(118, 118, 128, 0.12);
-  --ap-seg-thumb: #ffffff;
-  --ap-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.06);
-  --shadow-composer:
-    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 0 0 0.5px rgba(0, 0, 0, 0.10),
     0 4px 14px rgba(0, 0, 0, 0.06),
-    0 16px 40px rgba(0, 0, 0, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    inset 0 -0.5px 0 rgba(0, 0, 0, 0.05);
+    0 18px 40px -8px rgba(0, 0, 0, 0.11),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.72),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.78),
+    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.10);
+  --ap-lg-pill-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.11),
+    0 4px 14px rgba(0, 0, 0, 0.075),
+    0 14px 32px -6px rgba(0, 0, 0, 0.11),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.76),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.82),
+    inset 0 -8px 14px -10px rgba(0, 0, 0, 0.09);
+  --ap-sidebar-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.10),
+    0 12px 34px -6px rgba(0, 0, 0, 0.09),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.70),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.70);
+  --ap-topbar-fade: linear-gradient(to bottom, rgba(236, 236, 241, 0.58) 0%, transparent 78%);
+  --ap-seg-bg: rgba(0, 0, 0, 0.065);
+  --ap-seg-thumb: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 246, 249, 0.88) 100%);
+  --ap-seg-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.13),
+    0 0.5px 1px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  --shadow-composer:
+    0 0 0 0.5px rgba(0, 0, 0, 0.12),
+    0 8px 22px rgba(0, 0, 0, 0.08),
+    0 24px 52px -10px rgba(0, 0, 0, 0.15),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.76),
+    inset 0 -2.5px 3.5px rgba(255, 255, 255, 0.80),
+    inset 0 -12px 22px -14px rgba(0, 0, 0, 0.12);
   --shadow-modal:
-    0 0 0 0.5px rgba(0, 0, 0, 0.09),
-    0 24px 64px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 0 0 0.5px rgba(0, 0, 0, 0.12),
+    0 26px 70px -8px rgba(0, 0, 0, 0.20),
+    0 6px 18px rgba(0, 0, 0, 0.07),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.98),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.65);
   color-scheme: light;
 }
 
@@ -148,28 +186,29 @@ html:not([data-skin='terminal'])[data-theme='dark'] {
   --ap-red-soft: rgba(255, 69, 58, 0.18);
   --ap-indigo: #5e5ce6;
 
-  /* Apple macOS Tahoe Obsidian Aurora Backdrop & Translucent Material Tokens (Dark) */
-  --bg-canvas: #0e1118;
-  --bg-sidebar: linear-gradient(165deg, rgba(46, 50, 64, 0.54) 0%, rgba(24, 27, 36, 0.44) 56%, rgba(34, 38, 50, 0.52) 100%);
-  --bg-elevated: rgba(34, 37, 48, 0.66);
-  --bg-subtle: rgba(44, 48, 62, 0.52);
-  --bg-hover: rgba(255, 255, 255, 0.085);
-  --bg-user: rgba(46, 50, 64, 0.66);
-  --border: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.19);
-  --ap-glass-edge: rgba(255, 255, 255, 0.24);
+  /* Velo OLED × Apple Smoked Titanium Liquid Glass (Dark — ZERO neon, pure platinum-smoke crystal) */
+  --bg-canvas: #08080a;
+  --bg-sidebar:
+    linear-gradient(180deg, rgba(44, 44, 52, 0.48) 0%, rgba(18, 18, 22, 0.34) 50%, rgba(30, 30, 36, 0.44) 100%);
+  --bg-elevated: rgba(20, 20, 24, 0.90);
+  --bg-subtle: rgba(255, 255, 255, 0.055);
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --bg-user: #222227;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --ap-glass-edge: rgba(255, 255, 255, 0.22);
+  /* Subtle Monochrome Titanium Studio Light Falloff behind smoked glass (ZERO blue/purple neon!) */
   --ap-stage-backdrop:
-    radial-gradient(62% 52% at 12% 10%, rgba(10, 132, 255, 0.26) 0%, transparent 65%),
-    radial-gradient(50% 48% at 88% 14%, rgba(56, 189, 248, 0.18) 0%, transparent 64%),
-    radial-gradient(56% 52% at 24% 92%, rgba(99, 102, 241, 0.22) 0%, transparent 66%),
-    radial-gradient(48% 46% at 86% 88%, rgba(45, 212, 191, 0.14) 0%, transparent 64%),
-    linear-gradient(148deg, #0b0e16 0%, #10141f 48%, #0d1019 100%);
-  --text: #f5f6fa;
-  --text-secondary: #c2c6d4;
-  --text-muted: #8f95a6;
-  --ink: #0a84ff;
-  --ink-text: #ffffff;
-  --ink-hover: #409cff;
+    radial-gradient(56% 50% at 14% 8%, rgba(255, 255, 255, 0.085) 0%, transparent 58%),
+    radial-gradient(50% 46% at 88% 12%, rgba(210, 214, 224, 0.065) 0%, transparent 58%),
+    radial-gradient(54% 50% at 24% 92%, rgba(180, 180, 190, 0.06) 0%, transparent 60%),
+    linear-gradient(150deg, #060608 0%, #0b0b0e 48%, #070709 100%);
+  --text: #f5f5f7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #787882;
+  --ink: #ffffff;
+  --ink-text: #08080a;
+  --ink-hover: #e4e4e7;
   --code-bg: rgba(255, 255, 255, 0.09);
   --code-block-bg: #141416;
   --code-block-text: #f5f5f7;
@@ -190,51 +229,76 @@ html:not([data-skin='terminal'])[data-theme='dark'] {
   --jr-hair: rgba(255, 255, 255, 0.065);
   --jr-grain: none;
 
-  /* Authentic Apple Liquid Glass Tokens (Dark — 3-tier obsidian optical hierarchy) */
-  --ap-lg-bg: linear-gradient(158deg, rgba(56, 60, 76, 0.64) 0%, rgba(28, 31, 42, 0.52) 54%, rgba(42, 46, 60, 0.60) 100%);
-  --ap-lg-bg-strong: linear-gradient(158deg, rgba(44, 48, 60, 0.90) 0%, rgba(26, 29, 38, 0.86) 54%, rgba(34, 38, 48, 0.89) 100%);
-  --ap-glass-popover: linear-gradient(160deg, rgba(40, 44, 56, 0.95) 0%, rgba(24, 27, 35, 0.93) 100%);
-  --ap-glass-edge-strong: rgba(255, 255, 255, 0.18);
-  --ap-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  --shadow-lg: 0 22px 56px rgba(0, 0, 0, 0.56), 0 6px 18px rgba(0, 0, 0, 0.38);
-  --ap-lg-blur: blur(22px) saturate(195%) brightness(1.06);
-  --ap-lg-blur-heavy: blur(34px) saturate(185%) brightness(1.04);
+  /* Apple iOS 26 / macOS Tahoe Smoked Obsidian Liquid Glass (Dark — pure monochrome crystal lens) */
+  --ap-lg-bg: linear-gradient(
+    180deg,
+    rgba(64, 64, 74, 0.46) 0%,
+    rgba(22, 22, 28, 0.28) 46%,
+    rgba(14, 14, 18, 0.24) 56%,
+    rgba(44, 44, 54, 0.38) 100%
+  );
+  --ap-lg-bg-strong: linear-gradient(
+    180deg,
+    rgba(46, 46, 56, 0.58) 0%,
+    rgba(18, 18, 24, 0.40) 48%,
+    rgba(14, 14, 18, 0.34) 56%,
+    rgba(34, 34, 44, 0.50) 100%
+  );
+  --ap-glass-popover: linear-gradient(168deg, rgba(32, 32, 38, 0.92) 0%, rgba(18, 18, 22, 0.88) 54%, rgba(26, 26, 32, 0.90) 100%);
+  --ap-glass-edge-strong: rgba(255, 255, 255, 0.20);
+  --ap-glass-rim:
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.28),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.14),
+    inset 0 -8px 18px -12px rgba(0, 0, 0, 0.55);
+  --ap-lg-sheen-color: rgba(255, 255, 255, 0.18);
+  --shadow-lg:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 24px 64px rgba(0, 0, 0, 0.72);
+  --ap-lg-lens: url(#ap-liquid-lens) blur(6px) saturate(205%) contrast(1.08) brightness(1.12);
+  --ap-lg-lens-soft: url(#ap-liquid-lens-soft) blur(7px) saturate(190%) contrast(1.05) brightness(1.08);
+  --ap-lg-blur: blur(18px) saturate(195%) contrast(1.08) brightness(1.10);
+  --ap-lg-blur-heavy: blur(26px) saturate(185%) contrast(1.05) brightness(1.07);
   --ap-lg-rim-grad: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.44) 0%,
-    rgba(255, 255, 255, 0.14) 30%,
-    rgba(255, 255, 255, 0.03) 54%,
-    rgba(255, 255, 255, 0.18) 84%,
-    rgba(255, 255, 255, 0.34) 100%
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.18) 26%,
+    rgba(255, 255, 255, 0.03) 52%,
+    rgba(255, 255, 255, 0.20) 80%,
+    rgba(255, 255, 255, 0.42) 100%
   );
   --ap-lg-shadow:
-    0 0 0 0.5px rgba(0, 0, 0, 0.6),
-    0 6px 20px rgba(0, 0, 0, 0.42),
-    0 18px 44px rgba(0, 0, 0, 0.48),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.24),
-    inset 0 -1px 1px rgba(0, 0, 0, 0.25);
-  --ap-lg-pill-shadow:
-    0 0 0 0.5px rgba(0, 0, 0, 0.56),
-    0 6px 18px rgba(0, 0, 0, 0.44),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.26),
-    inset 0 -1px 1px rgba(0, 0, 0, 0.2);
-  --ap-sidebar-shadow:
-    0 0 0 0.5px rgba(0, 0, 0, 0.55),
-    0 10px 32px rgba(0, 0, 0, 0.42),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.2);
-  --ap-topbar-fade: linear-gradient(to bottom, rgba(14, 17, 24, 0.44) 0%, transparent 72%);
-  --ap-seg-bg: rgba(255, 255, 255, 0.1);
-  --ap-seg-thumb: rgba(255, 255, 255, 0.2);
-  --ap-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
-  --shadow-composer:
-    0 0 0 0.5px rgba(0, 0, 0, 0.6),
-    0 14px 42px rgba(0, 0, 0, 0.52),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -0.5px 0 rgba(255, 255, 255, 0.06);
-  --shadow-modal:
     0 0 0 0.5px rgba(0, 0, 0, 0.65),
-    0 28px 72px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    0 8px 28px rgba(0, 0, 0, 0.56),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.30),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.14),
+    inset 0 -1.5px 2.5px rgba(255, 255, 255, 0.18);
+  --ap-lg-pill-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    0 8px 26px rgba(0, 0, 0, 0.54),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.34),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.16),
+    inset 0 -1.5px 2.5px rgba(255, 255, 255, 0.22);
+  --ap-sidebar-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.62),
+    0 14px 38px rgba(0, 0, 0, 0.56),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.24),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.10),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.14);
+  --ap-topbar-fade: linear-gradient(to bottom, rgba(8, 8, 10, 0.58) 0%, transparent 78%);
+  --ap-seg-bg: rgba(255, 255, 255, 0.09);
+  --ap-seg-thumb: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.13) 100%);
+  --ap-seg-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --shadow-composer:
+    0 0 0 0.5px rgba(0, 0, 0, 0.68),
+    0 18px 50px -4px rgba(0, 0, 0, 0.68),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.30),
+    inset 1px 0 0.5px rgba(255, 255, 255, 0.14),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.18);
+  --shadow-modal:
+    0 0 0 0.5px rgba(0, 0, 0, 0.72),
+    0 28px 76px -8px rgba(0, 0, 0, 0.78),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.24),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.14);
   color-scheme: dark;
 }
 
@@ -272,7 +336,6 @@ html:not([data-skin='terminal']) .studio-main {
 
 html:not([data-skin='terminal']) .studio-main::before,
 html:not([data-skin='terminal']) .studio-main::after,
-html:not([data-skin='terminal']) .studio-sidebar::before,
 html:not([data-skin='terminal']) .studio-sidebar::after,
 html:not([data-skin='terminal']) .studio-ai-turn::before,
 html:not([data-skin='terminal']) .studio-ai-turn::after {
@@ -280,10 +343,16 @@ html:not([data-skin='terminal']) .studio-ai-turn::after {
   content: none !important;
 }
 
-/* ---------- 135° Specular Liquid Glass Edge Rim (Signature Apple Optical Bevel) ---------- */
+/* ---------- 135° Live Cursor-Caustic Specular Liquid Glass Meniscus Rim ---------- */
 html:not([data-skin='terminal']) .studio-topbar-left::before,
 html:not([data-skin='terminal']) .studio-topbar-right::before,
-html:not([data-skin='terminal']) .studio-composer-card::before {
+html:not([data-skin='terminal']) .studio-composer-card::before,
+html:not([data-skin='terminal']) .studio-sidebar::before,
+html:not([data-skin='terminal']) .cc-freeform-dock::before,
+html:not([data-skin='terminal']) .ap-quick-card::before,
+html:not([data-skin='terminal']) .ap-ctrl-popover::before,
+html:not([data-skin='terminal']) .cc-canvas-mgr-popover::before,
+html:not([data-skin='terminal']) .composer-wf-popover::before {
   content: '' !important;
   display: block !important;
   position: absolute !important;
@@ -292,8 +361,10 @@ html:not([data-skin='terminal']) .studio-composer-card::before {
   height: auto !important;
   border: none !important;
   border-radius: inherit !important;
-  padding: 1px !important;
-  background: var(--ap-lg-rim-grad) !important;
+  padding: 1.5px !important;
+  background:
+    radial-gradient(160px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 1)), transparent 72%),
+    var(--ap-lg-rim-grad) !important;
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
@@ -321,11 +392,13 @@ html:not([data-skin='terminal']) .studio-sidebar {
   position: relative;
   width: 100% !important;
   height: 100% !important;
-  border-radius: 18px !important;
-  background: var(--bg-sidebar) !important;
-  backdrop-filter: var(--ap-lg-blur-heavy) !important;
-  -webkit-backdrop-filter: var(--ap-lg-blur-heavy) !important;
-  border: 1px solid var(--ap-glass-edge) !important;
+  border-radius: 20px !important;
+  background:
+    radial-gradient(280px circle at var(--lg-x, 50%) var(--lg-y, 0%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.28)), transparent 68%),
+    var(--bg-sidebar) !important;
+  backdrop-filter: var(--ap-lg-blur) !important;
+  -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+  border: none !important;
   box-shadow: var(--ap-sidebar-shadow) !important;
   padding: 12px 10px 10px;
   overflow: hidden;
@@ -552,9 +625,12 @@ html:not([data-skin='terminal']) .studio-topbar-right {
   height: 38px !important;
   padding: 0 7px !important;
   border-radius: 999px !important;
-  background: var(--ap-lg-bg) !important;
+  background:
+    radial-gradient(180px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.48)), transparent 70%),
+    var(--ap-lg-bg) !important;
   backdrop-filter: var(--ap-lg-blur) !important;
   -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+  border: none !important;
   box-shadow: var(--ap-lg-pill-shadow) !important;
   gap: 4px !important;
 }
@@ -1419,18 +1495,22 @@ html:not([data-skin='terminal']) .studio-composer-card {
   position: relative !important;
   pointer-events: auto !important;
   border-radius: 26px !important;
-  background: var(--ap-lg-bg-strong) !important;
+  background:
+    radial-gradient(300px circle at var(--lg-x, 50%) var(--lg-y, 0%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.42)), transparent 68%),
+    var(--ap-lg-bg-strong) !important;
   backdrop-filter: var(--ap-lg-blur-heavy) !important;
   -webkit-backdrop-filter: var(--ap-lg-blur-heavy) !important;
-  border: 1px solid var(--ap-glass-edge) !important;
+  border: none !important;
   box-shadow: var(--shadow-composer) !important;
-  transition: box-shadow 0.16s ease, background 0.16s ease !important;
+  transition: box-shadow 0.2s var(--ap-spring-snappy), background 0.18s ease !important;
 }
 
 html:not([data-skin='terminal']) .studio-composer-card:focus-within {
-  background: var(--ap-lg-bg-strong) !important;
+  background:
+    radial-gradient(300px circle at var(--lg-x, 50%) var(--lg-y, 0%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.44)), transparent 68%),
+    var(--ap-lg-bg-strong) !important;
   box-shadow:
-    0 0 0 3px var(--ap-accent-ring),
+    0 0 0 2.5px var(--ap-accent-ring),
     var(--shadow-composer) !important;
 }
 
@@ -1464,22 +1544,48 @@ html:not([data-skin='terminal']) .at-pill,
 html:not([data-skin='terminal']) .workflow-pill-btn {
   border-radius: 999px !important;
   font-family: var(--ap-font) !important;
-  border: 1px solid var(--border) !important;
-  background: var(--ap-lg-bg-strong) !important;
+  border: 1px solid rgba(255, 255, 255, 0.56) !important;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.68) 0%, rgba(242, 248, 255, 0.42) 100%) !important;
+  box-shadow:
+    0 1px 3px rgba(15, 28, 60, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.45) !important;
   color: var(--text-secondary) !important;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease !important;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .at-pill,
+html:not([data-skin='terminal'])[data-theme='dark'] .workflow-pill-btn {
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%) !important;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 1px rgba(130, 196, 255, 0.12) !important;
 }
 
 html:not([data-skin='terminal']) .at-pill:hover,
 html:not([data-skin='terminal']) .workflow-pill-btn:hover {
-  background: var(--ap-seg-thumb) !important;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.88) 0%, rgba(240, 248, 255, 0.68) 100%) !important;
+  color: var(--text) !important;
+  box-shadow:
+    0 2px 8px rgba(15, 28, 60, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .at-pill:hover,
+html:not([data-skin='terminal'])[data-theme='dark'] .workflow-pill-btn:hover {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.10) 100%) !important;
   color: var(--text) !important;
 }
 
 html:not([data-skin='terminal']) .at-pill.active,
 html:not([data-skin='terminal']) .workflow-pill-btn.active {
-  background: var(--ap-accent-soft) !important;
-  border-color: rgba(0, 122, 255, 0.28) !important;
+  background: linear-gradient(160deg, rgba(0, 122, 255, 0.18) 0%, rgba(56, 174, 255, 0.12) 100%) !important;
+  border-color: rgba(0, 122, 255, 0.34) !important;
+  box-shadow:
+    0 2px 8px rgba(0, 122, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65) !important;
   color: var(--ap-accent) !important;
 }
 
@@ -6676,4 +6782,956 @@ html[data-theme='dark'] .chat-brief-card {
 
 .fold-toggle.is-compact-top:hover {
   opacity: 1;
+}
+
+/* ==========================================================================
+ * APPLE AURUM / VELO DESIGN-SCHOOL OVERHAUL — DE-NESTED, MONOCHROME, CRISP
+ * ========================================================================== */
+
+/* 1. Brand Icon & Primary Authoritative Monochrome CTAs (Light #111111 / Dark #FFFFFF) */
+html:not([data-skin='terminal']) .ef-infinity-mark,
+html:not([data-skin='terminal']) .ap-app-icon {
+  background: linear-gradient(160deg, #27272a 0%, #111111 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .ef-infinity-mark,
+html:not([data-skin='terminal'])[data-theme='dark'] .ap-app-icon {
+  background: linear-gradient(160deg, #ffffff 0%, #e4e4e7 100%) !important;
+  color: #08080a !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5) !important;
+}
+
+html:not([data-skin='terminal']) .studio-new-chat-btn,
+html:not([data-skin='terminal']) .send-circle:not(.stop),
+html:not([data-skin='terminal']) .cc-run-btn.is-primary,
+html:not([data-skin='terminal']) .cwf-run-btn,
+html:not([data-skin='terminal']) .btn-primary,
+html:not([data-skin='terminal']) .btn-ink,
+html:not([data-skin='terminal']) .cc-simple-ai-btn {
+  background: #111111 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+html:not([data-skin='terminal']) .studio-new-chat-btn:hover:not(:disabled),
+html:not([data-skin='terminal']) .send-circle:not(.stop):hover:not(:disabled),
+html:not([data-skin='terminal']) .cc-run-btn.is-primary:hover:not(:disabled),
+html:not([data-skin='terminal']) .cwf-run-btn:hover:not(:disabled),
+html:not([data-skin='terminal']) .btn-primary:hover:not(:disabled),
+html:not([data-skin='terminal']) .btn-ink:hover:not(:disabled),
+html:not([data-skin='terminal']) .cc-simple-ai-btn:hover:not(:disabled) {
+  background: #27272a !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-new-chat-btn,
+html:not([data-skin='terminal'])[data-theme='dark'] .send-circle:not(.stop),
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-run-btn.is-primary,
+html:not([data-skin='terminal'])[data-theme='dark'] .cwf-run-btn,
+html:not([data-skin='terminal'])[data-theme='dark'] .btn-primary,
+html:not([data-skin='terminal'])[data-theme='dark'] .btn-ink,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-simple-ai-btn {
+  background: #ffffff !important;
+  color: #08080a !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-new-chat-btn:hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .send-circle:not(.stop):hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-run-btn.is-primary:hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .cwf-run-btn:hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .btn-primary:hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .btn-ink:hover:not(:disabled),
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-simple-ai-btn:hover:not(:disabled) {
+  background: #e4e4e7 !important;
+}
+
+html:not([data-skin='terminal']) .send-circle:disabled,
+html:not([data-skin='terminal']) .cc-simple-ai-btn:disabled {
+  opacity: 0.34 !important;
+}
+
+/* 2. Quiet Neutral Active States in Sidebar & Topbar (strip baby-blue wash) */
+html:not([data-skin='terminal']) .studio-thread-item.active,
+html:not([data-skin='terminal']) .wb-nav-btn.active {
+  background: rgba(0, 0, 0, 0.065) !important;
+  color: #111111 !important;
+  border-color: rgba(0, 0, 0, 0.08) !important;
+  font-weight: 600 !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-thread-item.active,
+html:not([data-skin='terminal'])[data-theme='dark'] .wb-nav-btn.active {
+  background: rgba(255, 255, 255, 0.11) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+html:not([data-skin='terminal']) .studio-canvas-toggle.active,
+html:not([data-skin='terminal']) .at-pill.active,
+html:not([data-skin='terminal']) .workflow-pill-btn.active {
+  background: rgba(0, 0, 0, 0.08) !important;
+  border-color: rgba(0, 0, 0, 0.16) !important;
+  color: #111111 !important;
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-canvas-toggle.active,
+html:not([data-skin='terminal'])[data-theme='dark'] .at-pill.active,
+html:not([data-skin='terminal'])[data-theme='dark'] .workflow-pill-btn.active {
+  background: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+}
+
+/* 3. Fix Split-Screen Topbar & Step Strip Clipping */
+html:not([data-skin='terminal']) .studio-topbar {
+  padding: 10px 12px 12px !important;
+  gap: 8px !important;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-left {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: 34% !important;
+  overflow: hidden;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 3px !important;
+  padding: 0 5px !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right::-webkit-scrollbar {
+  display: none;
+}
+
+html:not([data-skin='terminal']) .studio-progress-strip {
+  max-width: 100%;
+  padding-left: 12px !important;
+  padding-right: 12px !important;
+  box-sizing: border-box;
+}
+
+html:not([data-skin='terminal']) .studio-progress-inner {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+html:not([data-skin='terminal']) .studio-progress-inner::-webkit-scrollbar {
+  display: none;
+}
+
+/* 4. De-Nested Editorial Chatroom Cards + Zero Vertical Text Wrap */
+html:not([data-skin='terminal']) .studio-feed {
+  padding: 68px 22px 220px !important;
+}
+
+html:not([data-skin='terminal']) .studio-progress-strip ~ .studio-feed {
+  padding-top: 104px !important;
+}
+
+html:not([data-skin='terminal']) .studio-ai-turn {
+  background: #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(0, 0, 0, 0.075) !important;
+  border-radius: 16px !important;
+  padding: 16px 18px !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.025) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-ai-turn {
+  background: #121215 !important;
+  border: 1px solid rgba(255, 255, 255, 0.085) !important;
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal']) .studio-ai-head {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  row-gap: 4px !important;
+  column-gap: 6px !important;
+  margin-bottom: 10px !important;
+}
+
+html:not([data-skin='terminal']) .studio-ai-name {
+  white-space: nowrap;
+}
+
+html:not([data-skin='terminal']) .studio-ai-role,
+html:not([data-skin='terminal']) .studio-ai-stage,
+html:not([data-skin='terminal']) .studio-ai-time,
+html:not([data-skin='terminal']) .studio-ai-token-pill {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  font-variant-numeric: tabular-nums !important;
+}
+
+html:not([data-skin='terminal']) .studio-ai-role,
+html:not([data-skin='terminal']) .studio-ai-stage {
+  background: #f4f4f5 !important;
+  color: #52525b !important;
+  border: 1px solid rgba(0, 0, 0, 0.06) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-ai-role,
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-ai-stage {
+  background: #1c1c21 !important;
+  color: #a1a1aa !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html:not([data-skin='terminal']) .studio-turn-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  margin-top: 10px !important;
+}
+
+html:not([data-skin='terminal']) .turn-action-btn {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+/* Flat, borderless brief content inside .studio-ai-turn — eliminates card-in-card nesting */
+html:not([data-skin='terminal']) .chat-brief-card,
+html:not([data-skin='terminal'])[data-theme='dark'] .chat-brief-card {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 2px 0 0 !important;
+  gap: 9px;
+}
+
+html:not([data-skin='terminal']) .chat-brief-chip {
+  background: #f4f4f5 !important;
+  border: 1px solid rgba(0, 0, 0, 0.07) !important;
+  color: #52525b !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .chat-brief-chip {
+  background: #1c1c21 !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  color: #a1a1aa !important;
+}
+
+html:not([data-skin='terminal']) .chat-brief-expand-btn {
+  background: #f4f4f5 !important;
+  border: 1px solid rgba(0, 0, 0, 0.11) !important;
+  color: #111111 !important;
+  font-variant-numeric: tabular-nums;
+}
+
+html:not([data-skin='terminal']) .chat-brief-expand-btn:hover {
+  background: #111111 !important;
+  border-color: #111111 !important;
+  color: #ffffff !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .chat-brief-expand-btn {
+  background: #1c1c21 !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #f5f5f7 !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .chat-brief-expand-btn:hover {
+  background: #ffffff !important;
+  border-color: #ffffff !important;
+  color: #08080a !important;
+}
+
+/* Crisp Neutral User Message Bubble */
+html:not([data-skin='terminal']) .studio-user-bubble {
+  background: #ebebf0 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(0, 0, 0, 0.06) !important;
+  color: #111111 !important;
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-user-bubble {
+  background: #1e1e24 !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  color: #f5f5f7 !important;
+  box-shadow: none !important;
+}
+
+/* 5. Translucent Crystal Split-Pane Workflow Canvas — Liquid Glass Header & Runbar, Crisp Flat Cards */
+html:not([data-skin='terminal']) .claude-canvas-pane {
+  background: linear-gradient(168deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 246, 249, 0.58) 100%) !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.85) !important;
+  box-shadow: -1px 0 0 rgba(0, 0, 0, 0.06) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .claude-canvas-pane {
+  background: linear-gradient(168deg, rgba(20, 20, 24, 0.76) 0%, rgba(11, 11, 14, 0.68) 100%) !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow: -1px 0 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+/* Liquid Glass Topbar inside Right Workflow Pane */
+html:not([data-skin='terminal']) .cc-header {
+  background: var(--ap-lg-bg) !important;
+  backdrop-filter: var(--ap-lg-blur) !important;
+  -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(255, 255, 255, 0.5) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-header {
+  border-bottom-color: rgba(255, 255, 255, 0.09) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Crisp Editorial Cards with Subtle Liquid-Crystal Top Rim (NOT muddy fog, NOT flat plastic) */
+html:not([data-skin='terminal']) .studio-ai-turn {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.86) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.07),
+    0 4px 16px rgba(0, 0, 0, 0.035),
+    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-ai-turn {
+  background: linear-gradient(180deg, rgba(24, 24, 29, 0.88) 0%, rgba(16, 16, 20, 0.84) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+}
+
+/* Floating Liquid Glass Progress Strip Pills */
+html:not([data-skin='terminal']) .studio-progress-inner {
+  background: var(--ap-lg-bg) !important;
+  backdrop-filter: var(--ap-lg-blur) !important;
+  -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+  border: 1px solid rgba(255, 255, 255, 0.86) !important;
+  box-shadow: var(--ap-lg-pill-shadow) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-progress-inner {
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Liquid Glass Pill Buttons inside Composer (clear crystal droplet feel) */
+html:not([data-skin='terminal']) .at-pill,
+html:not([data-skin='terminal']) .workflow-pill-btn {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.36) 54%, rgba(255, 255, 255, 0.56) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.82) !important;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.05),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.65) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .at-pill,
+html:not([data-skin='terminal'])[data-theme='dark'] .workflow-pill-btn {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 54%, rgba(255, 255, 255, 0.10) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 1.5px rgba(255, 255, 255, 0.10) !important;
+}
+
+html:not([data-skin='terminal']) .cc-simple-scroll {
+  padding: 16px 18px 28px !important;
+  gap: 14px !important;
+}
+
+html:not([data-skin='terminal']) .cc-simple-hero,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-simple-hero {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 2px 2px 14px !important;
+}
+
+html:not([data-skin='terminal']) .cc-simple-ai-row {
+  background: #f5f5f7 !important;
+  border: 1px solid rgba(0, 0, 0, 0.10) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-simple-ai-row {
+  background: #16161b !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+html:not([data-skin='terminal']) .cc-parallel-group {
+  background: #f5f5f7 !important;
+  border: 1px solid rgba(0, 0, 0, 0.07) !important;
+  border-style: solid !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-parallel-group {
+  background: #131317 !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html:not([data-skin='terminal']) .cc-parallel-group-title {
+  color: #111111 !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-parallel-group-title {
+  color: #f5f5f7 !important;
+}
+
+html:not([data-skin='terminal']) .cc-step-card {
+  background: #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(0, 0, 0, 0.085) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.025) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-card {
+  background: #18181d !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal']) .cc-simple-chip,
+html:not([data-skin='terminal']) .cc-step-view-btn {
+  background: #f4f4f5 !important;
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+  color: #18181b !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-simple-chip,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-view-btn {
+  background: #1e1e24 !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+  color: #f5f5f7 !important;
+}
+
+/* Anchor Simple Steps Runbar cleanly below scroll area — zero overlap on last step card */
+html:not([data-skin='terminal']) .cc-simple-runbar-wrap {
+  margin: 0 !important;
+  padding: 10px 16px 12px !important;
+  border-radius: 0 !important;
+  border-top: 1px solid var(--border) !important;
+  background: var(--ap-lg-bg-strong) !important;
+  backdrop-filter: var(--ap-lg-blur) !important;
+  -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+}
+
+html:not([data-skin='terminal']) .cc-simple-runbar-wrap .cc-simple-runbar {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 6. Floating Liquid Glass Chrome (Topbar, Dock, Welcome Cards) — Subtle Neutral Sheen */
+html:not([data-skin='terminal']) .ap-quick-card {
+  position: relative !important;
+  border: 1px solid rgba(0, 0, 0, 0.075) !important;
+  background:
+    radial-gradient(240px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.5)), transparent 68%),
+    #ffffff !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04) !important;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .ap-quick-card {
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  background:
+    radial-gradient(240px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.08)), transparent 68%),
+    #121215 !important;
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal']) .ap-quick-card:hover {
+  transform: translateY(-2px) !important;
+  border-color: rgba(0, 0, 0, 0.16) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.07) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .ap-quick-card:hover {
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+}
+
+html:not([data-skin='terminal']) .cc-freeform-dock {
+  position: relative;
+  border: none !important;
+  background:
+    radial-gradient(200px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.4)), transparent 70%),
+    var(--ap-lg-bg) !important;
+  backdrop-filter: var(--ap-lg-blur) !important;
+  -webkit-backdrop-filter: var(--ap-lg-blur) !important;
+  box-shadow: var(--ap-lg-pill-shadow) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-topbar-left,
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-topbar-right {
+  background:
+    radial-gradient(180px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.10)), transparent 70%),
+    var(--ap-lg-bg) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-composer-card,
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-composer-card:focus-within {
+  background:
+    radial-gradient(300px circle at var(--lg-x, 50%) var(--lg-y, 0%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.09)), transparent 68%),
+    var(--ap-lg-bg-strong) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-sidebar {
+  background:
+    radial-gradient(280px circle at var(--lg-x, 50%) var(--lg-y, 0%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.08)), transparent 68%),
+    var(--bg-sidebar) !important;
+}
+
+/* 7. Keep Toast Notifications Clear of Topbar & Step Progress Strip */
+html:not([data-skin='terminal']) .toast,
+html:not([data-skin='terminal']) .toast-banner {
+  top: auto !important;
+  bottom: 20px !important;
+  right: 20px !important;
+  left: auto !important;
+  transform: none !important;
+}
+
+/* 8. Tabular Numerals for Precision Alignment */
+.jr-rh-count,
+.cc-step-num,
+.stage-chip,
+.cc-rp-count,
+.cwf-step-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 9. Visual Self-Audit Polish: Zero Header Clipping, Clean Parallel Cards & Crisp Dark Contrast */
+html:not([data-skin='terminal']) .cc-header-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden !important;
+}
+
+html:not([data-skin='terminal']) .cc-canvas-picker-btn {
+  min-width: 64px !important;
+  flex: 0 1 155px !important;
+  max-width: 170px;
+  overflow: hidden !important;
+}
+
+html:not([data-skin='terminal']) .cc-canvas-picker-btn .cc-picker-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:not([data-skin='terminal']) .cc-canvas-picker-btn .cc-picker-badge {
+  flex-shrink: 0;
+}
+
+html:not([data-skin='terminal']) .cc-header-left .studio-icon-btn,
+html:not([data-skin='terminal']) .cc-delete-canvas-btn,
+html:not([data-skin='terminal']) .cc-header-right {
+  flex-shrink: 0 !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-left {
+  max-width: 24% !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right {
+  gap: 2px !important;
+  padding: 0 5px !important;
+}
+
+html:not([data-skin='terminal']) .studio-lang-btn {
+  padding: 0 6px !important;
+}
+
+/* Parallel 2-Column Step Cards: keep title full-width on row 1, controls neatly aligned below, 1-line model select */
+.cc-step-card.is-parallel-card .cc-step-top {
+  flex-wrap: wrap !important;
+  row-gap: 8px !important;
+}
+
+.cc-step-card.is-parallel-card .cc-step-info {
+  flex: 1 1 140px !important;
+  min-width: 0 !important;
+}
+
+.cc-step-card.is-parallel-card .cc-step-controls {
+  width: 100%;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.cc-step-model-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cc-step-model-label {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.cc-step-model-pick select {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Quiet Monochrome Secondary Action Pills inside Workflow Steps */
+html:not([data-skin='terminal']) .cc-step-action-link:not(.is-warn),
+html:not([data-skin='terminal']) .cc-step-parallel-btn {
+  background: #f4f4f5 !important;
+  border: 1px solid rgba(0, 0, 0, 0.085) !important;
+  color: #18181b !important;
+}
+
+html:not([data-skin='terminal']) .cc-step-action-link:not(.is-warn):hover,
+html:not([data-skin='terminal']) .cc-step-parallel-btn:hover {
+  background: #111111 !important;
+  border-color: #111111 !important;
+  color: #ffffff !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-action-link:not(.is-warn),
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-parallel-btn {
+  background: #1e1e24 !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+  color: #e4e4e7 !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-action-link:not(.is-warn):hover,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-step-parallel-btn:hover {
+  background: #ffffff !important;
+  border-color: #ffffff !important;
+  color: #08080a !important;
+}
+
+/* Crisp Dark-Mode Readability for Secondary Labels & Footer Controls */
+html:not([data-skin='terminal'])[data-theme='dark'] .turn-action-btn,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-unified-preview-btn {
+  color: #a1a1aa !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .turn-action-btn:hover,
+html:not([data-skin='terminal'])[data-theme='dark'] .cc-unified-preview-btn:hover {
+  color: #f5f5f7 !important;
+}
+
+/* Monochrome Authoritative New Session Button (Light #111111 / Dark #FFFFFF) + Kill Legacy Industrial Left Stripes */
+html:not([data-skin='terminal']) .studio-new-thread::before,
+html:not([data-skin='terminal']) .studio-new-thread::after {
+  display: none !important;
+  content: none !important;
+}
+
+html:not([data-skin='terminal']) .wb-nav-btn.active,
+html:not([data-skin='terminal']) .studio-thread-item.active,
+html:not([data-skin='terminal']) .studio-member.selected,
+html:not([data-skin='terminal']) .studio-member.is-expanded,
+html:not([data-skin='terminal']) .studio-repo-chip.active,
+html:not([data-skin='terminal']) .studio-canvas-toggle.active {
+  box-shadow: none !important;
+}
+
+html:not([data-skin='terminal']) .studio-thread-item.active .studio-thread-no,
+html:not([data-skin='terminal']) .studio-thread-item.active .studio-thread-title {
+  color: #111111 !important;
+  font-weight: 600 !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-thread-item.active .studio-thread-no,
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-thread-item.active .studio-thread-title {
+  color: #ffffff !important;
+}
+
+html:not([data-skin='terminal']) .studio-new-thread {
+  background: #111111 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+html:not([data-skin='terminal']) .studio-new-thread:hover {
+  background: #27272a !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-new-thread {
+  background: #ffffff !important;
+  color: #08080a !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-new-thread:hover {
+  background: #e4e4e7 !important;
+}
+
+/* Protect Middle Chatroom Column from Being Crushed in 3-Column Split View */
+html:not([data-skin='terminal']) .studio-main {
+  flex: 1 1 500px !important;
+  min-width: 480px !important;
+}
+
+html:not([data-skin='terminal']) .canvas-pane-shell:not(.is-fullscreen) {
+  flex: 0 1 auto !important;
+  min-width: 420px;
+  max-width: 46vw !important;
+}
+
+/* Clean Sidebar Member Rows: full-width names, hover-overlay edit button, zero duplicate dots */
+html:not([data-skin='terminal']) .studio-member {
+  position: relative !important;
+  padding: 6px 8px !important;
+  gap: 9px !important;
+  border-radius: 10px !important;
+}
+
+html:not([data-skin='terminal']) .studio-member .member-edit-btn {
+  position: absolute !important;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 7px !important;
+  background: var(--bg-elevated) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  z-index: 2;
+}
+
+html:not([data-skin='terminal']) .studio-member:hover .member-edit-btn,
+html:not([data-skin='terminal']) .studio-member:focus-within .member-edit-btn {
+  opacity: 1 !important;
+  pointer-events: auto;
+}
+
+html:not([data-skin='terminal']) .studio-member:hover .studio-member-body {
+  padding-right: 26px;
+}
+
+html:not([data-skin='terminal']) .studio-sidebar-footer {
+  flex-shrink: 0 !important;
+  padding-top: 8px !important;
+}
+
+/* ==========================================================================
+ * 10. TRUE APPLE iOS 26 / macOS TAHOE OPTICAL LIQUID GLASS REFRACTION
+ *     - Real GPU convex-lens SVG backdrop displacement (url(#ap-liquid-lens))
+ *       so scrolling content visibly curves & magnifies at the rounded glass bevel
+ *     - Crystal-clear optical clarity + internal meniscus caustic reflections
+ *     - Elastic water-droplet squish & spring morphing on interactive pills
+ * ========================================================================== */
+
+/* Tier 1 Floating Crystal Pills: convex-lens edge refraction + wet specular lip */
+html:not([data-skin='terminal']) .studio-topbar-left,
+html:not([data-skin='terminal']) .studio-topbar-right,
+html:not([data-skin='terminal']) .studio-progress-inner,
+html:not([data-skin='terminal']) .cc-freeform-dock {
+  backdrop-filter: var(--ap-lg-lens) !important;
+  -webkit-backdrop-filter: var(--ap-lg-lens) !important;
+}
+
+html:not([data-skin='terminal']) .studio-progress-inner {
+  background:
+    radial-gradient(200px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.45)), transparent 70%),
+    var(--ap-lg-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.85) !important;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.10),
+    0 6px 20px -4px rgba(0, 0, 0, 0.11),
+    inset 0 2px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.78),
+    inset 0 -8px 14px -10px rgba(0, 0, 0, 0.12) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-progress-inner {
+  background:
+    radial-gradient(200px circle at var(--lg-x, 50%) var(--lg-y, 50%), rgba(255, 255, 255, calc(var(--lg-o, 0) * 0.12)), transparent 70%),
+    var(--ap-lg-bg) !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.72),
+    0 10px 28px rgba(0, 0, 0, 0.58),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.36),
+    inset 0 -1.5px 2.5px rgba(255, 255, 255, 0.20) !important;
+}
+
+/* Tier 2 Floating Sculpted Glass Capsules: soft convex-lens bevel bend + crystal clarity */
+html:not([data-skin='terminal']) .studio-composer-card,
+html:not([data-skin='terminal']) .studio-sidebar {
+  backdrop-filter: var(--ap-lg-lens-soft) !important;
+  -webkit-backdrop-filter: var(--ap-lg-lens-soft) !important;
+}
+
+/* Elastic Liquid-Droplet Segmented Control Thumb */
+html:not([data-skin='terminal']) .ap-seg-slider {
+  transition:
+    transform 0.38s cubic-bezier(0.32, 1.38, 0.44, 1),
+    background-color 0.2s ease,
+    box-shadow 0.24s ease !important;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.13),
+    0 0.5px 1px rgba(0, 0, 0, 0.08),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 1),
+    inset 0 -1px 1.5px rgba(255, 255, 255, 0.72) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .ap-seg-slider {
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 1.5px rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Liquid Water-Droplet Squish Physics on Press + Spring Buoyancy on Hover */
+html:not([data-skin='terminal']) .at-pill,
+html:not([data-skin='terminal']) .workflow-pill-btn,
+html:not([data-skin='terminal']) .studio-icon-btn,
+html:not([data-skin='terminal']) .studio-canvas-toggle,
+html:not([data-skin='terminal']) .cc-dock-btn,
+html:not([data-skin='terminal']) .stage-chip,
+html:not([data-skin='terminal']) .send-circle {
+  transition:
+    transform 0.32s cubic-bezier(0.32, 1.42, 0.44, 1),
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.22s ease,
+    color 0.16s ease !important;
+  will-change: transform;
+}
+
+html:not([data-skin='terminal']) .at-pill:hover,
+html:not([data-skin='terminal']) .workflow-pill-btn:hover,
+html:not([data-skin='terminal']) .cc-dock-btn:hover {
+  transform: translateY(-0.5px) scale(1.02) !important;
+}
+
+html:not([data-skin='terminal']) .at-pill:active,
+html:not([data-skin='terminal']) .workflow-pill-btn:active,
+html:not([data-skin='terminal']) .studio-canvas-toggle:active,
+html:not([data-skin='terminal']) .stage-chip:active {
+  transform: scale(1.045, 0.935) !important;
+}
+
+html:not([data-skin='terminal']) .studio-icon-btn:active,
+html:not([data-skin='terminal']) .cc-dock-btn:active,
+html:not([data-skin='terminal']) .send-circle:active {
+  transform: scale(0.91, 0.95) !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-left:hover,
+html:not([data-skin='terminal']) .studio-topbar-right:hover {
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.12),
+    0 8px 24px -4px rgba(0, 0, 0, 0.12),
+    inset 0 2px 1px rgba(255, 255, 255, 1),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.88) !important;
+}
+
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-topbar-left:hover,
+html:not([data-skin='terminal'])[data-theme='dark'] .studio-topbar-right:hover {
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.72),
+    0 12px 32px rgba(0, 0, 0, 0.64),
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.42),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.24) !important;
+}
+
+/* 11. Zero Topbar & Canvas Header Clipping in 3-Column Split View */
+html:not([data-skin='terminal']) .studio-topbar {
+  padding: 10px 12px 12px !important;
+  gap: 8px !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-left {
+  max-width: 148px !important;
+  height: 36px !important;
+  padding: 0 6px !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right {
+  height: 36px !important;
+  padding: 0 5px !important;
+  gap: 2px !important;
+  overflow: visible !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right .studio-icon-btn {
+  width: 28px !important;
+  height: 28px !important;
+  flex-shrink: 0 !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right .ap-mode-switch button {
+  padding: 0 7px !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right .studio-canvas-toggle {
+  padding: 0 8px !important;
+  gap: 4px !important;
+}
+
+html:not([data-skin='terminal']) .studio-topbar-right .studio-lang-btn {
+  padding: 0 5px !important;
+}
+
+html:not([data-skin='terminal']) .cc-header {
+  padding: 8px 10px !important;
+  gap: 6px !important;
+}
+
+html:not([data-skin='terminal']) .cc-canvas-picker-btn {
+  min-width: 82px !important;
+  flex: 0 1 160px !important;
+  max-width: 185px !important;
+  padding: 0 8px !important;
+}
+
+html:not([data-skin='terminal']) .cc-canvas-picker-btn .cc-picker-badge {
+  display: none !important;
+}
+
+html:not([data-skin='terminal']) .cc-header-right {
+  gap: 4px !important;
+}
+
+/* Crystal Water-Bead Lens on Segmented Slider Thumb */
+html:not([data-skin='terminal']) .ap-seg-slider {
+  backdrop-filter: url(#ap-liquid-lens) saturate(160%) !important;
+  -webkit-backdrop-filter: url(#ap-liquid-lens) saturate(160%) !important;
 }

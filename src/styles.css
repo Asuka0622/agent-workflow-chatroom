@@ -11482,7 +11482,7 @@ body.is-resizing-x * { cursor: ew-resize !important; user-select: none; }
 .ms-switch { display: inline-flex; border: 1px solid var(--border); }
 .ms-switch button { border: none; background: none; padding: 2px 10px; font: inherit; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
 .ms-switch button + button { border-left: 1px solid var(--border); }
-.ms-switch button.on { background: var(--text, #101a4f); color: var(--bg, #fff); }
+.ms-switch button.on { background: var(--text, #101a4f); color: var(--bg-canvas, #fff); }
 .ms-total { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 10px 0 6px; }
 .ms-total strong { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ms-total span { font-size: 12px; color: var(--text-secondary); }

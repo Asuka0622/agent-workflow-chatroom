@@ -54,6 +54,8 @@ export interface WorkbenchMemberOption {
   color?: string;
 }
 
+export type WorkbenchSaveResult = { ok: true } | { ok: false; error: string };
+
 interface WorkbenchModalProps {
   workbench: WorkbenchConfig;
   initialTab: WorkbenchModalTab;
@@ -61,7 +63,7 @@ interface WorkbenchModalProps {
   activeRoomId: string;
   members?: WorkbenchMemberOption[];
   onClose: () => void;
-  onSaveWorkbench: (next: WorkbenchConfig, toastMsg?: string) => Promise<void>;
+  onSaveWorkbench: (next: WorkbenchConfig, toastMsg?: string) => Promise<WorkbenchSaveResult>;
   onTestPlugin: (pluginId: string) => Promise<void>;
   onRunSchedule: (scheduleId: string) => Promise<void>;
   onInsertPrompt: (text: string, mode?: 'chat' | 'workflow', sendImmediately?: boolean) => void;
@@ -205,6 +207,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const [extensionQuery, setExtensionQuery] = useState('');
   const [pluginEditor, setPluginEditor] = useState<PluginEditor | null>(null);
   const [extensionBusy, setExtensionBusy] = useState(false);
+  const [extensionSavedPulse, setExtensionSavedPulse] = useState(0);
   const [extensionError, setExtensionError] = useState('');
   const extensionOperation = useRef(false);
   const extensionDialogRef = useRef<HTMLDivElement>(null);
@@ -277,13 +280,45 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
 
   const showExtensions = tab === 'extensions';
   useEffect(() => {
-    if (!showExtensions) return;
+    const dialog = extensionDialogRef.current;
+    if (!showExtensions || !dialog) return;
     const previousFocus = document.activeElement;
-    extensionDialogRef.current?.focus({ preventScroll: true });
+    const keepFocusInside = (event: FocusEvent) => {
+      if (event.target instanceof Node && !dialog.contains(event.target)) dialog.focus({ preventScroll: true });
+    };
+    dialog.focus({ preventScroll: true });
+    document.addEventListener('focusin', keepFocusInside);
     return () => {
-      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+      document.removeEventListener('focusin', keepFocusInside);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
     };
   }, [showExtensions]);
+
+  const handleExtensionKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const dialog = event.currentTarget;
+    const tabbable = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'a[href], button, input, select, textarea, [contenteditable="true"], [tabindex]',
+    )).filter((element) => element.tabIndex >= 0
+      && !element.matches(':disabled')
+      && !element.closest('[inert], [hidden], [aria-hidden="true"]')
+      && element.getClientRects().length > 0
+      && getComputedStyle(element).visibility === 'visible');
+    const first = tabbable[0];
+    const last = tabbable[tabbable.length - 1];
+    const active = document.activeElement;
+    if (active !== (event.shiftKey ? first : last) && tabbable.some((element) => element === active)) return;
+    event.preventDefault();
+    ((event.shiftKey ? last : first) ?? dialog).focus();
+  };
 
   const editorOpen = showAddForm || showSkillImport || pluginEditor !== null;
   const showInstalled = showExtensions && !editorOpen && extensionScope === 'installed';
@@ -323,7 +358,16 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   };
 
   const saveExtension = (next: WorkbenchConfig, message?: string) =>
-    performExtensionOperation(() => onSaveWorkbench(next, message));
+    performExtensionOperation(async () => {
+      const result = await onSaveWorkbench(next, message);
+      if (!result.ok) throw new Error(result.error);
+    });
+
+  const saveAddedExtension = async (next: WorkbenchConfig, message?: string) => {
+    const saved = await saveExtension(next, message);
+    if (saved) setExtensionSavedPulse((pulse) => pulse + 1);
+    return saved;
+  };
 
   const openPluginEditor = (editor: PluginEditor) => {
     closeEditors();
@@ -334,13 +378,13 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const finishExtension = (kind: ExtensionKind) => openExtensionView('installed', kind, '');
 
   const installSkillPreset = (skill: WorkbenchSkill) =>
-    saveExtension(
+    saveAddedExtension(
       { ...workbench, skills: [{ ...skill, updatedAt: new Date().toISOString() }, ...workbench.skills] },
       tr(`已添加「${skill.name}」`, `Added "${skill.name}"`),
     );
 
   const installPluginPreset = (plugin: WorkbenchPlugin) =>
-    saveExtension(
+    saveAddedExtension(
       { ...workbench, plugins: [{ ...plugin, updatedAt: new Date().toISOString() }, ...workbench.plugins] },
       tr(`已添加「${plugin.name}」`, `Added "${plugin.name}"`),
     );
@@ -405,7 +449,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       targetMemberIds: importTargetIds.length > 0 ? [...importTargetIds] : undefined,
       updatedAt: now,
     }));
-    const saved = await saveExtension(
+    const saved = await saveAddedExtension(
       { ...workbench, skills: [...created, ...workbench.skills] },
       `${label}（共 ${created.length} 个 Skill）`,
     );
@@ -507,7 +551,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       targetMemberIds: skillTargetIds.length > 0 ? [...skillTargetIds] : undefined,
       updatedAt: new Date().toISOString(),
     };
-    const saved = await saveExtension(
+    const saved = await saveAddedExtension(
       { ...workbench, skills: [item, ...workbench.skills] },
       `已添加「${item.name}」`,
     );
@@ -530,10 +574,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       source: 'manual',
       updatedAt: new Date().toISOString(),
     };
-    await onSaveWorkbench(
+    const saved = await onSaveWorkbench(
       { ...workbench, knowledge: [item, ...workbench.knowledge] },
       `已保存「${item.title}」`,
     );
+    if (!saved.ok) return;
     setDocTitle('');
     setDocContent('');
     setShowAddForm(false);
@@ -569,10 +614,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       prompt: tplPrompt.trim(),
       updatedAt: new Date().toISOString(),
     };
-    await onSaveWorkbench(
+    const saved = await onSaveWorkbench(
       { ...workbench, templates: [item, ...workbench.templates] },
       `已保存「${item.name}」`,
     );
+    if (!saved.ok) return;
     setTplName('');
     setTplPrompt('');
     setShowAddForm(false);
@@ -591,10 +637,11 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       nextRunAt: new Date(Date.now() + interval * 60_000).toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    await onSaveWorkbench(
+    const saved = await onSaveWorkbench(
       { ...workbench, schedules: [item, ...workbench.schedules] },
       `已创建定时任务「${item.name}」`,
     );
+    if (!saved.ok) return;
     setSchedName('');
     setSchedPrompt('');
     setSchedInterval(60);
@@ -612,6 +659,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
         aria-labelledby={showExtensions ? 'extension-center-title' : undefined}
         aria-label={showExtensions ? undefined : tr('工作台', 'Workbench')}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={showExtensions ? handleExtensionKeyDown : undefined}
       >
         {showExtensions ? (
           <>
@@ -621,6 +669,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
               onAdd={openExtensionAdd}
               onClose={onClose}
               busy={extensionBusy}
+              savedPulse={extensionSavedPulse}
             />
             <ExtensionCenterNavigation
               scope={extensionScope}
@@ -1126,7 +1175,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                 target={pluginEditor.kind}
                 catalogEntry={pluginEditor.kind === 'mcp' ? pluginEditor.entry : undefined}
                 initialPluginKind={pluginEditor.kind === 'plugin' ? pluginEditor.pluginKind : undefined}
-                onSaveWorkbench={saveExtension}
+                onSaveWorkbench={saveAddedExtension}
                 onSaved={() => finishExtension(pluginEditor.kind)}
               />
             </>

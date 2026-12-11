@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 
 const TICKS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
@@ -144,3 +144,214 @@ export function useAppleTapPulse(enabled: boolean) {
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [enabled]);
 }
+
+const GLASS_LIGHT_SELECTOR = [
+  '.studio-topbar-left',
+  '.studio-topbar-right',
+  '.studio-progress-inner',
+  '.studio-composer-card',
+  '.studio-sidebar',
+  '.ap-quick-card',
+  '.cc-freeform-dock',
+  '.cc-step-card',
+  '.chat-brief-card',
+].join(',');
+
+/**
+ * Interactive Apple Liquid Glass specular light tracker.
+ * Updates --lg-x / --lg-y / --lg-o CSS variables directly on hovered glass surfaces
+ * (rAF-throttled, zero React re-renders) so curved glass reflects light as the cursor glides.
+ */
+export function useLiquidGlassLight(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    if (typeof window === 'undefined') return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+
+    let activeHost: HTMLElement | null = null;
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    const clearHost = (el: HTMLElement | null) => {
+      if (!el) return;
+      el.style.setProperty('--lg-o', '0');
+    };
+
+    const flush = () => {
+      rafId = 0;
+      if (!activeHost) return;
+      const rect = activeHost.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = Math.round(lastX - rect.left);
+      const y = Math.round(lastY - rect.top);
+      activeHost.style.setProperty('--lg-x', `${x}px`);
+      activeHost.style.setProperty('--lg-y', `${y}px`);
+      activeHost.style.setProperty('--lg-o', '1');
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const raw = e.target as HTMLElement | null;
+      const host = raw && typeof raw.closest === 'function' ? raw.closest<HTMLElement>(GLASS_LIGHT_SELECTOR) : null;
+      if (host !== activeHost) {
+        clearHost(activeHost);
+        activeHost = host;
+      }
+      if (!host) return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const onPointerLeave = () => {
+      clearHost(activeHost);
+      activeHost = null;
+    };
+
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('blur', onPointerLeave);
+    document.addEventListener('pointerleave', onPointerLeave);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      clearHost(activeHost);
+      document.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('blur', onPointerLeave);
+      document.removeEventListener('pointerleave', onPointerLeave);
+    };
+  }, [enabled]);
+}
+
+interface LensOpticSpec {
+  id: string;
+  width: number;
+  height: number;
+  radius: number;
+  bevel: number;
+  displacement: number;
+  dome: number;
+}
+
+const LIQUID_LENS_SPECS: readonly LensOpticSpec[] = [
+  // Crisp Water-Droplet Pill Refraction (Topbar Capsules, Floating Progress Pill, Canvas Dock)
+  { id: 'ap-liquid-lens', width: 220, height: 64, radius: 32, bevel: 24, displacement: 0.26, dome: 0.14 },
+  // Sculpted Thick Crystal Capsule Refraction (Floating Composer & Inset Sidebar)
+  { id: 'ap-liquid-lens-soft', width: 240, height: 140, radius: 28, bevel: 26, displacement: 0.14, dome: 0.08 },
+];
+
+/**
+ * Generates a physically accurate rounded-rect SDF convex-lens displacement normal map
+ * (optically clear low-distortion center for crisp UI legibility + pronounced convex
+ * meniscus refraction around the rounded glass perimeter & corners, matching Apple iOS 26 / macOS Tahoe).
+ */
+function buildConvexLensMapDataUrl({ width, height, radius, bevel, dome }: LensOpticSpec): string {
+  if (typeof document === 'undefined') return '';
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+  const flatHalfW = width / 2 - radius;
+  const flatHalfH = height / 2 - radius;
+
+  for (let y = 0; y < height; y++) {
+    const py = y + 0.5 - height / 2;
+    const ny = py / (height / 2);
+    for (let x = 0; x < width; x++) {
+      const px = x + 0.5 - width / 2;
+      const nx = px / (width / 2);
+
+      const edgeX = Math.max(0, Math.abs(px) - flatHalfW);
+      const edgeY = Math.max(0, Math.abs(py) - flatHalfH);
+      const dist = Math.hypot(edgeX, edgeY);
+      const depth = (radius - dist) / bevel;
+
+      // Subtle central liquid dome curvature so scrolled cards gently swell beneath the crystal
+      let dx = -nx * dome * 120;
+      let dy = -ny * dome * 120;
+
+      // Pronounced inward meniscus refraction at the rounded bevel perimeter
+      if (dist > 0 && depth < 1) {
+        const clampedDepth = Math.max(0, depth);
+        const bevelCurve = Math.cos((Math.PI * clampedDepth) / 2) ** 2;
+        const bend = (-116 * bevelCurve) / dist;
+        dx += bend * edgeX * Math.sign(px);
+        dy += bend * edgeY * Math.sign(py);
+      }
+
+      const idx = (y * width + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(128 + dx)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy)));
+      data[idx + 2] = 128;
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Hidden SVG optical filter definitions enabling real Chromium hardware-accelerated
+ * Liquid Glass convex-lens backdrop refraction (`backdrop-filter: url(#ap-liquid-lens)`).
+ * Uses `primitiveUnits="objectBoundingBox"` so each lens normal map scales seamlessly
+ * to any pill, capsule, or panel aspect ratio without edge clipping.
+ */
+export const LiquidGlassFilters: React.FC<{ enabled?: boolean }> = ({ enabled = true }) => {
+  const maps = useMemo(() => {
+    if (!enabled) return null;
+    if (typeof CSS !== 'undefined' && !CSS.supports('backdrop-filter', 'url(#ap-liquid-lens)')) {
+      return null;
+    }
+    return LIQUID_LENS_SPECS.map((spec) => buildConvexLensMapDataUrl(spec));
+  }, [enabled]);
+
+  if (!enabled || !maps || !maps.every(Boolean)) return null;
+
+  return (
+    <svg
+      width="0"
+      height="0"
+      aria-hidden="true"
+      focusable="false"
+      style={{ position: 'fixed', width: 0, height: 0, pointerEvents: 'none', overflow: 'hidden' }}
+    >
+      <defs>
+        {LIQUID_LENS_SPECS.map((spec, idx) => (
+          <filter
+            key={spec.id}
+            id={spec.id}
+            x="-12%"
+            y="-20%"
+            width="124%"
+            height="140%"
+            primitiveUnits="objectBoundingBox"
+            colorInterpolationFilters="sRGB"
+          >
+            <feImage
+              href={maps[idx]}
+              x="0"
+              y="0"
+              width="1"
+              height="1"
+              preserveAspectRatio="none"
+              result="lensMap"
+            />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="lensMap"
+              scale={spec.displacement}
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        ))}
+      </defs>
+    </svg>
+  );
+};

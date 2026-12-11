@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertSafeFileName } from './fileNames.js';
@@ -13,6 +14,7 @@ import type {
   ProviderConfig,
   TokenUsage,
   WorkbenchConfig,
+  WorkbenchSnapshot,
   WorkflowDefinition,
   WorkflowPresetTemplate,
   WorkflowRun,
@@ -116,6 +118,18 @@ export function loadWorkbench(): WorkbenchConfig {
 export function saveWorkbench(config: WorkbenchConfig): void {
   ensureDirs();
   fs.writeFileSync(getPaths().workbenchFile, JSON.stringify(config, null, 2), 'utf8');
+}
+
+export function workbenchSnapshot(workbench = loadWorkbench()): WorkbenchSnapshot {
+  const revision = createHash('sha256').update(JSON.stringify(workbench)).digest('hex');
+  return { workbench, revision };
+}
+
+export function updateWorkbench(update: (current: WorkbenchConfig) => WorkbenchConfig): WorkbenchConfig {
+  const current = loadWorkbench();
+  const next = update(current);
+  if (next !== current) saveWorkbench(next);
+  return next;
 }
 
 export function loadSavedAgents(): ConnectedAgent[] {

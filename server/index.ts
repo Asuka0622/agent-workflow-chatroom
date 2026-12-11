@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   ApprovalPayload,
   ChatSendPayload,
@@ -17,6 +18,7 @@ import type {
   ProviderConfig,
   TokenUsage,
   WorkbenchConfig,
+  WorkbenchPlugin,
   WorkflowDefinition,
   WorkflowPresetTemplate,
   WorkflowRun,
@@ -60,7 +62,9 @@ import {
   saveWorkbench,
   saveWorkflow,
   saveWorkflowTemplates,
+  updateWorkbench,
   updateMemberQuota,
+  workbenchSnapshot,
 } from './store.js';
 import {
   discoverLocalSkills,
@@ -1253,7 +1257,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   // ===== Workbench (Skills, Plugins/MCP, Global Knowledge, Templates & Schedules) =====
   app.get('/api/workbench', (_req, res) => {
-    res.json({ workbench: loadWorkbench() });
+    res.json(workbenchSnapshot());
   });
 
   app.put('/api/workbench', (req, res) => {
@@ -1272,7 +1276,15 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           throw new HttpError(`workbench.${key} 必须是数组`);
         }
       }
-      const current = loadWorkbench();
+      const revision = (raw as { revision?: unknown } | undefined)?.revision;
+      if (typeof revision !== 'string' || !revision) {
+        return res.status(428).json({ error: '请先读取最新版工作台配置再保存。旧版客户端请刷新或更新。' });
+      }
+      const snapshot = workbenchSnapshot();
+      if (revision !== snapshot.revision) {
+        return res.status(409).json({ ...snapshot, error: '工作台配置已更新，请根据最新状态重试。' });
+      }
+      const current = snapshot.workbench;
       const next: WorkbenchConfig = {
         skills: Array.isArray(incoming.skills) ? incoming.skills : current.skills,
         plugins: Array.isArray(incoming.plugins) ? incoming.plugins : current.plugins,
@@ -1281,7 +1293,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         schedules: Array.isArray(incoming.schedules) ? incoming.schedules : current.schedules,
       };
       saveWorkbench(next);
-      res.json({ workbench: next });
+      res.json(workbenchSnapshot(next));
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
@@ -1310,29 +1322,34 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.post('/api/workbench/plugins/:id/test', async (req, res) => {
-    const wb = loadWorkbench();
-    const idx = wb.plugins.findIndex((p) => p.id === req.params.id);
-    if (idx < 0) {
+    const plugin = loadWorkbench().plugins.find((item) => item.id === req.params.id);
+    if (!plugin) {
       res.status(404).json({ error: '未找到对应插件' });
       return;
     }
     const cwd = (req.body as { cwd?: string } | undefined)?.cwd || process.cwd();
-    const result = await testWorkbenchPlugin(wb.plugins[idx], cwd);
-    wb.plugins[idx] = {
-      ...wb.plugins[idx],
+    const result = await testWorkbenchPlugin(plugin, cwd);
+    const testStatus = {
       lastTestOk: result.ok,
       lastTestMessage: result.message,
       lastTestedAt: new Date().toISOString(),
     };
-    saveWorkbench(wb);
-    res.json({ result, plugin: wb.plugins[idx], workbench: wb });
+    const targetFields = ['kind', 'command', 'args', 'url', 'transport', 'env', 'headers'] as const satisfies readonly (keyof WorkbenchPlugin)[];
+    let testedPlugin = { ...plugin, ...testStatus };
+    const wb = updateWorkbench((current) => {
+      const existing = current.plugins.find((item) => item.id === plugin.id);
+      if (!existing || targetFields.some((field) => !isDeepStrictEqual(existing[field], plugin[field]))) return current;
+      testedPlugin = { ...existing, ...testStatus };
+      return { ...current, plugins: current.plugins.map((item) => item === existing ? testedPlugin : item) };
+    });
+    res.json({ result, plugin: testedPlugin, ...workbenchSnapshot(wb) });
   });
 
   app.post('/api/workbench/schedules/:id/run', async (req, res) => {
     try {
       const roomId = (req.body as { roomId?: string } | undefined)?.roomId;
       const out = await workbenchScheduler.runNow(req.params.id, roomId);
-      res.json(out);
+      res.json({ ...out, ...workbenchSnapshot(out.workbench) });
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }

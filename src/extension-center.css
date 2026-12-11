@@ -75,14 +75,19 @@
 .extension-brand-compact { width: 24px; height: 24px; border-radius: 6px; }
 .extension-brand-compact .extension-brand-image { width: 17px; height: 17px; }
 
+.extension-search-shell {
+  position: relative;
+  width: clamp(155px, 24vw, 320px);
+  min-width: 0;
+}
+
 .extension-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: clamp(155px, 24vw, 320px);
   min-width: 0;
   min-height: 38px;
-  padding-inline: 10px;
+  padding-inline: 10px 36px;
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   color: var(--text-secondary);
@@ -90,7 +95,10 @@
   cursor: text;
 }
 
-.extension-search:focus-within { border-color: var(--extension-accent); }
+.extension-search-shell:focus-within .extension-search {
+  border-color: var(--extension-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--extension-accent) 24%, transparent);
+}
 .extension-search svg { flex: none; }
 .extension-search input {
   width: 100%;
@@ -105,6 +113,7 @@
 }
 
 .extension-search input::placeholder { color: var(--text-secondary); }
+.extension-search input::-webkit-search-cancel-button { display: none; }
 .extension-add-menu { position: relative; flex: none; }
 
 .extension-add-button,
@@ -188,6 +197,8 @@ html[data-skin='terminal'] .extension-add-button { color: var(--bg-canvas); }
 }
 
 .extension-navigation {
+  --extension-nav-row-size: 36px;
+  --extension-nav-separator: 16px;
   min-height: 0;
   padding: 17px 12px;
   overflow-y: auto;
@@ -197,8 +208,8 @@ html[data-skin='terminal'] .extension-add-button { color: var(--bg-canvas); }
 
 .extension-navigation-group { display: grid; gap: 3px; min-width: 0; }
 .extension-navigation-group + .extension-navigation-group {
-  margin-top: 16px;
-  padding-top: 16px;
+  margin-top: var(--extension-nav-separator);
+  padding-top: var(--extension-nav-separator);
   border-top: 1px solid var(--border);
 }
 
@@ -321,8 +332,7 @@ html[data-skin='terminal'] .extension-add-button { color: var(--bg-canvas); }
 .extension-add-button:active,
 .extension-card-action:active { transform: scale(0.97); }
 
-.extension-center button:focus-visible,
-.extension-search:focus-within {
+.extension-center button:focus-visible {
   outline: 2px solid var(--extension-accent);
   outline-offset: 2px;
 }
@@ -391,12 +401,16 @@ html[data-skin='terminal'] .extension-add-button { color: var(--bg-canvas); }
   .extension-center-title .extension-icon { width: 46px; height: 46px; }
   .extension-center-title .extension-icon svg { width: 24px; height: 24px; }
   .extension-center-actions { gap: 16px; }
-  .extension-search { width: clamp(285px, 24vw, 374px); }
-  .extension-search, .extension-add-button { min-height: 46px; padding-inline: 13px; }
+  .extension-search-shell { width: clamp(285px, 24vw, 374px); }
+  .extension-search, .extension-add-button { min-height: 46px; padding-inline-start: 13px; }
+  .extension-add-button { padding-inline-end: 13px; }
   .extension-search input, .extension-add-button { font-size: 15px; }
-  .extension-navigation { padding: 24px 14px; }
+  .extension-navigation {
+    --extension-nav-row-size: 45px;
+    --extension-nav-separator: 20px;
+    padding: 24px 14px;
+  }
   .extension-navigation button { min-height: 45px; padding-inline: 14px; font-size: 15px; }
-  .extension-navigation-group + .extension-navigation-group { margin-top: 20px; padding-top: 20px; }
   .extension-center .extension-content { padding: 34px 34px 36px; }
   .extension-directory { gap: 49px; }
   .extension-section-heading { margin-bottom: 18px; }
@@ -432,7 +446,7 @@ html[data-skin='terminal'] .extension-add-button { color: var(--bg-canvas); }
   .extension-center-header { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 14px; }
   .extension-center-title h1 { font-size: 19px; }
   .extension-center-actions { grid-row: 2; grid-column: 1 / -1; }
-  .extension-search { width: auto; flex: 1; }
+  .extension-search-shell { width: auto; flex: 1; }
   .extension-close { grid-row: 1; grid-column: 2; }
   .extension-navigation {
     padding: 8px 12px;
