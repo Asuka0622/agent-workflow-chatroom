@@ -10,7 +10,11 @@ import {
   isWithinRoot,
 } from '../server/workspaceRoots.js';
 
-const OUTSIDE = ['C:\\Windows\\win.ini', '/etc/passwd', path.join(tmpRoot, '..', 'qa-outside')];
+// Use native absolute paths so foreign drive paths are not parsed relative to the app.
+const OUTSIDE = [
+  path.resolve(process.cwd(), '..', 'rinne-qa-outside-app'),
+  path.resolve(tmpRoot, '..', 'rinne-qa-outside-data'),
+];
 
 describe('workspace paths are limited to authorized roots', () => {
   test('isWithinRoot only accepts the root itself and its children', () => {

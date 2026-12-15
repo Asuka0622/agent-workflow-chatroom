@@ -10,6 +10,8 @@ import type { ProviderConfig, WorkflowNodeConfig, WorkflowRun } from '../shared/
 
 export const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rinne-test-'));
 process.env.AGENT_WORKFLOW_DATA_DIR = path.join(tmpRoot, 'data');
+// Agent registration writes bridge files even when the member communicates over HTTP.
+process.env.CHATROOM_BRIDGE_DIR = path.join(tmpRoot, 'bridge');
 
 // the project compiles to CommonJS, so __dirname is available (tsx runs these files the same way)
 export const FAKE_AGENT = path.join(__dirname, 'fixtures', 'fake-agent.mjs');
