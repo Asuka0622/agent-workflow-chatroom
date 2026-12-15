@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { WorkflowRun } from '../../shared/types';
 import { deliveryRevision, sameDelivery, type RevisionPreview } from '../../shared/deliveryEvidence';
 import { useI18n } from '../i18n';
+import { WorkflowRuntimePanel } from './WorkflowRuntimePanel';
 
 export function WorkflowRunCard({ run, onRetry }: { run: WorkflowRun; onRetry: (nodeId: string) => Promise<void> }) {
   const { tr } = useI18n();
@@ -32,15 +33,20 @@ export function WorkflowRunCard({ run, onRetry }: { run: WorkflowRun; onRetry: (
   const state = (id: string) => run.nodes[id]?.status;
   const done = nodes.filter((n) => state(n.id) === 'completed' || state(n.id) === 'skipped').length;
   const current = nodes.filter((n) => state(n.id) === 'running' || state(n.id) === 'waiting_approval');
-  const failed = nodes.filter((n) => state(n.id) === 'failed');
+  const failed = nodes.filter((n) => state(n.id) === 'failed' && !run.nodes[n.id]?.stopped);
+  const cardRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => { if (failed.length && cardRef.current) cardRef.current.open = true; }, [failed.length]);
+  const stopped = nodes.filter((n) => run.nodes[n.id]?.stopped).length;
   return (
-    <details className="collab-bar" style={{ padding: '6px 10px' }} open={failed.length > 0 ? true : undefined}>
+    <details ref={cardRef} className="collab-bar" style={{ padding: '6px 10px' }}>
       <summary style={{ cursor: 'pointer' }}>
         <strong>{tr('运行任务', 'Workflow run')}</strong> · {done}/{nodes.length}
         {current.length > 0 ? ' · ' + current.map((n) => n.title).join(' / ') : ''}
+        {stopped > 0 ? tr(` · ${stopped} 步已停止`, ` · ${stopped} stopped`) : ''}
         {failed.length > 0 ? tr(` · ${failed.length} 步失败`, ` · ${failed.length} failed`) : ''}
       </summary>
       <div>{tr('实际协作分支', 'Actual collaboration branch')}：<code>{run.collab?.branch ?? tr('尚未创建', 'Not created')}</code></div>
+      <WorkflowRuntimePanel run={run} nodes={nodes} />
       {available && revision && <section aria-label={tr('版本预览与证据', 'Revision preview and evidence')}>
         <div>{tr('当前交付版本', 'Current revision')}：<code title={revision.base}>{revision.base.slice(0, 12)}</code> → <code title={revision.commit}>{revision.commit.slice(0, 12)}</code></div>
         <form onSubmit={async (event) => {

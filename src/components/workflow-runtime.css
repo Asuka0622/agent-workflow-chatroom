@@ -1,0 +1,10 @@
+.workflow-runtime { display:grid; gap:.55rem; max-height:min(43vh,28rem); overflow:auto; overscroll-behavior:contain; padding:.65rem .75rem; margin:.5rem 0; border:1px solid color-mix(in srgb,currentColor 19%,transparent); border-radius:.7rem; overflow-wrap:anywhere; }
+.workflow-runtime-selector, .workflow-runtime-meta, .workflow-runtime-actions { display:flex; gap:.55rem; align-items:center; flex-wrap:wrap; }
+.workflow-runtime-selector select { min-width:0; max-width:100%; }
+.workflow-runtime-command, .workflow-runtime-steer { display:grid; gap:.35rem; margin:.4rem 0; }
+.workflow-runtime-command code { white-space:pre-wrap; overflow-wrap:anywhere; }
+.workflow-runtime-output summary { cursor:pointer; }
+.workflow-runtime-output pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:9.5rem; overflow:auto; padding:.45rem; border:1px solid color-mix(in srgb,currentColor 16%,transparent); border-radius:.4rem; }
+.workflow-runtime-steer label, .workflow-runtime-steer textarea { display:block; width:100%; }
+.workflow-runtime-steer textarea { min-height:2.5rem; resize:vertical; }
+.workflow-runtime-steer button { margin-right:.45rem; }

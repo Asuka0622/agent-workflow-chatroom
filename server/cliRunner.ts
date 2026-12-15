@@ -14,6 +14,28 @@ import { sharedBrowserSpec } from './sharedBrowser.js';
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
 
+/** Only target a process tree we spawned. Killing a shell alone leaves its job running. */
+function terminateInvocation(child: import('node:child_process').ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (!pid) return Promise.resolve();
+  if (!IS_WIN) {
+    // detached=true creates a dedicated POSIX process group, never the server's own group.
+    // The shell may already have exited while its background job still owns a pipe.
+    try { process.kill(-pid, 'SIGKILL'); } catch {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+    return Promise.resolve();
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, (err) => {
+      if (err && child.exitCode === null) child.kill();
+      resolve();
+    });
+  });
+}
+
 function getExtraCliBinDirs(): string[] {
   const home = os.homedir();
   if (IS_WIN) {
@@ -53,6 +75,7 @@ export interface RunCliOptions {
   cwd: string;
   signal?: AbortSignal;
   onLog?: (chunk: string) => void;
+  onCommand?: (command: string) => void;
   /** Let the CLI edit files without asking. Only passed when cwd is an isolated worktree. */
   allowEdits?: boolean;
   /** Attach the MCP servers enabled on the plugin page (Claude / Codex). Default true. */
@@ -754,6 +777,7 @@ export function runProviderCli(
         /(^|[\\/])codex(\.cmd|\.exe)?$/i.test(provider.command.trim()) && !provider.allowComputerUse ? codexComputerUseOff() : undefined,
     },
   );
+  options.onCommand?.(commandPreview);
   if (mcp) {
     const used = mcp.specs.filter((s) => !mcpSkipped.some((x) => x.startsWith(s.name))).map((s) => s.name);
     options.onLog?.(`[MCP] 接入 ${used.join('、') || '无'}${mcpSkipped.length ? `；跳过 ${mcpSkipped.join('、')}` : ''}\n`);
@@ -763,10 +787,12 @@ export function runProviderCli(
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
   // message in the console code page (garbled GBK on Chinese Windows), which would look like a flaky failure.
   return ensureCommandExists(provider.command).then(() => new Promise<RunCliResult>((resolve, reject) => {
+    if (options.signal?.aborted) { reject(new Error('已取消本次执行')); return; }
     const child = spawn(shellArg(provider.command, process.platform), args, {
       cwd,
       shell: IS_WIN,
       windowsHide: true,
+      detached: !IS_WIN,
       env: { ...buildAugmentedEnv(), ...extraEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -786,8 +812,7 @@ export function runProviderCli(
       if (settled) return;
       settled = true;
       clearTimers();
-      child.kill();
-      reject(new Error(`${message}：${commandPreview}`));
+      void terminateInvocation(child).then(() => reject(new Error(`${message}：${commandPreview}`)));
     };
     const armIdleTimer = () => {
       if (timer) clearTimeout(timer);
@@ -810,8 +835,7 @@ export function runProviderCli(
       if (settled) return;
       settled = true;
       clearTimers();
-      child.kill();
-      reject(new Error('用户手动终止了当前工作流'));
+      void terminateInvocation(child).then(() => reject(new Error('用户手动终止了当前工作流')));
     };
 
     if (options.signal) {
@@ -844,6 +868,7 @@ export function runProviderCli(
       }
     };
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
       armIdleTimer();
       const text = chunk.toString('utf8');
       stdout += text;
@@ -855,6 +880,7 @@ export function runProviderCli(
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
       armIdleTimer();
       const text = chunk.toString('utf8');
       stderr += text;
@@ -1011,10 +1037,12 @@ export function runShellCommand(
 ): Promise<RunCliResult> {
   const safeCwd = fs.existsSync(cwd) ? cwd : process.cwd();
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) { reject(new Error('已取消本次执行')); return; }
     const child = spawn(command, {
       cwd: safeCwd,
       shell: true,
       windowsHide: true,
+      detached: !IS_WIN,
       env: { ...process.env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -1027,16 +1055,14 @@ export function runShellCommand(
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      child.kill();
-      reject(new Error(`命令超时：${command}`));
+      void terminateInvocation(child).then(() => reject(new Error(`命令超时：${command}`)));
     }, timeoutMs);
 
     const onAbort = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      child.kill();
-      reject(new Error('用户手动终止了当前工作流'));
+      void terminateInvocation(child).then(() => reject(new Error('用户手动终止了当前工作流')));
     };
 
     if (options.signal) {
@@ -1048,12 +1074,14 @@ export function runShellCommand(
     }
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
       const text = chunk.toString('utf8');
       stdout += text;
       options.onLog?.(text);
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
       const text = chunk.toString('utf8');
       stderr += text;
       options.onLog?.(`[stderr] ${text}`);

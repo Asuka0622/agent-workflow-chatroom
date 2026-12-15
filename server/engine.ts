@@ -1,4 +1,6 @@
+import { runtimeText } from './runtimeConsole.js';
 import crypto from 'node:crypto';
+import { HttpError } from './httpErrors.js';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -144,7 +146,7 @@ function initializeWorkflowNodes(
     : undefined;
   const nodes = Object.fromEntries(workflow.nodes.map((node): [string, NodeExecutionState] => [
     node.id,
-    { nodeId: node.id, status: 'idle', output: '', logs: [] },
+    { nodeId: node.id, controlId: crypto.randomUUID(), status: 'idle', output: '', logs: [] },
   ]));
   if (inputNodeId) {
     nodes[inputNodeId] = {
@@ -228,6 +230,7 @@ function chatChangeNote(m: ChatMessage): string {
 export class WorkflowEngine extends EventEmitter {
   private runs = new Map<string, WorkflowRun>();
   private aborters = new Map<string, Set<AbortController>>();
+  private nodeAborters = new WeakMap<NodeExecutionState, AbortController>();
   private messageAborters = new Map<string, AbortController>();
   private activePromises = new Map<string, Promise<void>>();
   private chatDispatchStarts = new Map<string, Promise<void>>();
@@ -365,6 +368,18 @@ export class WorkflowEngine extends EventEmitter {
         }
         disk.status = interrupted ? 'failed' : 'idle';
         cleaned = true;
+      }
+      for (const state of Object.values(disk.nodes)) {
+        // A restart cannot have a surviving in-process AbortController.
+        if (state.stopRequested && state.status === 'failed') {
+          state.stopRequested = false;
+          state.stopped = true;
+          state.controlId = crypto.randomUUID();
+          cleaned = true;
+        } else if (!state.controlId && state.status === 'idle') {
+          state.controlId = crypto.randomUUID();
+          cleaned = true;
+        }
       }
       if (cleaned) saveRun(disk);
       this.runs.set(runId, disk);
@@ -545,10 +560,11 @@ export class WorkflowEngine extends EventEmitter {
   private appendNodeLog(run: WorkflowRun, nodeId: string, chunk: string): void {
     const state = run.nodes[nodeId];
     if (!state) return;
-    const lines = chunk
+    const lines = chunk.slice(-32000)
       .replace(/\r\n/g, '\n')
       .split('\n')
-      .filter((line) => Boolean(line.trim()));
+      .filter((line) => Boolean(line.trim()))
+      .map((line) => runtimeText(line));
     if (lines.length === 0) return;
     state.logs.push(...lines);
     if (state.logs.length > 400) {
@@ -567,6 +583,41 @@ export class WorkflowEngine extends EventEmitter {
     (state.activity ??= { updatedAt }).updatedAt = updatedAt;
     run.updatedAt = updatedAt;
     this.emit(`run:${run.id}`, run);
+  }
+
+  private setNodeCommand(run: WorkflowRun, nodeId: string, command: string): void {
+    const state = run.nodes[nodeId];
+    if (!state || state.status !== 'running') return;
+    const preview = runtimeText(command);
+    if (state.commandPreview === preview) return;
+    state.commandPreview = preview;
+    this.appendNodeLog(run, nodeId, '[命令] ' + preview);
+  }
+
+  private workflowRunnerTrace(run: WorkflowRun, nodeId: string) {
+    let invocation = '';
+    return {
+      onCommand: (command: string) => this.setNodeCommand(run, nodeId, command),
+      onLog: (chunk: string) => this.appendNodeLog(run, nodeId, chunk),
+      onLive: ({ step }: import('./liveEvents.js').LiveUpdate) => {
+        if (step?.kind !== 'command') return;
+        const state = run.nodes[nodeId];
+        if (!state || state.status !== 'running') return;
+        const message = [...run.messages].reverse().find((m) => m.stageId === nodeId && m.status === 'streaming');
+        if (!message) return;
+        const commands = message.steps ?? [];
+        invocation ||= crypto.randomUUID().slice(0, 8);
+        const safe = { ...step, id: invocation + ':' + step.id, title: runtimeText(step.title), command: step.command ? runtimeText(step.command) : undefined, detail: step.detail ? runtimeText(step.detail) : undefined };
+        const index = commands.findIndex((c) => c.id === safe.id);
+        if (index >= 0) commands[index] = { ...safe, command: safe.command || commands[index].command };
+        else {
+          commands.push(safe);
+          if (commands.length > 24) commands.shift();
+        }
+        message.steps = commands;
+        this.emit(`run:${run.id}`, run);
+      },
+    };
   }
 
   private dispatchWorkflowMember(
@@ -872,6 +923,7 @@ export class WorkflowEngine extends EventEmitter {
     // The run's mode belongs to its workflow: while one is running or waiting for approval, a chat
     // message uses its own mode for its replies without switching the workflow from dry run to real.
     const workflowBusy =
+      Object.values(run.nodes).some((s) => s.stopped || s.stopRequested) ||
       (run.status === 'running' || run.status === 'waiting_approval') &&
       Object.values(run.nodes).some((s) => s.status === 'running' || s.status === 'queued' || s.status === 'waiting_approval');
     if (payload.executionMode && (payload.mode === 'workflow' || !workflowBusy)) run.executionMode = payload.executionMode;
@@ -1722,6 +1774,7 @@ ${promptBody}${editHint}`;
       const prev = run.nodes[nid];
       run.nodes[nid] = {
         nodeId: nid,
+        controlId: crypto.randomUUID(),
         status: 'idle',
         output: '',
         logs: prev ? [...prev.logs.slice(-10), '--- 因拍板打回，准备重新生成 ---'] : [],
@@ -1752,6 +1805,70 @@ ${promptBody}${editHint}`;
     });
 
     void this.scheduleLoop(run.id);
+    return run;
+  }
+
+  /** Stop one scheduler slot, not the run-wide aborter shared by sibling branches. */
+  controlNode(runId: string, nodeId: string, action: 'stop' | 'resume' | 'steer', controlId: string, message?: string): WorkflowRun {
+    const run = this.getRun(runId);
+    const node = run?.workflow?.nodes.find((n) => n.id === nodeId);
+    const state = run && Object.hasOwn(run.nodes, nodeId) ? run.nodes[nodeId] : undefined;
+    if (!run || !state || !node) throw new HttpError('找不到这个工作流步骤', 404);
+    if (!controlId || state.controlId !== controlId || state.stopRequested ||
+        node.enabled === false || node.kind === 'human_gate' || node.kind === 'human_input' ||
+        run.status === 'aborted' || run.status === 'completed' && !state.stopped) {
+      throw new HttpError('步骤已改变或不能操作，请刷新任务卡', 409);
+    }
+    const announce = (text: string) => {
+      state.controlId = crypto.randomUUID();
+      this.appendNodeLog(run, nodeId, text);
+      this.emitUpdate(run, { type: 'node_log', nodeId, message: '「' + node.title + '」' + text });
+    };
+    if (action === 'steer') {
+      if (node.kind !== 'llm' || (!state.stopped && !['idle', 'queued', 'running'].includes(state.status))) {
+        throw new HttpError('只能向待执行、执行中或已停止的普通模型步骤留言', 409);
+      }
+      if (typeof message !== 'string' || !message.trim() || message.length > 2000) throw new HttpError('留言须为 1 至 2000 字');
+      state.steeringNote = message.trim();
+      announce(state.status === 'running' ? '已登记新方向，本轮成功后按留言再执行一轮。' : '已登记新方向，在本步骤启动时使用。');
+      return run;
+    }
+    if (action === 'resume') {
+      if (!state.stopped || state.status !== 'failed' || this.nodeAborters.has(state)) {
+        throw new HttpError('只能重新执行已停止的步骤', 409);
+      }
+      // Descendants never ran: a stopped node is failed, not skipped. No sibling resets,
+      // and no abortAllForRun as used for a graph-wide rerun.
+      run.nodes[nodeId] = {
+        nodeId, status: 'idle', output: '', logs: [...state.logs.slice(-30), '从已停止的步骤重新开始。'],
+        controlId: crypto.randomUUID(), humanFeedback: state.humanFeedback,
+        inlineReviewFeedback: state.inlineReviewFeedback,
+        steeringNote: state.steeringNote || state.steeringApplied,
+      };
+      run.deliveryApproval = undefined;
+      run.deliveryCheck = undefined;
+      run.status = 'running';
+      this.emitUpdate(run, { type: 'run_started', nodeId, message: '单独重跑「' + node.title + '」，保留其他分支进度。' });
+      this.scheduleLoop(runId);
+      return run;
+    }
+    if (action !== 'stop') throw new HttpError('无效操作');
+    if (state.status === 'queued') {
+      state.status = 'failed';
+      state.finishedAt = new Date().toISOString();
+      state.stopped = true;
+      state.error = '已停止排队，下游等待本步骤重跑。';
+      announce(state.error);
+      this.schedulerKicks.get(runId)?.();
+      return run;
+    }
+    const controller = this.nodeAborters.get(state);
+    if (state.status !== 'running' || !controller || controller.signal.aborted) {
+      throw new HttpError('步骤已结束或不在运行中', 409);
+    }
+    state.stopRequested = true;
+    controller.abort();
+    announce('正在停止此步骤，已发生的写入不会自动撤销。');
     return run;
   }
 
@@ -1793,6 +1910,7 @@ ${promptBody}${editHint}`;
     for (const nid of toReset) {
       run.nodes[nid] = {
         nodeId: nid,
+        controlId: crypto.randomUUID(),
         status: 'idle',
         output: '',
         logs: [`已重置节点，准备从「${target.title}」重新执行...`],
@@ -2099,6 +2217,7 @@ ${promptBody}${editHint}`;
     const state = run.nodes[node.id];
     const startMs = Date.now();
     state.status = 'running';
+    state.controlId = crypto.randomUUID();
     state.startedAt = new Date().toISOString();
     state.activity = { updatedAt: state.startedAt };
     state.error = undefined;
@@ -2187,6 +2306,7 @@ ${promptBody}${editHint}`;
       signal.addEventListener('abort', forwardAbort, { once: true });
     }
     const nodeSignal = nodeAborter.signal;
+    this.nodeAborters.set(state, nodeAborter);
 
     this.emitUpdate(run, {
       type: 'node_started',
@@ -2215,7 +2335,9 @@ ${promptBody}${editHint}`;
       } else if (node.kind === 'delay') {
         await this.executeDelayNode(run, node, useMock, nodeSignal);
       } else if (actor) {
-        usedActor = await this.runModelNodeWithRecovery(
+        // The current request is immutable. A note sent while running adds one
+        // explicit follow-up before this scheduler slot can release its descendants.
+        const runRound = () => this.runModelNodeWithRecovery(
           run,
           node,
           actor,
@@ -2231,8 +2353,29 @@ ${promptBody}${editHint}`;
             chatMsg.accentColor = next.accentColor;
           },
         );
+        for (;;) {
+          nodeSignal.throwIfAborted();
+          if (state.steeringNote) {
+            state.steeringApplied = state.steeringNote;
+            state.steeringNote = undefined;
+            state.controlId = crypto.randomUUID();
+            this.appendNodeLog(run, node.id, '已将新方向加入本轮模型请求。');
+            this.emitUpdate(run);
+          }
+          usedActor = await runRound();
+          nodeSignal.throwIfAborted();
+          if (!state.steeringNote) break;
+          // Account for the completed call separately; the final one is handled below.
+          const key = run.id + ':' + node.id;
+          const usage = this.nodeExactUsage.get(key) || normalizeTokenUsage(undefined,
+            { inputText: run.requirement + (node.promptTemplate || ''), outputText: state.output }, 'estimated');
+          this.nodeExactUsage.delete(key);
+          if (!useMock) recordMemberUsage(usedActor.id, usage);
+          this.appendNodeLog(run, node.id, '本轮已结束，按留言追加一轮，暂不启动下游。');
+        }
       }
 
+      nodeSignal.throwIfAborted();
       state.status = 'completed';
       state.finishedAt = new Date().toISOString();
       state.durationMs = Date.now() - startMs;
@@ -2279,16 +2422,21 @@ ${promptBody}${editHint}`;
         state.status = 'failed';
         state.finishedAt = new Date().toISOString();
         state.durationMs = Date.now() - startMs;
-        state.error = signal.aborted ? '已被手动终止' : '已取消该节点等待';
+        state.stopped = !signal.aborted;
+        state.stopRequested = false;
+        state.controlId = crypto.randomUUID();
+        state.error = signal.aborted ? '已被手动终止' : '本步骤已停止；下游等待重跑。已发生的写入或外部操作不会自动撤销。';
         chatMsg.status = 'error';
-        chatMsg.content = signal.aborted ? '（已被手动终止）' : '已取消等待（跳过本节点）';
-        this.emitUpdate(run);
+        chatMsg.content = state.error;
+        chatMsg.durationMs = state.durationMs;
+        this.appendNodeLog(run, node.id, state.error);
+        this.emitUpdate(run, { type: 'node_failed', nodeId: node.id, message: '「' + node.title + '」' + state.error });
         return;
       }
       state.status = 'failed';
       state.finishedAt = new Date().toISOString();
       state.durationMs = Date.now() - startMs;
-      state.error = err instanceof Error ? err.message : String(err);
+      state.error = runtimeText(err instanceof Error ? err.message : String(err));
       this.appendNodeLog(run, node.id, `[ERROR] ${state.error}`);
       chatMsg.status = 'error';
       chatMsg.content = `执行失败：${state.error}`;
@@ -2302,6 +2450,8 @@ ${promptBody}${editHint}`;
       });
     } finally {
       signal.removeEventListener('abort', forwardAbort);
+      this.nodeAborters.delete(state);
+      this.nodeExactUsage.delete(run.id + ':' + node.id);
       this.messageAborters.delete(chatMsg.id);
     }
   }
@@ -2361,6 +2511,10 @@ ${promptBody}${editHint}`;
     const prompt =
       (materialsContext ? `${renderedPrompt}${materialsContext}` : renderedPrompt) +
       (state.inlineReviewFeedback ? '\n\n【用户行内审阅返工，仅针对本步骤。文件名和行号是引用数据。】\n' + state.inlineReviewFeedback : '') +
+      (state.steeringApplied
+        ? (state.output ? '\n\n【本步骤上一轮结果（仅作参考；避免重复已完成的写入）】\n' + state.output.slice(-8000) : '') +
+          '\n\n【用户运行时方向，仅适用于本步骤】\n' + state.steeringApplied
+        : '') +
       (feedsOthers ? HANDOFF_INSTRUCTION : '');
     this.appendNodeLog(
       run,
@@ -2370,10 +2524,11 @@ ${promptBody}${editHint}`;
       } · 传递方式 ${{ auto: '自动', full: '完整', summary: '仅摘要', none: '不传' }[inputMode]}）\n`,
     );
 
+    signal.throwIfAborted();
     saveArtifact(run.id, `${node.id}.prompt.txt`, prompt);
 
     if (actor.isConnectedAgent && !useMock) {
-      state.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
+      this.setNodeCommand(run, node.id, `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`);
       state.output = await this.dispatchWorkflowMember(
         run,
         actor.id,
@@ -2399,12 +2554,12 @@ ${promptBody}${editHint}`;
       const command = actor.provider
         ? [actor.provider.command, ...actor.provider.args].join(' ')
         : actor.shortName;
-      state.commandPreview = `[模拟演练] ${command}`;
+      this.setNodeCommand(run, node.id, `[模拟演练] ${command}`);
       state.output = await runMockNode({
         nodeId: node.id,
         run,
         providerName: actor.shortName,
-        humanFeedback: state.humanFeedback || run.nodes.user_approve?.humanFeedback,
+        humanFeedback: state.steeringApplied || state.humanFeedback || run.nodes.user_approve?.humanFeedback,
         onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
         signal,
       });
@@ -2419,7 +2574,8 @@ ${promptBody}${editHint}`;
         this.appendNodeLog(run, node.id, '[工作区] API 模型不能直接改文件，本节点按普通文字回复运行\n');
       } else {
         try {
-          worktree = await startPiece(run, node.id);
+          // Retries and follow-ups must not delete a stopped invocation's uncommitted edits.
+          worktree = await startPiece(run, node.id + '-' + state.controlId!.slice(0, 8));
           state.worktree = worktree;
           this.appendNodeLog(run, node.id, `[工作区] 已创建独立工作区：${worktree.path}，从本次运行协作分支的最新进度开始（含前面步骤的改动）\n`);
           this.emitUpdate(run);
@@ -2433,25 +2589,28 @@ ${promptBody}${editHint}`;
       }
     }
 
+    signal.throwIfAborted();
     const res = isApi
       ? await runProviderApi(actor.provider!, prompt, {
           signal,
-          onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
+          ...this.workflowRunnerTrace(run, node.id),
         })
       : await runProviderCli(actor.provider!, prompt, {
           // steps that do not edit read the collaboration branch's progress
           cwd: worktree ? worktree.cwd : await readPathFor(run).catch(() => run.repoPath),
           allowEdits: Boolean(worktree),
           signal,
-          onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
+          ...this.workflowRunnerTrace(run, node.id),
         });
-    state.commandPreview = res.commandPreview;
+    this.setNodeCommand(run, node.id, res.commandPreview);
     state.output = res.output;
     if (res.usage) this.nodeExactUsage.set(`${run.id}:${node.id}`, res.usage);
 
+    signal.throwIfAborted();
     if (worktree) {
       try {
         const done = await finalizeNodeWorktree(worktree, `${node.title}（${actor.shortName}）`);
+        signal.throwIfAborted();
         const joined = await joinPiece(run, done);
         state.worktree = joined;
         // downstream nodes (review, fix…) see what changed, including the diff itself
@@ -2684,7 +2843,7 @@ ${promptBody}${editHint}`;
     for (const nodeId of reset) {
       const notes = byNode.get(nodeId);
       run.nodes[nodeId] = {
-        nodeId, status: 'idle', output: '', logs: ['已从行内审阅发起返工'],
+        nodeId, controlId: crypto.randomUUID(), status: 'idle', output: '', logs: ['已从行内审阅发起返工'],
         ...(notes ? { inlineReviewFeedback: JSON.stringify({
           reviewedCommit: expected.commit,
           comments: notes.map(({ anchor, text }) => ({ file: anchor.file, kind: anchor.kind, before: anchor.before, after: anchor.after, text })),
@@ -2829,7 +2988,7 @@ ${promptBody}${editHint}`;
 
     // Safety guard for merge_pr and deploy when toggle is off
     if (node.id === 'merge_pr' && !run.autoMergeEnabled) {
-      state.commandPreview = '[安全保护] 自动合并开关未开启';
+      this.setNodeCommand(run, node.id, '[安全保护] 自动合并开关未开启');
       state.output = await runMockNode({
         nodeId: 'merge_pr',
         run,
@@ -2840,7 +2999,7 @@ ${promptBody}${editHint}`;
     }
 
     if (node.id === 'deploy' && (!run.autoDeployEnabled || !run.deployCommand.trim())) {
-      state.commandPreview = '[安全保护] 自动发布开关未开启或未配置发布命令';
+      this.setNodeCommand(run, node.id, '[安全保护] 自动发布开关未开启或未配置发布命令');
       state.output = await runMockNode({
         nodeId: 'deploy',
         run,
@@ -2851,7 +3010,7 @@ ${promptBody}${editHint}`;
     }
 
     if (useMock) {
-      state.commandPreview = `[模拟演练] ${node.shellCommand || 'shell'}`;
+      this.setNodeCommand(run, node.id, `[模拟演练] ${node.shellCommand || 'shell'}`);
       state.output = await runMockNode({
         nodeId: node.id,
         run,
@@ -2872,7 +3031,7 @@ ${promptBody}${editHint}`;
       return;
     }
 
-    state.commandPreview = renderedCmd;
+    this.setNodeCommand(run, node.id, renderedCmd);
     const res = await runShellCommand(renderedCmd, run.repoPath, {
       signal,
       onLog: (chunk) => this.appendNodeLog(run, node.id, chunk),
@@ -2921,7 +3080,7 @@ ${promptBody}${editHint}`;
 
       let reviewOutput: string;
       if (reviewer.isConnectedAgent && !useMock) {
-        state.commandPreview = `Agent 审查派单 → ${reviewer.shortName} (轮次 ${round}/${maxRounds})`;
+        this.setNodeCommand(run, node.id, `Agent 审查派单 → ${reviewer.shortName} (轮次 ${round}/${maxRounds})`);
         reviewOutput = await this.dispatchWorkflowMember(
           run,
           reviewer.id,
@@ -2939,7 +3098,7 @@ ${promptBody}${editHint}`;
         const command = reviewer.provider
           ? [reviewer.provider.command, ...reviewer.provider.args].join(' ')
           : reviewer.shortName;
-        state.commandPreview = `[模拟演练] ${command} (轮次 ${round}/${maxRounds})`;
+        this.setNodeCommand(run, node.id, `[模拟演练] ${command} (轮次 ${round}/${maxRounds})`);
         reviewOutput = await runMockNode({
           nodeId: 'code_review',
           run,
@@ -2953,14 +3112,14 @@ ${promptBody}${editHint}`;
         const res = isApiProvider(reviewer.provider)
           ? await runProviderApi(reviewer.provider!, prompt, {
               signal,
-              onLog: (c) => this.appendNodeLog(run, node.id, c),
+              ...this.workflowRunnerTrace(run, node.id),
             })
           : await runProviderCli(reviewer.provider!, prompt, {
               cwd: await readPathFor(run).catch(() => run.repoPath),
               signal,
-              onLog: (c) => this.appendNodeLog(run, node.id, c),
+              ...this.workflowRunnerTrace(run, node.id),
             });
-        state.commandPreview = res.commandPreview;
+        this.setNodeCommand(run, node.id, res.commandPreview);
         reviewOutput = res.output;
       }
 
@@ -3004,6 +3163,7 @@ ${promptBody}${editHint}`;
 
       let fixOutput: string;
       if (fixer.isConnectedAgent && !useMock) {
+        this.setNodeCommand(run, node.id, `Agent 修复派单 → ${fixer.shortName}`);
         fixOutput = await this.dispatchWorkflowMember(
           run,
           fixer.id,
@@ -3030,12 +3190,12 @@ ${promptBody}${editHint}`;
         const fixRes = isApiProvider(fixer.provider)
           ? await runProviderApi(fixer.provider!, fixPrompt, {
               signal,
-              onLog: (c) => this.appendNodeLog(run, node.id, c),
+              ...this.workflowRunnerTrace(run, node.id),
             })
           : await runProviderCli(fixer.provider!, fixPrompt, {
               cwd: await readPathFor(run).catch(() => run.repoPath),
               signal,
-              onLog: (c) => this.appendNodeLog(run, node.id, c),
+              ...this.workflowRunnerTrace(run, node.id),
             });
         fixOutput = fixRes.output;
       }
@@ -3070,6 +3230,7 @@ ${promptBody}${editHint}`;
     signal: AbortSignal,
   ): Promise<string> {
     if (actor.isConnectedAgent && !useMock) {
+      this.setNodeCommand(run, node.id, `Agent 派单 → ${actor.shortName}`);
       return this.dispatchWorkflowMember(
         run,
         actor.id,
@@ -3086,6 +3247,7 @@ ${promptBody}${editHint}`;
       );
     }
     if (useMock || actor.provider?.forceMock) {
+      this.setNodeCommand(run, node.id, `[模拟演练] ${actor.shortName}`);
       return runMockNode({
         nodeId: node.id,
         run,
@@ -3097,12 +3259,12 @@ ${promptBody}${editHint}`;
     const res = isApiProvider(actor.provider)
       ? await runProviderApi(actor.provider!, prompt, {
           signal,
-          onLog: (c) => this.appendNodeLog(run, node.id, c),
+          ...this.workflowRunnerTrace(run, node.id),
         })
       : await runProviderCli(actor.provider!, prompt, {
           cwd: await readPathFor(run).catch(() => run.repoPath),
           signal,
-          onLog: (c) => this.appendNodeLog(run, node.id, c),
+          ...this.workflowRunnerTrace(run, node.id),
         });
     return res.output;
   }
@@ -3300,7 +3462,7 @@ ${promptBody}${editHint}`;
       ? this.renderTemplate(node.httpBody, { run, repoContext: '', gitSummary: '', previousOutput })
       : JSON.stringify({ requirement: run.requirement, output: previousOutput.slice(0, 4000) });
 
-    state.commandPreview = `${method} ${url}`;
+    this.setNodeCommand(run, node.id, `${method} ${url}`);
     if (useMock) {
       this.appendNodeLog(run, node.id, `[模拟模式] 跳过外部请求 ${method} ${url}`);
       state.output = `**模拟 HTTP 请求成功**\n\n- 请求：\`${method} ${url}\`\n- 负载预览：\`${renderedBody.slice(0, 300)}\``;

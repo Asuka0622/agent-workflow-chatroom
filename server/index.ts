@@ -1605,6 +1605,24 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  app.post('/api/runs/:id/nodes/:nodeId/control', (req, res) => {
+    try {
+      const origin = req.get('origin');
+      if ((origin && origin !== 'http://' + req.get('host')) ||
+          !req.is('application/json') || req.get('x-rinne-control') !== 'manual') {
+        throw new HttpError('请从本机任务卡操作', 403);
+      }
+      const { action, controlId, message } = req.body ?? {};
+      if (!['stop', 'resume', 'steer'].includes(action) || typeof controlId !== 'string' || !controlId ||
+          (action === 'steer' && (typeof message !== 'string' || !message.trim() || message.length > 2000))) {
+        throw new HttpError('请指定步骤和操作；留言须为 1 至 2000 字');
+      }
+      res.json({ run: engine.controlNode(req.params.id, req.params.nodeId, action, controlId, message) });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
   app.post('/api/runs/:id/rerun', async (req, res) => {
     try {
       const { nodeId } = req.body as { nodeId?: string };

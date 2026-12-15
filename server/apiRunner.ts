@@ -2,11 +2,13 @@ import type { ProviderConfig, TokenUsage } from '../shared/types.js';
 import { isLoopbackApi } from '../shared/providerModels.js';
 import type { RunCliResult } from './cliRunner.js';
 import { runProviderCli } from './cliRunner.js';
+import { runtimeText } from './runtimeConsole.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
 
 export interface RunApiOptions {
   signal?: AbortSignal;
   onLog?: (chunk: string) => void;
+  onCommand?: (command: string) => void;
 }
 
 function normalizeBaseUrl(raw: string, fallback: string): string {
@@ -28,8 +30,9 @@ async function runOpenAiCompatible(
   const url = baseUrl.endsWith('/chat/completions')
     ? baseUrl
     : `${baseUrl}/chat/completions`;
-  const commandPreview = `POST ${url} (model: ${model})`;
-  options.onLog?.(`[API] 正在请求 ${url}（模型：${model}）...\n`);
+  const commandPreview = runtimeText(`POST ${url} (model: ${model})`);
+  options.onCommand?.(commandPreview);
+  options.onLog?.(runtimeText(`[API] 正在请求 ${url}（模型：${model}）...\n`));
 
   const messages: Array<{ role: string; content: string }> = [];
   if (provider.systemPrompt?.trim()) {
@@ -114,8 +117,9 @@ async function runAnthropicApi(
     : baseUrl.endsWith('/v1')
       ? `${baseUrl}/messages`
       : `${baseUrl}/v1/messages`;
-  const commandPreview = `POST ${url} (model: ${model})`;
-  options.onLog?.(`[Anthropic API] 正在请求 ${url}（模型：${model}）...\n`);
+  const commandPreview = runtimeText(`POST ${url} (model: ${model})`);
+  options.onCommand?.(commandPreview);
+  options.onLog?.(runtimeText(`[Anthropic API] 正在请求 ${url}（模型：${model}）...\n`));
 
   const thinkingBudgets: Record<string, number> = {
     low: 2048,
@@ -204,8 +208,9 @@ async function runGeminiApi(
 
   const url = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const safePreviewUrl = `${baseUrl}/v1beta/models/${model}:generateContent`;
-  const commandPreview = `POST ${safePreviewUrl}`;
-  options.onLog?.(`[Gemini API] 正在请求 ${safePreviewUrl}...\n`);
+  const commandPreview = runtimeText(`POST ${safePreviewUrl}`);
+  options.onCommand?.(commandPreview);
+  options.onLog?.(runtimeText(`[Gemini API] 正在请求 ${safePreviewUrl}...\n`));
 
   const geminiBudgets: Record<string, number> = {
     off: 0,
@@ -311,8 +316,9 @@ async function runAzureOpenAi(
     url = `${cleanBase}/openai/deployments/${encodeURIComponent(deployment)}/chat/completions?api-version=${encodeURIComponent(apiVersion)}`;
   }
 
-  const commandPreview = `POST ${url} (Azure deployment: ${deployment || 'inline'})`;
-  options.onLog?.(`[Azure OpenAI] 正在请求 ${url}...\n`);
+  const commandPreview = runtimeText(`POST ${url} (Azure deployment: ${deployment || 'inline'})`);
+  options.onCommand?.(commandPreview);
+  options.onLog?.(runtimeText(`[Azure OpenAI] 正在请求 ${url}...\n`));
 
   const messages: Array<{ role: string; content: string }> = [];
   if (provider.systemPrompt?.trim()) {
@@ -386,6 +392,7 @@ export async function runProviderApi(
   prompt: string,
   options: RunApiOptions = {},
 ): Promise<RunCliResult> {
+  options.signal?.throwIfAborted();
   const timeoutMs = Math.max(15, provider.timeoutSec || 180) * 1000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

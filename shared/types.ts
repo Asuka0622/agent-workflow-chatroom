@@ -209,6 +209,13 @@ export interface NodeExecutionState {
   maxRounds?: number;
   decision?: 'approved' | 'rejected';
   inlineReviewFeedback?: string;
+  /** Opaque attempt/version key. A stale task card must never control a newer invocation. */
+  controlId?: string;
+  stopRequested?: boolean;
+  stopped?: boolean;
+  /** A replacement note scoped to this node. Never substituted into a shell or URL. */
+  steeringNote?: string;
+  steeringApplied?: string;
   humanFeedback?: string;
   branchResult?: 'true' | 'false';
   /** Isolated git worktree this node edited code in (nodes with codeEdits) */
@@ -778,6 +785,8 @@ export interface LiveStep {
   kind: 'read' | 'edit' | 'command' | 'search' | 'web' | 'mcp' | 'agent' | 'plan' | 'think' | 'other';
   /** e.g. "读取 src/App.tsx", "运行 npm test" */
   title: string;
+  /** Bounded, display-safe command as reported by the CLI. */
+  command?: string;
   /** command output, the change made, the plan items… (trimmed) */
   detail?: string;
   status: 'running' | 'done' | 'error';

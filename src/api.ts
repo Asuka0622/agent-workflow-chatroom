@@ -286,6 +286,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  controlWorkflowNode: (id: string, nodeId: string, payload: {
+    action: 'stop' | 'steer' | 'resume'; controlId: string; message?: string;
+  }) => request<{ run: WorkflowRun }>(`/api/runs/${encodeURIComponent(id)}/nodes/${encodeURIComponent(nodeId)}/control`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rinne-Control': 'manual' }, body: JSON.stringify(payload),
+  }),
+
   rerunFromNode: (id: string, nodeId: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/rerun`, {
       method: 'POST',

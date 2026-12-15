@@ -3,6 +3,7 @@
 // Codex: `codex exec --json`. Each parser takes one JSON line at a time and reports what changed.
 import path from 'node:path';
 import type { LiveStep } from '../shared/types.js';
+import { runtimeText } from './runtimeConsole.js';
 
 export interface LiveUpdate {
   /** text to append to the reply so far */
@@ -46,7 +47,7 @@ type ToolInput = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
 /** What a Claude tool call does, in words. */
-export function describeClaudeTool(name: string, input: ToolInput, cwd?: string): Pick<LiveStep, 'kind' | 'title' | 'detail'> {
+export function describeClaudeTool(name: string, input: ToolInput, cwd?: string): Pick<LiveStep, 'kind' | 'title' | 'detail' | 'command'> {
   const file = shortPath(str(input.file_path) || str(input.notebook_path) || str(input.path), cwd);
   switch (name) {
     case 'Read':
@@ -65,8 +66,10 @@ export function describeClaudeTool(name: string, input: ToolInput, cwd?: string)
       return { kind: 'edit', title: `写入 ${file}`, detail: clip(str(input.content), 600) };
     case 'NotebookEdit':
       return { kind: 'edit', title: `修改笔记本 ${file}` };
-    case 'Bash':
-      return { kind: 'command', title: `运行 ${oneLine(str(input.command))}`, detail: str(input.description) || undefined };
+    case 'Bash': {
+      const command = runtimeText(str(input.command));
+      return { kind: 'command', title: `运行 ${oneLine(command)}`, command, detail: runtimeText(str(input.description)) || undefined };
+    }
     case 'Glob':
       return { kind: 'search', title: `查找文件 ${str(input.pattern)}` };
     case 'Grep':
@@ -184,7 +187,7 @@ export class ClaudeLiveParser {
           ...step,
           status: block.is_error ? 'error' : 'done',
           // keep the edit preview; for commands and errors show what came back
-          detail: step.kind === 'edit' && !block.is_error ? step.detail : clip(result) || step.detail,
+          detail: step.kind === 'edit' && !block.is_error ? step.detail : clip(step.kind === 'command' ? runtimeText(result) : result) || step.detail,
         };
         if (step.kind === 'read' || step.kind === 'search') done.detail = block.is_error ? clip(result) : undefined;
         // a screenshot's result is only a pointer to an image file
@@ -275,13 +278,15 @@ export class CodexLiveParser {
         if (!finished || !item.text) return [];
         return [{ step: { id: item.id, kind: 'think', title: `思考：${oneLine(item.text, 50)}`, detail: clip(item.text, 800), status: 'done', at: now() } }];
       case 'command_execution': {
+        const command = runtimeText(unwrapShell(item.command || ''));
         const failed = finished && (item.status === 'failed' || (typeof item.exit_code === 'number' && item.exit_code !== 0));
         return [{
           step: {
             id: item.id,
             kind: 'command',
-            title: `运行 ${oneLine(unwrapShell(item.command || ''))}`,
-            detail: item.aggregated_output ? clip(item.aggregated_output) : undefined,
+            title: `运行 ${oneLine(command)}`,
+            command,
+            detail: item.aggregated_output ? clip(runtimeText(item.aggregated_output)) : undefined,
             status: !finished ? 'running' : failed ? 'error' : 'done',
             at: now(),
           },
