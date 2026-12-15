@@ -317,7 +317,14 @@ export const api = {
       }>;
     }>('/api/workbench/mcp/discover'),
 
-  getCollabDiff: (id: string) => request<{ diff: string }>(`/api/runs/${id}/collab/diff`),
+  getCollabDiff: (id: string, revision?: import('../shared/deliveryEvidence').DeliveryRevision) =>
+    request<{ diff: string }>(`/api/runs/${id}/collab/diff${revision ? '?' + new URLSearchParams({ ...revision }) : ''}`),
+
+  setWorkflowPreview: (id: string, url: string) =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}/preview`, { method: 'PUT', body: JSON.stringify({ url }) }),
+
+  reviewDelivery: (id: string, action: 'check' | 'approve', revision: import('../shared/deliveryEvidence').DeliveryRevision) =>
+    request<{ run: WorkflowRun }>(`/api/runs/${id}/delivery/${action}`, { method: 'POST', body: JSON.stringify(revision) }),
 
   resolveCollab: (id: string, action: 'apply' | 'discard') =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/collab/${action}`, { method: 'POST' }),

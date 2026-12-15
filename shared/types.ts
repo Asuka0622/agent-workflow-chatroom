@@ -1,3 +1,4 @@
+import type { DeliveryApproval, DeliveryCheck } from './deliveryEvidence.js';
 import type { WorkflowNodeActivity } from './workflowActivity.js';
 
 export type LaneId = 'human' | 'claude' | 'gemini' | 'codex' | 'release';
@@ -407,6 +408,10 @@ export interface WorkflowRun {
   workflow?: WorkflowDefinition;
   /** Shared branch where every member's file changes in this room / run add up (see server/collab.ts) */
   collab?: CollabBranch;
+  deliveryApproval?: DeliveryApproval;
+  deliveryCheck?: DeliveryCheck;
+  /** User-entered preview for this run; never inferred from agent output. */
+  previewUrl?: string;
   messages: ChatMessage[];
   materials?: TaskMaterial[];
   events: RunEvent[];

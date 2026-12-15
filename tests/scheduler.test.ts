@@ -1,9 +1,9 @@
-import { delay, node, reqNode, statusClock, tmpRoot, waitForRun } from './helpers.js';
+import { delay, fakeProvider, node, reqNode, statusClock, tmpRoot, waitForRun } from './helpers.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { WorkflowNodeConfig } from '../shared/types.js';
 import { engine, WorkflowEngine } from '../server/engine.js';
-import { loadWorkflow, saveWorkflow } from '../server/store.js';
+import { loadProviders, loadWorkflow, saveProviders, saveRun, saveWorkflow } from '../server/store.js';
 
 /** Save `nodes` as the workflow and start a run. Mock mode speeds delays up 5x (1s → 200ms). */
 function start(nodes: WorkflowNodeConfig[], executionMode: 'mock' | 'real' = 'mock', maxParallelModels?: number) {
@@ -64,6 +64,33 @@ describe('workflow run snapshots', () => {
     assert.equal(run.status, 'completed');
     assert.equal(run.nodes.imported_input.output, 'test');
     assert.equal(run.nodes.user_requirement, undefined);
+  });
+
+  test('restart exposes interrupted work and retries only the selected branch', async () => {
+    const { get, clock } = start([
+      reqNode(),
+      delay('interrupted', ['user_requirement'], 1),
+      delay('unrelated', ['user_requirement'], 1),
+      delay('dependent', ['interrupted'], 1),
+    ]);
+    clock.stop();
+    const finishedRun = await waitForRun(get, finished);
+    const disk = structuredClone(finishedRun);
+    disk.id = 'interrupted-run';
+    disk.status = 'running';
+    disk.nodes.interrupted.status = 'running';
+    disk.nodes.dependent.status = 'queued';
+    saveRun(disk);
+    const restarted = new WorkflowEngine();
+    const loaded = restarted.getRun(disk.id)!;
+    assert.equal(loaded.status, 'failed');
+    assert.equal(loaded.nodes.interrupted.status, 'failed');
+    assert.match(loaded.nodes.interrupted.error || '', /重启中断/);
+    assert.equal(loaded.nodes.dependent.status, 'idle');
+    await restarted.rerunFromNode(disk.id, 'interrupted');
+    const rerun = await waitForRun(() => restarted.getRun(disk.id), finished);
+    assert.equal(rerun.status, 'completed');
+    assert.equal(rerun.nodes.unrelated.finishedAt, finishedRun.nodes.unrelated.finishedAt);
   });
 
   test('a saved graph with cyclic dependencies reaches a failed state with an explanation', async () => {
@@ -145,13 +172,14 @@ describe('event-driven scheduler', () => {
     assert.ok(clock.at('after_gate', 'running')! < clock.at('slow', 'completed')!, 'after_gate did not wait for slow');
   });
 
-  test('a failed node stops new starts; running nodes finish; the run fails', async () => {
+  test('a failure blocks dependents, not unrelated downstream work', async () => {
     const { get } = start(
       [
         reqNode(),
         delay('slow', ['user_requirement'], 2),
         node('bad', 'shell', ['user_requirement'], { providerId: 'shell', shellCommand: 'exit 3' }),
         delay('after_slow', ['slow'], 1),
+        delay('after_bad', ['bad'], 1),
       ],
       'real',
     );
@@ -159,7 +187,8 @@ describe('event-driven scheduler', () => {
     assert.equal(run.status, 'failed');
     assert.equal(run.nodes.bad.status, 'failed');
     assert.equal(run.nodes.slow.status, 'completed', 'the running sibling was allowed to finish');
-    assert.equal(run.nodes.after_slow.status, 'idle', 'nothing new started after the failure');
+    assert.equal(run.nodes.after_slow.status, 'completed', 'unrelated descendants continue');
+    assert.equal(run.nodes.after_bad.status, 'idle', 'descendants of the failed step stay blocked');
   });
 
   test('rejecting a gate redoes only its ancestors, not a parallel branch', async () => {
@@ -220,19 +249,23 @@ describe('parallel-model cap and targeted approvals', () => {
   });
 
   test('non-model nodes are not held back by the cap', async () => {
+    saveProviders([...loadProviders(), fakeProvider('cap-slow', 'slow', '4')]);
     const { get, clock } = start(
       [
         reqNode(),
-        node('m1', 'llm', ['user_requirement'], { providerId: 'claude' }),
+        node('m1', 'llm', ['user_requirement'], { providerId: 'cap-slow' }),
         delay('d1', ['user_requirement'], 1),
         delay('d2', ['user_requirement'], 1),
       ],
-      'mock',
+      'real',
       1,
     );
-    await waitForRun(get, finished);
+    const running = await waitForRun(get, (run) => run.nodes.m1.status === 'running' && run.nodes.d2.status === 'running');
+    assert.equal(running.nodes.d2.status, 'running', 'delay uses no model slot');
     clock.stop();
-    assert.ok(clock.at('d2', 'running')! < clock.at('m1', 'completed')!, 'delays ran alongside the single model slot');
+    const run = await waitForRun(get, finished);
+    assert.equal(run.nodes.m1.status, 'completed', run.nodes.m1.error);
+    assert.equal(run.nodes.d2.status, 'completed');
   });
 
   test('with two gates waiting, approving one by id moves only its branch', async () => {

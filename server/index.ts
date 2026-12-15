@@ -1649,9 +1649,41 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   // ===== The room's collaboration branch =====
+  app.put('/api/runs/:id/preview', (req, res) => {
+    try {
+      if (typeof req.body?.url !== 'string') throw new HttpError('请输入预览地址');
+      res.json({ run: engine.setWorkflowPreview(req.params.id, req.body.url) });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/runs/:id/delivery/:action', async (req, res) => {
+    try {
+      const { action, id } = req.params;
+      if (action !== 'check' && action !== 'approve') throw new HttpError('未知的交付操作', 404);
+      const { branch, base, commit } = req.body ?? {};
+      if (typeof branch !== 'string' || typeof base !== 'string' || typeof commit !== 'string' ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) {
+        throw new HttpError('缺少有效的交付版本');
+      }
+      const revision = { branch, base, commit };
+      const run = action === 'check'
+        ? await engine.verifyDelivery(id, revision)
+        : await engine.approveDelivery(id, revision);
+      res.json({ run });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
   app.get('/api/runs/:id/collab/diff', async (req, res) => {
     try {
-      res.json({ diff: await engine.collabBranchDiff(req.params.id) });
+      const { branch, base, commit } = req.query;
+      const expected = typeof branch === 'string' && typeof base === 'string' && typeof commit === 'string'
+        ? { branch, base, commit }
+        : undefined;
+      res.json({ diff: await engine.collabBranchDiff(req.params.id, expected) });
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
@@ -1664,7 +1696,9 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       return;
     }
     try {
-      res.json({ run: await engine.resolveCollabBranch(req.params.id, action) });
+      const run = engine.getRun(req.params.id);
+      const needsApproval = Boolean(run?.workflow && run.executionMode === 'real');
+      res.json({ run: await engine.resolveCollabBranch(req.params.id, action, needsApproval) });
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }

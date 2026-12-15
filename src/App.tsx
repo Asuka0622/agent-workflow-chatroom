@@ -100,6 +100,7 @@ import {
 } from './components/WorkbenchModal';
 import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
 import { CollabBar } from './components/CollabBar';
+import { WorkflowRunCard } from './components/WorkflowRunCard';
 import { hasMention, mentionTokens, removeMention } from '../shared/mentions';
 import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
@@ -4916,8 +4917,11 @@ export const App: React.FC = () => {
 
         {/* Floating Pill Composer (Claude / Codex / Antigravity signature!) */}
         <footer className="studio-composer-dock">
+          {activeRun?.workflow && activeRun.requirement && (
+            <WorkflowRunCard key={activeRun.id} run={activeRun} onRun={setActiveRun} onRetry={handleRerunFromNode} />
+          )}
           {activeRun?.collab?.status === 'active' && activeRun.collab.filesChanged > 0 && (
-            <CollabBar runId={activeRun.id} collab={activeRun.collab} onRun={setActiveRun} />
+            <CollabBar key={activeRun.id} run={activeRun} collab={activeRun.collab} onRun={setActiveRun} />
           )}
           <div
             className={`studio-composer-card ${composerPulse ? 'is-focus-pulse' : ''}`}

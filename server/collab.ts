@@ -12,6 +12,7 @@
  * - "Apply" writes the members' changes into the workspace as a patch, uncommitted, for the user to review.
  */
 import fs from 'node:fs';
+import { deliveryRevision, sameDelivery, type DeliveryRevision } from '../shared/deliveryEvidence.js';
 import os from 'node:os';
 import path from 'node:path';
 import type { CollabBranch, NodeWorktree, WorkflowRun } from '../shared/types.js';
@@ -204,6 +205,42 @@ export function revertPiece(run: WorkflowRun, wt: NodeWorktree, label: string): 
   });
 }
 
+/** Bind the user's decision to the exact base and tip visible in the review. */
+export function approveCollab(run: WorkflowRun, expected: DeliveryRevision): Promise<void> {
+  return serial(run.id, async () => {
+    const c = run.collab;
+    if (!c || c.status !== 'active' || !c.filesChanged) throw new Error('没有可验收的协作分支改动');
+    if (run.status !== 'completed') throw new Error('工作流完成后才可验收');
+    const check = run.deliveryCheck;
+    if (check?.status !== 'passed' || check.command !== run.checkCommand || !sameDelivery(check.revision, expected)) {
+      throw new Error('请先对当前提交运行检查，且检查必须通过');
+    }
+    await assertCurrentDelivery(run, expected);
+    if (run.status !== 'completed') throw new Error('工作流状态已变化，请稍后重新验收');
+    run.deliveryApproval = {
+      revision: expected,
+      actor: 'human',
+      approvedAt: new Date().toISOString(),
+      filesChanged: c.filesChanged,
+      insertions: c.insertions,
+      deletions: c.deletions,
+    };
+  });
+}
+
+export async function assertCurrentDelivery(run: WorkflowRun, expected: DeliveryRevision): Promise<void> {
+  const c = run.collab;
+  if (!c || c.status !== 'active' || !sameDelivery(deliveryRevision(run), expected)) {
+    throw new Error('协作分支版本已变化，请重新查看差异');
+  }
+  const repoTop = await gitTopLevel(run.repoPath);
+  if (!repoTop || path.resolve(repoTop) !== path.resolve(c.repoTop)) throw new Error('工作区已切换，无法对原仓库改动验收或应用');
+  const live = (await git(c.repoTop, ['rev-parse', '--verify', ref(c.branch)])).trim();
+  if (live !== expected.commit || !sameDelivery(deliveryRevision(run), expected)) {
+    throw new Error('协作分支版本已变化，请重新查看差异');
+  }
+}
+
 export async function collabDiff(c: CollabBranch): Promise<string> {
   const diff = await git(c.repoTop, ['diff', c.workspaceCommit, c.tip]);
   return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n…（差异过长，已截断）` : diff;
@@ -227,11 +264,28 @@ async function closeBranch(c: CollabBranch, status: 'applied' | 'discarded'): Pr
  * Write the members' changes into the workspace, uncommitted. The workspace is synced first, so what is
  * applied is exactly the members' part. Files that cannot merge cleanly get conflict markers.
  */
-export function applyCollab(run: WorkflowRun): Promise<CollabBranch> {
+export function applyCollab(run: WorkflowRun, requireApproval = false): Promise<CollabBranch> {
   return serial(run.id, async () => {
     const c = run.collab;
     if (!c || c.status !== 'active') throw new Error('这个会话没有进行中的协作分支');
-    await syncWorkspace(c);
+    if (requireApproval) {
+      const approval = run.deliveryApproval;
+      const check = run.deliveryCheck;
+      if (run.status !== 'completed' || !approval || check?.status !== 'passed' ||
+          check.command !== run.checkCommand || !sameDelivery(check.revision, approval.revision)) {
+        throw new Error('请先检查并验收当前协作分支');
+      }
+      await assertCurrentDelivery(run, approval.revision);
+      const localHead = (await git(c.repoTop, ['rev-parse', 'HEAD'])).trim();
+      const localSnapshot = await snapshotWorkspace(c.repoTop, localHead);
+      const trees = await Promise.all([localSnapshot, c.workspaceCommit].map(async (commit) =>
+        (await git(c.repoTop, ['rev-parse', `${commit}^{tree}`])).trim()));
+      if (trees[0] !== trees[1]) {
+        throw new Error('本地工作区已偏离验收时的基线。请保留本地改动，在原基线上应用，或重做并验收。');
+      }
+    } else {
+      await syncWorkspace(c);
+    }
     const patch = await git(c.repoTop, ['diff', '--binary', '--full-index', c.workspaceCommit, c.tip]);
     c.conflicts = undefined;
     if (patch.trim()) {
@@ -241,7 +295,8 @@ export function applyCollab(run: WorkflowRun): Promise<CollabBranch> {
         try {
           await git(c.repoTop, ['apply', '--check', file]);
           await git(c.repoTop, ['apply', file]);
-        } catch {
+        } catch (err) {
+          if (requireApproval) throw err;
           // the workspace moved on: merge file by file, leaving conflict markers where needed
           await git(c.repoTop, ['apply', '--3way', file]).catch(() => undefined);
           const unmerged = (await git(c.repoTop, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).trim();

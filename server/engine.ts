@@ -30,7 +30,8 @@ import {
 } from './worktrees.js';
 import { hasMention, mentionTokens, removeMention } from '../shared/mentions.js';
 import { isCodexSetupName, isCodexSetupProvider } from '../shared/providerModels.js';
-import { applyCollab, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
+import { type DeliveryRevision } from '../shared/deliveryEvidence.js';
+import { applyCollab, approveCollab, assertCurrentDelivery, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
 import {
   collectGitSummary,
   collectRepoContext,
@@ -349,7 +350,19 @@ export class WorkflowEngine extends EventEmitter {
         }
       }
       if (disk.status === 'running' && !this.activePromises.has(runId) && !this.aborters.has(runId)) {
-        disk.status = 'idle';
+        let interrupted = false;
+        for (const node of Object.values(disk.nodes)) {
+          if (node.status === 'running') {
+            node.status = 'failed';
+            node.finishedAt = new Date().toISOString();
+            node.error = '服务重启中断；核对是否已有副作用后再重跑。';
+            node.logs.push(node.error);
+            interrupted = true;
+          } else if (node.status === 'queued') {
+            node.status = 'idle';
+          }
+        }
+        disk.status = interrupted ? 'failed' : 'idle';
         cleaned = true;
       }
       if (cleaned) saveRun(disk);
@@ -880,6 +893,9 @@ export class WorkflowEngine extends EventEmitter {
       const now = new Date().toISOString();
       const { nodes, inputNodeId } = initializeWorkflowNodes(workflow, contentWithAttachments, now, true);
       run.requirement = contentWithAttachments;
+      run.deliveryApproval = undefined;
+      run.deliveryCheck = undefined;
+      run.previewUrl = undefined;
       run.workflow = workflow;
       run.nodes = nodes;
       this.pushMessage(run, {
@@ -1713,6 +1729,8 @@ ${promptBody}${editHint}`;
     }
     run.nodes[gateId].decision = 'rejected';
     run.nodes[gateId].humanFeedback = feedback;
+    run.deliveryApproval = undefined;
+    run.deliveryCheck = undefined;
     this.pushMessage(run, {
       role: 'user',
       senderId: 'human',
@@ -1769,6 +1787,8 @@ ${promptBody}${editHint}`;
       }
     }
 
+    run.deliveryApproval = undefined;
+    run.deliveryCheck = undefined;
     for (const nid of toReset) {
       run.nodes[nid] = {
         nodeId: nid,
@@ -1795,7 +1815,7 @@ ${promptBody}${editHint}`;
   /**
    * Event-driven scheduler: a node starts as soon as all of its own dependencies are done, instead of
    * waiting for a whole "wave" to finish. A human gate only holds back its own downstream; other
-   * branches keep running. A failed node stops new starts; running nodes are allowed to finish.
+   * branches keep running. A failed node blocks its dependents; independent branches continue.
    */
   private scheduleLoop(runId: string): void {
     if (this.activePromises.has(runId)) {
@@ -1827,10 +1847,7 @@ ${promptBody}${editHint}`;
           break;
         }
 
-        const states = Object.values(run.nodes);
-        const hasFailed = states.some((s) => s.status === 'failed');
-
-        if (!hasFailed) {
+        {
           // Idle nodes whose existing dependencies are ALL completed/skipped (and not already started)
           const readyNodes = workflow.nodes.filter((node) => {
             const st = run.nodes[node.id];
@@ -1899,7 +1916,7 @@ ${promptBody}${editHint}`;
             run.status = 'failed';
             this.emitUpdate(run, {
               type: 'run_failed',
-              message: '工作流因节点执行失败已暂停，可在右侧抽屉查看日志并单步重跑',
+              message: '部分节点失败；不受影响的分支可继续。请查看日志后重跑失败步骤。',
             });
           } else if (now.some((s) => s.status === 'waiting_approval')) {
             run.status = 'waiting_approval';
@@ -2605,16 +2622,73 @@ ${promptBody}${editHint}`;
   }
 
   /** The room's collaboration branch: all members' changes on top of the workspace. */
-  async collabBranchDiff(runId: string): Promise<string> {
-    const c = this.getRun(runId)?.collab;
+  async collabBranchDiff(runId: string, expected?: DeliveryRevision): Promise<string> {
+    const run = this.getRun(runId);
+    const c = run?.collab;
+    if (run && expected) await assertCurrentDelivery(run, expected);
     if (!c || c.status !== 'active') throw new Error('这个会话没有进行中的协作分支');
-    return collabDiff(c);
+    const diff = await collabDiff({ ...c });
+    if (run && expected) await assertCurrentDelivery(run, expected);
+    return diff;
   }
 
-  async resolveCollabBranch(runId: string, action: 'apply' | 'discard'): Promise<WorkflowRun> {
+  setWorkflowPreview(runId: string, preview: string): WorkflowRun {
+    const run = this.getRun(runId);
+    if (!run?.workflow) throw new Error('找不到该工作流运行');
+    const value = preview.trim();
+    if (value) {
+      let url: URL;
+      try { url = new URL(value); } catch { throw new Error('请输入完整的 HTTP(S) 预览地址'); }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || value.length > 2048) {
+        throw new Error('预览仅支持不含账号密码的 HTTP(S) 地址');
+      }
+      run.previewUrl = url.href;
+    } else {
+      run.previewUrl = undefined;
+    }
+    this.emitUpdate(run);
+    return run;
+  }
+
+  async verifyDelivery(runId: string, expected: DeliveryRevision): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    if (!run || run.status !== 'completed' || !run.workflow || run.executionMode !== 'real') {
+      throw new Error('只有真实且已完成的工作流可验证交付');
+    }
+    await assertCurrentDelivery(run, expected);
+    const command = run.checkCommand;
+    if (!command.trim()) throw new Error('未配置检查命令');
+    const worktree = await createNodeWorktree(run.repoPath, run.id, `delivery-check-${crypto.randomBytes(5).toString('hex')}`, { base: expected.commit });
+    let status: 'passed' | 'failed' = 'failed';
+    let output = '';
+    try {
+      const result = await runShellCommand(command, worktree.cwd, { timeoutSec: 120 });
+      status = 'passed';
+      output = result.output;
+    } catch (error) {
+      output = error instanceof Error ? error.message : String(error);
+    } finally {
+      await discardNodeWorktree(worktree);
+    }
+    await assertCurrentDelivery(run, expected);
+    if (run.status !== 'completed' || run.checkCommand !== command) throw new Error('检查期间工作流已变化，请重试');
+    run.deliveryCheck = { revision: expected, command, status, output: output.slice(-12_000), finishedAt: new Date().toISOString() };
+    this.emitUpdate(run);
+    return run;
+  }
+
+  async approveDelivery(runId: string, expected: DeliveryRevision): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    if (!run || run.executionMode !== 'real') throw new Error('没有可验收的真实工作流');
+    await approveCollab(run, expected);
+    this.emitUpdate(run);
+    return run;
+  }
+
+  async resolveCollabBranch(runId: string, action: 'apply' | 'discard', requireApproval = false): Promise<WorkflowRun> {
     const run = this.getRun(runId);
     if (!run) throw new Error('找不到对应的聊天室');
-    const c = action === 'apply' ? await applyCollab(run) : await discardCollab(run);
+    const c = action === 'apply' ? await applyCollab(run, requireApproval) : await discardCollab(run);
     // pieces still marked as on the branch are settled with it
     const settle = (wt?: NodeWorktree) => (wt && wt.status === 'collab' ? { ...wt, status: action === 'apply' ? ('merged' as const) : ('discarded' as const) } : wt);
     for (const m of run.messages) m.worktree = settle(m.worktree);

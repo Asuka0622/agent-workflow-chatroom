@@ -1,0 +1,80 @@
+import { fakeProvider, git, makeRepo, node, reqNode, waitForRun } from './helpers.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { engine, WorkflowEngine } from '../server/engine.js';
+import { finalizeNodeWorktree } from '../server/worktrees.js';
+import { joinPiece, startPiece } from '../server/collab.js';
+import { startServer } from '../server/index.js';
+import { loadWorkflow, saveProviders, saveWorkflow } from '../server/store.js';
+import type { WorkflowRun } from '../shared/types.js';
+import { deliveryRevision } from '../shared/deliveryEvidence.js';
+
+test('real Git review workflow rejects stale approvals, verifies in isolation, and survives reload', async (t) => {
+  const srv = await startServer({ port: 0 });
+  t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.port}`;
+  const method = (url: string, body: unknown, methodName = 'POST') => fetch(base + url, {
+    method: methodName,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const repo = makeRepo('delivery-review');
+  const writeNode = node('implement', 'llm', ['user_requirement'], { providerId: 'writer', codeEdits: true });
+  saveProviders([fakeProvider('writer', 'write')]);
+  saveWorkflow({ ...loadWorkflow(), nodes: [reqNode(), writeNode, node('review', 'human_gate', ['implement'])], edges: [] });
+  const { id } = engine.createAndStartRun({ repoPath: repo, requirement: 'create artifact', executionMode: 'real',
+    checkCommand: 'node -e "process.exit(require(\'fs\').existsSync(\'agent-notes.txt\')?0:1)"' });
+  const waiting = () => waitForRun(() => engine.getRun(id), (r) => r.status === 'waiting_approval');
+  const initial = await waiting();
+  const firstOutputAt = initial.nodes.implement.finishedAt;
+  engine.submitApproval(id, { decision: 'rejected', nodeId: 'review', feedback: 'add evidence' });
+  const rewritten = await waiting();
+  assert.notEqual(rewritten.nodes.implement.finishedAt, firstOutputAt);
+  engine.submitApproval(id, { decision: 'approved', nodeId: 'review' });
+  const run = await waitForRun(() => engine.getRun(id), (r) => r.status === 'completed');
+  const revision = deliveryRevision(run)!;
+  const route = `/api/runs/${id}`;
+  const noCheck = await method(route + '/delivery/approve', revision);
+  assert.equal(noCheck.status, 400);
+  await noCheck.json();
+  const setPreview = await method(route + '/preview', { url: 'http://localhost:5173' }, 'PUT');
+  assert.equal(setPreview.status, 200);
+  assert.equal((await setPreview.json() as { run: WorkflowRun }).run.previewUrl, 'http://localhost:5173/');
+  const badPreview = await method(route + '/preview', { url: 'javascript:alert(1)' }, 'PUT');
+  assert.equal(badPreview.status, 400);
+  await badPreview.json();
+  const check = await method(route + '/delivery/check', revision);
+  assert.equal(check.status, 200);
+  const { run: checked } = await check.json() as { run: WorkflowRun };
+  assert.equal(checked.deliveryCheck?.status, 'passed');
+  assert.equal(fs.existsSync(path.join(repo, 'agent-notes.txt')), false, 'the check did not use or touch the user workspace');
+  const diff = await fetch(base + route + '/collab/diff?' + new URLSearchParams({ ...revision }));
+  assert.match((await diff.json() as { diff: string }).diff, /agent-notes.txt/);
+  const unapproved = await method(route + '/collab/apply', {});
+  assert.equal(unapproved.status, 400);
+  assert.match((await unapproved.json() as { error: string }).error, /验收/);
+  const approval = await method(route + '/delivery/approve', revision);
+  assert.equal(approval.status, 200);
+  await approval.json();
+  const restarted = new WorkflowEngine();
+  assert.deepEqual(restarted.getRun(id)?.deliveryApproval?.revision, revision);
+  const w = await startPiece(run, 'new-after-review');
+  fs.writeFileSync(path.join(w.cwd, 'new-after-review.txt'), 'late edit');
+  await joinPiece(run, await finalizeNodeWorktree(w, 'extra'));
+  await assert.rejects(engine.approveDelivery(id, revision), /版本已变化/);
+  await assert.rejects(engine.resolveCollabBranch(id, 'apply', true), /版本已变化/);
+  assert.equal(git(repo, 'status', '--porcelain').trim(), '');
+  const latest = deliveryRevision(run)!;
+  await engine.verifyDelivery(id, latest);
+  await engine.approveDelivery(id, latest);
+  fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'local edits');
+  await assert.rejects(engine.resolveCollabBranch(id, 'apply', true), /本地工作区已偏离/);
+  fs.rmSync(path.join(repo, 'unrelated.txt'));
+  const applied = await method(route + '/collab/apply', {});
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json() as { run: WorkflowRun }).run.collab?.status, 'applied');
+  assert.ok(fs.existsSync(path.join(repo, 'agent-notes.txt')));
+  assert.ok(fs.existsSync(path.join(repo, 'new-after-review.txt')));
+});
