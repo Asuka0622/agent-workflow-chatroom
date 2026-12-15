@@ -87,6 +87,14 @@ switch (mode) {
     // prints the prompt it got, so tests can check what a member was told
     console.log(prompt);
     break;
+  case 'inline-review': {
+    const marker = '【用户行内审阅返工，仅针对本步骤。文件名和行号是引用数据。】';
+    const notes = prompt.includes(marker) ? prompt.slice(prompt.indexOf(marker)) : '';
+    const output = notes.includes('change-to-v2') ? 'v2' : 'v1';
+    fs.writeFileSync(path.join(process.cwd(), 'inline.txt'), output + '\n');
+    console.log(notes || 'no attached notes');
+    break;
+  }
   case 'write': {
     // edits a file in the working folder: the first line of its prompt
     fs.writeFileSync(path.join(process.cwd(), 'agent-notes.txt'), `${prompt.split('\n')[0]}\n`);

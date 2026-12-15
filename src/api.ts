@@ -323,6 +323,16 @@ export const api = {
   setWorkflowPreview: (id: string, url: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/preview`, { method: 'PUT', body: JSON.stringify({ url }) }),
 
+  inlineReview: (id: string, action: 'diff' | 'reject' | 'compare',
+    details: import('../shared/deliveryEvidence').DeliveryRevision & {
+      digest?: string; comments?: import('../shared/inlineReview').InlineReviewInput[]; batchId?: string;
+    }) =>
+    request<{ diff?: string; digest?: string; run?: WorkflowRun }>(
+      `/api/runs/${id}/inline-review/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rinne-Inline-Review': 'manual' },
+        body: JSON.stringify(details),
+    }),
+
   getRevisionPreview: (id: string) =>
     request<{ preview: import('../shared/deliveryEvidence').RevisionPreview | null }>(
       `/api/runs/${id}/delivery-preview`, { cache: 'no-store' }),

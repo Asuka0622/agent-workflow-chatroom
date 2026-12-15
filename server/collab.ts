@@ -241,9 +241,9 @@ export async function assertCurrentDelivery(run: WorkflowRun, expected: Delivery
   }
 }
 
-export async function collabDiff(c: CollabBranch): Promise<string> {
-  const diff = await git(c.repoTop, ['diff', c.workspaceCommit, c.tip]);
-  return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n…（差异过长，已截断）` : diff;
+export async function collabDiff(c: CollabBranch, from = c.workspaceCommit): Promise<string> {
+  const diff = await git(c.repoTop, ['diff', '--no-ext-diff', '--no-textconv', from, c.tip, '--']);
+  return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, diff.lastIndexOf('\n', MAX_DIFF_CHARS))}\n…（差异过长，已截断）` : diff;
 }
 
 /** A piece's diff for the next member's prompt, cut to `max` characters. */

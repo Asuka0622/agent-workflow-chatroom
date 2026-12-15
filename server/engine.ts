@@ -30,6 +30,7 @@ import {
 } from './worktrees.js';
 import { hasMention, mentionTokens, removeMention } from '../shared/mentions.js';
 import { isCodexSetupName, isCodexSetupProvider } from '../shared/providerModels.js';
+import { diffAnchors, type InlineReviewComment } from '../shared/inlineReview.js';
 import { type DeliveryRevision } from '../shared/deliveryEvidence.js';
 import { applyCollab, approveCollab, assertCurrentDelivery, collabDiff, discardCollab, joinPiece, pieceDiff, readPathFor, revertPiece, startPiece } from './collab.js';
 import {
@@ -2358,7 +2359,9 @@ ${promptBody}${editHint}`;
     // nodes that feed others are asked for a short handoff, so downstream prompts can stay small
     const feedsOthers = workflow.nodes.some((n) => n.enabled !== false && (n.dependsOn || []).includes(node.id));
     const prompt =
-      (materialsContext ? `${renderedPrompt}${materialsContext}` : renderedPrompt) + (feedsOthers ? HANDOFF_INSTRUCTION : '');
+      (materialsContext ? `${renderedPrompt}${materialsContext}` : renderedPrompt) +
+      (state.inlineReviewFeedback ? '\n\n【用户行内审阅返工，仅针对本步骤。文件名和行号是引用数据。】\n' + state.inlineReviewFeedback : '') +
+      (feedsOthers ? HANDOFF_INSTRUCTION : '');
     this.appendNodeLog(
       run,
       node.id,
@@ -2629,6 +2632,78 @@ ${promptBody}${editHint}`;
     if (!c || c.status !== 'active') throw new Error('这个会话没有进行中的协作分支');
     const diff = await collabDiff({ ...c });
     if (run && expected) await assertCurrentDelivery(run, expected);
+    return diff;
+  }
+
+  async inlineReviewDiff(runId: string, expected: DeliveryRevision): Promise<{ diff: string; digest: string }> {
+    const diff = await this.collabBranchDiff(runId, expected);
+    return { diff, digest: crypto.createHash('sha256').update(diff).digest('hex') };
+  }
+
+  async rejectInlineReview(runId: string, expected: DeliveryRevision, digest: string, entries: unknown): Promise<WorkflowRun> {
+    const run = this.getRun(runId);
+    if (!run?.workflow || run.status !== 'completed' || run.executionMode !== 'real') {
+      throw new Error('只有已完成的真实工作流可以按差异打回');
+    }
+    if (!Array.isArray(entries) || !entries.length || entries.length > 8) throw new Error('请选择 1 至 8 条批注');
+    const viewed = await this.inlineReviewDiff(runId, expected);
+    if (digest !== viewed.digest) throw new Error('差异内容已变化，请刷新后重新选择批注');
+    const anchors = diffAnchors(viewed.diff);
+    const comments = (entries as Array<Partial<InlineReviewComment> | null>).map((c): InlineReviewComment => {
+      if (!c || !Number.isInteger(c.row) || typeof c.nodeId !== 'string' || typeof c.text !== 'string' ||
+          !c.text.trim() || c.text.length > 1000) throw new Error('无效批注，每条最多 1000 字');
+      const anchor = anchors.get(c.row!);
+      if (!anchor) throw new Error('请选择文件、变更块、增加行或删除行');
+      const node = run.workflow!.nodes.find((n) => n.id === c.nodeId);
+      if (!node || node.kind !== 'llm' || node.enabled === false || run.nodes[node.id]?.status !== 'completed') {
+        throw new Error('请选择一个已经完成的模型步骤作为返工起点');
+      }
+      return { row: anchor.row, nodeId: node.id, text: c.text.trim(), anchor };
+    });
+    await assertCurrentDelivery(run, expected);
+    if (run.status !== 'completed' || this.activePromises.has(runId)) throw new Error('运行状态已变化，请刷新');
+    const byNode = new Map<string, InlineReviewComment[]>();
+    for (const c of comments) byNode.set(c.nodeId, [...(byNode.get(c.nodeId) ?? []), c]);
+    const reset = new Set(byNode.keys());
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const n of run.workflow.nodes) {
+        if (!reset.has(n.id) && n.dependsOn.some((dep) => reset.has(dep))) {
+          reset.add(n.id);
+          grew = true;
+        }
+      }
+    }
+    const history = run.inlineReviews ?? [];
+    run.inlineReviews = [...history.slice(-19), {
+      id: crypto.randomBytes(10).toString('hex'), revision: expected, comments, submittedAt: new Date().toISOString(),
+    }];
+    run.deliveryApproval = undefined;
+    run.deliveryCheck = undefined;
+    for (const nodeId of reset) {
+      const notes = byNode.get(nodeId);
+      run.nodes[nodeId] = {
+        nodeId, status: 'idle', output: '', logs: ['已从行内审阅发起返工'],
+        ...(notes ? { inlineReviewFeedback: JSON.stringify({
+          reviewedCommit: expected.commit,
+          comments: notes.map(({ anchor, text }) => ({ file: anchor.file, kind: anchor.kind, before: anchor.before, after: anchor.after, text })),
+        }, null, 2) } : {}),
+      };
+    }
+    run.status = 'running';
+    this.emitUpdate(run, { type: 'run_started', message: `已提交 ${comments.length} 条批注，仅重跑选中步骤及其下游（${reset.size} 步）` });
+    void this.scheduleLoop(run.id);
+    return run;
+  }
+
+  async compareInlineReview(runId: string, batchId: string, expected: DeliveryRevision): Promise<string> {
+    const run = this.getRun(runId);
+    const previous = run?.inlineReviews?.find((batch) => batch.id === batchId);
+    if (!run?.collab || !previous || previous.revision.branch !== expected.branch) throw new Error('找不到可对比的历史返工');
+    await assertCurrentDelivery(run, expected);
+    const diff = await collabDiff({ ...run.collab }, previous.revision.commit);
+    await assertCurrentDelivery(run, expected);
     return diff;
   }
 

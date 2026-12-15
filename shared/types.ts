@@ -1,3 +1,4 @@
+import type { InlineReviewBatch } from './inlineReview.js';
 import type { DeliveryApproval, DeliveryCheck } from './deliveryEvidence.js';
 import type { WorkflowNodeActivity } from './workflowActivity.js';
 
@@ -207,6 +208,7 @@ export interface NodeExecutionState {
   round?: number;
   maxRounds?: number;
   decision?: 'approved' | 'rejected';
+  inlineReviewFeedback?: string;
   humanFeedback?: string;
   branchResult?: 'true' | 'false';
   /** Isolated git worktree this node edited code in (nodes with codeEdits) */
@@ -410,6 +412,7 @@ export interface WorkflowRun {
   collab?: CollabBranch;
   deliveryApproval?: DeliveryApproval;
   deliveryCheck?: DeliveryCheck;
+  inlineReviews?: InlineReviewBatch[];
   /** User-entered preview for this run; never inferred from agent output. */
   previewUrl?: string;
   messages: ChatMessage[];

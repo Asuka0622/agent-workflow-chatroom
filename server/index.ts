@@ -1707,6 +1707,33 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  app.post('/api/runs/:id/inline-review/:action', async (req, res) => {
+    try {
+      const origin = req.get('origin');
+      if ((origin && origin !== 'http://' + req.get('host')) ||
+          !req.is('application/json') || req.get('x-rinne-inline-review') !== 'manual') {
+        throw new HttpError('请从本机审阅面板操作', 403);
+      }
+      const { id, action } = req.params;
+      const { branch, base, commit, digest, comments, batchId } = req.body ?? {};
+      if (typeof branch !== 'string' || typeof base !== 'string' || typeof commit !== 'string' ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) {
+        throw new HttpError('缺少有效的审阅版本');
+      }
+      const revision = { branch, base, commit };
+      if (action === 'diff') { res.json(await engine.inlineReviewDiff(id, revision)); return; }
+      if (action === 'reject' && typeof digest === 'string') {
+        res.json({ run: await engine.rejectInlineReview(id, revision, digest, comments) }); return;
+      }
+      if (action === 'compare' && typeof batchId === 'string') {
+        res.json({ diff: await engine.compareInlineReview(id, batchId, revision) }); return;
+      }
+      throw new HttpError('无效的行内审阅操作');
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
   app.get('/api/runs/:id/collab/diff', async (req, res) => {
     try {
       const { branch, base, commit } = req.query;
