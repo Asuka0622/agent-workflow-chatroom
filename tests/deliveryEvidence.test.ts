@@ -9,7 +9,7 @@ import { joinPiece, startPiece } from '../server/collab.js';
 import { startServer } from '../server/index.js';
 import { loadWorkflow, saveProviders, saveWorkflow } from '../server/store.js';
 import type { WorkflowRun } from '../shared/types.js';
-import { deliveryRevision } from '../shared/deliveryEvidence.js';
+import { deliveryRevision, type RevisionPreview } from '../shared/deliveryEvidence.js';
 
 test('real Git review workflow rejects stale approvals, verifies in isolation, and survives reload', async (t) => {
   const srv = await startServer({ port: 0 });
@@ -21,6 +21,13 @@ test('real Git review workflow rejects stale approvals, verifies in isolation, a
     body: JSON.stringify(body),
   });
   const repo = makeRepo('delivery-review');
+  fs.mkdirSync(path.join(repo, 'site'));
+  fs.writeFileSync(path.join(repo, 'site', 'index.html'), '<!doctype html><h1>Committed preview</h1><script type="module" src="./main.js"></script>');
+  fs.writeFileSync(path.join(repo, 'site', 'main.js'), 'document.title = "Committed revision";');
+  fs.writeFileSync(path.join(repo, '.env'), 'PREVIEW_MUST_NOT_READ=1');
+  if (process.platform !== 'win32') fs.symlinkSync('../.env', path.join(repo, 'site', 'escape.js'));
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'static preview fixture');
   const writeNode = node('implement', 'llm', ['user_requirement'], { providerId: 'writer', codeEdits: true });
   saveProviders([fakeProvider('writer', 'write')]);
   saveWorkflow({ ...loadWorkflow(), nodes: [reqNode(), writeNode, node('review', 'human_gate', ['implement'])], edges: [] });
@@ -36,6 +43,47 @@ test('real Git review workflow rejects stale approvals, verifies in isolation, a
   const run = await waitForRun(() => engine.getRun(id), (r) => r.status === 'completed');
   const revision = deliveryRevision(run)!;
   const route = `/api/runs/${id}`;
+  const readPreview = async (response: Response) => (await response.json() as { preview: RevisionPreview }).preview;
+  const previewAction = (action: string, body: unknown, headers: Record<string, string> = {}) => fetch(
+    base + route + '/delivery-preview/' + action, { method: 'POST', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Rinne-Preview-Action': 'manual', ...headers } });
+  const forbiddenStart = await previewAction('start', { ...revision, entry: 'site/index.html' }, { Origin: 'http://127.0.0.1:9999' });
+  assert.equal(forbiddenStart.status, 403); await forbiddenStart.json();
+  const missingHeader = await method(route + '/delivery-preview/start', { ...revision, entry: 'site/index.html' });
+  assert.equal(missingHeader.status, 403); await missingHeader.json();
+  const invalid = await previewAction('start', { ...revision, entry: '../site/index.html' });
+  assert.equal(invalid.status, 400); await invalid.json();
+  const missing = await previewAction('start', { ...revision, entry: 'missing.html' });
+  assert.equal((await readPreview(missing)).status, 'failed');
+  // Uncommitted local edits must not enter the exact-revision preview.
+  fs.writeFileSync(path.join(repo, 'site', 'index.html'), '<h1>Dirty local edit</h1>');
+  const started = await previewAction('start', { ...revision, entry: 'site/index.html' });
+  assert.equal(started.status, 200);
+  const preview = await readPreview(started);
+  assert.equal(preview.status, 'ready', preview.log);
+  assert.deepEqual(preview.revision, revision);
+  const page = await fetch(preview.url!);
+  assert.match(await page.text(), /Committed preview/);
+  assert.match(page.headers.get('content-security-policy')!, /sandbox allow-scripts;/);
+  assert.match(await (await fetch(preview.url! + 'main.js')).text(), /Committed revision/);
+  assert.equal((await fetch(new URL('/index.html', preview.url!))).status, 404);
+  assert.equal((await fetch(preview.url! + '%2E%2E%2F.env')).status, 404);
+  if (process.platform !== 'win32') assert.equal((await fetch(preview.url! + 'escape.js')).status, 404);
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lenAAAAAASUVORK5CYII=';
+  const bad = await previewAction('screenshot', { ...revision, data: 'data:image/png;base64,c2VjcmV0' });
+  assert.equal(bad.status, 400); await bad.json();
+  const attached = await previewAction('screenshot', { ...revision, data: image });
+  assert.equal(attached.status, 200);
+  const proof = await readPreview(attached);
+  assert.equal(proof.screenshot?.source, 'manual');
+  assert.deepEqual(proof.revision, revision);
+  const staleAttachment = await previewAction('screenshot', { ...revision, commit: 'f'.repeat(40), data: image });
+  assert.equal(staleAttachment.status, 400); await staleAttachment.json();
+  const stopped = await previewAction('stop', {});
+  assert.equal((await readPreview(stopped)).status, 'stopped');
+  await assert.rejects(fetch(preview.url!));
+  assert.equal(git(repo, 'worktree', 'list', '--porcelain').includes('/preview-'), false);
+  git(repo, 'restore', 'site/index.html');
   const noCheck = await method(route + '/delivery/approve', revision);
   assert.equal(noCheck.status, 400);
   await noCheck.json();
@@ -60,9 +108,15 @@ test('real Git review workflow rejects stale approvals, verifies in isolation, a
   await approval.json();
   const restarted = new WorkflowEngine();
   assert.deepEqual(restarted.getRun(id)?.deliveryApproval?.revision, revision);
+  const restartPreview = await previewAction('start', { ...revision, entry: 'site/index.html' });
+  const previous = await readPreview(restartPreview);
+  assert.equal(previous.status, 'ready');
   const w = await startPiece(run, 'new-after-review');
   fs.writeFileSync(path.join(w.cwd, 'new-after-review.txt'), 'late edit');
   await joinPiece(run, await finalizeNodeWorktree(w, 'extra'));
+  const stale = await fetch(base + route + '/delivery-preview');
+  assert.equal((await readPreview(stale)).status, 'stopped');
+  await assert.rejects(fetch(previous.url!));
   await assert.rejects(engine.approveDelivery(id, revision), /版本已变化/);
   await assert.rejects(engine.resolveCollabBranch(id, 'apply', true), /版本已变化/);
   assert.equal(git(repo, 'status', '--porcelain').trim(), '');

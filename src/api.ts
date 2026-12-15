@@ -323,6 +323,16 @@ export const api = {
   setWorkflowPreview: (id: string, url: string) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/preview`, { method: 'PUT', body: JSON.stringify({ url }) }),
 
+  getRevisionPreview: (id: string) =>
+    request<{ preview: import('../shared/deliveryEvidence').RevisionPreview | null }>(
+      `/api/runs/${id}/delivery-preview`, { cache: 'no-store' }),
+
+  revisionPreview: (id: string, action: 'start' | 'stop' | 'screenshot',
+    args: Partial<import('../shared/deliveryEvidence').DeliveryRevision> & { entry?: string; data?: string }) =>
+    request<{ preview: import('../shared/deliveryEvidence').RevisionPreview | null }>(
+      `/api/runs/${id}/delivery-preview/${action}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rinne-Preview-Action': 'manual' }, body: JSON.stringify(args) }),
+
   reviewDelivery: (id: string, action: 'check' | 'approve', revision: import('../shared/deliveryEvidence').DeliveryRevision) =>
     request<{ run: WorkflowRun }>(`/api/runs/${id}/delivery/${action}`, { method: 'POST', body: JSON.stringify(revision) }),
 

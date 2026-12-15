@@ -21,7 +21,8 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:4310',
-        changeOrigin: true,
+        // Preserve the browser-facing origin for manual preview request validation.
+        changeOrigin: false,
       },
       '/mcp': {
         target: 'http://127.0.0.1:4310',

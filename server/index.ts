@@ -42,6 +42,7 @@ import {
   resolveCommandPath,
 } from './cliRunner.js';
 import { engine } from './engine.js';
+import { RevisionPreviewManager } from './revisionPreview.js';
 import { MCP_TOOLS, handleMcpJsonRpc, type JsonRpcRequest } from './mcpServer.js';
 import { isMcpAuthorized, mcpToken, MCP_AUTH_HINT } from './mcpAuth.js';
 import { browserEvents, browserStatus, handleBrowserRpc, setBrowserEndpoint, setBrowserPaused } from './sharedBrowser.js';
@@ -105,10 +106,11 @@ export interface StartedServer {
   close: () => Promise<void>;
 }
 
-export function createApp(options?: { distDir?: string; portHint?: number; host?: string }) {
+export function createApp(options?: { distDir?: string; portHint?: number; host?: string; previews?: RevisionPreviewManager }) {
   const app = express();
   app.disable('x-powered-by');
   const host = options?.host || '127.0.0.1';
+  const previews = options?.previews ?? new RevisionPreviewManager();
 
   const statusOf = (err: unknown, fallback = 400) => errorStatus(err, fallback);
 
@@ -1658,6 +1660,34 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
+  app.get('/api/runs/:id/delivery-preview', async (req, res) => {
+    const origin = req.get('origin');
+    if (origin && origin !== 'http://' + req.get('host')) throw new HttpError('预览状态仅供本机面板读取', 403);
+    const run = engine.getRun(req.params.id);
+    if (!run) throw new HttpError('未找到运行', 404);
+    res.set('Cache-Control', 'no-store').json({ preview: await previews.status(run) });
+  });
+  app.post('/api/runs/:id/delivery-preview/:action', async (req, res) => {
+    const origin = req.get('origin');
+    if ((origin && origin !== 'http://' + req.get('host')) ||
+        !req.is('application/json') || req.get('x-rinne-preview-action') !== 'manual') {
+      throw new HttpError('此操作必须由本机 RINNE 预览面板发起', 403);
+    }
+    const { id, action } = req.params;
+    const run = engine.getRun(id);
+    if (!run) throw new HttpError('未找到运行', 404);
+    if (action === 'stop') { res.json({ preview: await previews.stop(id) }); return; }
+    const { branch, base, commit, entry, data } = req.body ?? {};
+    if (typeof branch !== 'string' || typeof base !== 'string' || typeof commit !== 'string' ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) {
+      throw new HttpError('缺少有效的交付版本');
+    }
+    const revision = { branch, base, commit };
+    if (action === 'start' && typeof entry === 'string') { res.json({ preview: await previews.start(run, revision, entry.trim()) }); return; }
+    if (action === 'screenshot' && typeof data === 'string') { res.json({ preview: await previews.attach(run, revision, data) }); return; }
+    throw new HttpError('无效的预览操作');
+  });
+
   app.post('/api/runs/:id/delivery/:action', async (req, res) => {
     try {
       const { action, id } = req.params;
@@ -2445,7 +2475,8 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
   }
   const host = options.host || '127.0.0.1';
   const requestedPort = options.port ?? Number(process.env.PORT || 4310);
-  const app = createApp({ distDir: options.distDir, portHint: requestedPort, host });
+  const previews = new RevisionPreviewManager();
+  const app = createApp({ distDir: options.distDir, portHint: requestedPort, host, previews });
 
   return new Promise((resolve, reject) => {
     startAssistantLoop(() => engine.listRuns());
@@ -2483,11 +2514,13 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
         port: actualPort,
         host,
         server,
-        close: () =>
-          new Promise<void>((res) => {
+        close: async () => {
+          await previews.stop();
+          return new Promise<void>((res) => {
             workbenchScheduler.stop();
             server.close(() => res());
-          }),
+          });
+        },
       });
     });
 

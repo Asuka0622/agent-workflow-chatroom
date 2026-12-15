@@ -31,3 +31,13 @@ export function deliveryRevision(run: WorkflowRun): DeliveryRevision | undefined
 export function sameDelivery(a?: DeliveryRevision, b?: DeliveryRevision): boolean {
   return Boolean(a && b && a.branch === b.branch && a.base === b.base && a.commit === b.commit);
 }
+
+export interface RevisionPreview {
+  entry: string;
+  revision: DeliveryRevision;
+  status: 'starting' | 'ready' | 'failed' | 'stopped';
+  log: string;
+  url?: string;
+  readyAt?: string;
+  screenshot?: { source: 'manual'; data: string; capturedAt: string };
+}

@@ -4918,7 +4918,7 @@ export const App: React.FC = () => {
         {/* Floating Pill Composer (Claude / Codex / Antigravity signature!) */}
         <footer className="studio-composer-dock">
           {activeRun?.workflow && activeRun.requirement && (
-            <WorkflowRunCard key={activeRun.id} run={activeRun} onRun={setActiveRun} onRetry={handleRerunFromNode} />
+            <WorkflowRunCard key={activeRun.id} run={activeRun} onRetry={handleRerunFromNode} />
           )}
           {activeRun?.collab?.status === 'active' && activeRun.collab.filesChanged > 0 && (
             <CollabBar key={activeRun.id} run={activeRun} collab={activeRun.collab} onRun={setActiveRun} />
