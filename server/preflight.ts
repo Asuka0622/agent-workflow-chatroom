@@ -57,6 +57,10 @@ async function checkMember(
   const agent = agentHub.getAgent(memberId);
   if (agent) {
     const name = agent.name;
+    if (/^(doubao|deepseek)-web-/.test(memberId)) {
+      return { ...base,name,kind:'agent',level:agent.online?'ok':'error',
+        summary:agent.online?'网页扩展已连接，仅支持群聊文本':'网页未连接，请右键成员打开网页版' };
+    }
     if (!agent.online) {
       return { ...base, name, kind: 'agent', level: 'error', issue: 'agent_offline', summary: '外部成员离线：它那边没有连着聊天室' };
     }

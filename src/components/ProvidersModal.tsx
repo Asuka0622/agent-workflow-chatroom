@@ -8,7 +8,7 @@ import {
   EyeOff,
   KeyRound,
   PlugZap,
-  Plus,
+
   RefreshCw,
   Save,
   Terminal,
@@ -163,7 +163,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
         steps: [
           '点击下方「终端运行」先安装 Claude Code CLI（需本机已装 Node.js / npm）。',
           '点击登录行的「终端运行」，在弹出的窗口中按提示打开浏览器完成 Claude Pro / Max 授权。',
-          '授权完成后回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
+          '授权完成后点「刷新状态」，看到「已找到 claude」后点「测一下」确认能回复，再点底部保存。',
           '登录后点击「选择 Claude Code 模型」，勾选要入群的模型，再按模型名 @。',
         ],
       };
@@ -187,7 +187,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
           ? [
               '点击下方安装行的「终端运行」安装官方 Antigravity CLI（agy，默认安装到 %LOCALAPPDATA%\\agy\\bin）。',
               '点击登录行的「终端运行」启动 agy，用个人 Google / Antigravity 账号完成浏览器授权登录（运行 agy models 可查看模型名）。',
-              '授权完成后回到这里点「刷新状态」，变为绿色「CLI 已就绪」后点底部保存（无需重启应用）。',
+              '授权完成后点「刷新状态」，看到「已找到 agy」后点底部保存（无需重启应用）。',
             ]
           : [
               'Google 已停用旧版 gemini CLI 的个人账号登录，建议改用官方 Antigravity CLI（把命令改为 agy、参数改为 -p --output-format text）。',
@@ -211,7 +211,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
         steps: [
           '点「安装」行的「终端运行」安装 Codex 命令行（需要本机有 Node.js / npm）。',
           '点「登录」行的「终端运行」，用 ChatGPT 账号（Plus / Pro / Team 等）授权；在终端输入 codex login status，看到 Logged in 就是登录好了。',
-          '回到这里点「刷新状态」，看到绿色「CLI 已就绪」后点「测一下」确认能回复，再点底部保存。',
+          '回到这里点「刷新状态」，看到「已找到 codex」后点「测一下」确认能回复，再点底部保存。',
           '登录后点「选择 Codex 模型」，勾选你需要的模型。保存后可在输入框里按模型名 @。',
         ],
       };
@@ -237,7 +237,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '把下面「CLI 命令名」和「CLI 参数」改成你本机工具的无头调用方式（支持从 stdin 读取提示词）。',
         '先在本机终端确认该命令可直接输出文本，再点右上角「刷新状态」检测命令是否在 PATH 中。',
-        '如果用的是网页版/桌面聊天窗口（如豆包、Cursor、WorkBuddy），建议点顶部「去邀请模型入群」更省事。',
+        '如果用的是网页版/桌面聊天窗口（如豆包、Cursor、WorkBuddy），建议点顶部「邀请 AI 窗口」更省事。',
       ],
     };
   }
@@ -320,6 +320,7 @@ const CONNECTION_LABELS: Record<ProviderConnectionType, string> = {
 const API_PRESETS: Array<{
   label: string;
   labelEn: string;
+  cli?: boolean;
   create: () => ProviderConfig;
 }> = [
   {
@@ -438,6 +439,7 @@ const API_PRESETS: Array<{
     }),
   },
   {
+    cli: true,
     label: '+ Antigravity CLI (agy)',
     labelEn: '+ Antigravity CLI (agy)',
     create: () => ({
@@ -460,6 +462,7 @@ const API_PRESETS: Array<{
     }),
   },
   {
+    cli: true,
     label: '+ 订阅制 CLI',
     labelEn: '+ Local CLI',
     create: () => ({
@@ -498,9 +501,32 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
       connectionType: p.connectionType || 'cli',
     })),
   );
+  const initial = React.useRef(draft);
+  const dirty = draft !== initial.current && JSON.stringify(draft) !== JSON.stringify(initial.current);
+  const [route, setRoute] = useState<'cli' | 'api'>('cli');
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [leave, setLeave] = useState<(() => void) | null>(null);
+  const [saveError, setSaveError] = useState(false);
+  const pendingCard = React.useRef<string | null>(null);
+  const card = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (expanded && expanded === pendingCard.current && card.current) {
+      card.current.focus({ preventScroll: true });
+      card.current.scrollIntoView({ block: 'start' });
+      pendingCard.current = null;
+    }
+  }, [expanded]);
   const [health, setHealth] = useState<ProviderHealth[]>([]);
-  const [checking, setChecking] = useState(false);
+  const [localClis, setLocalClis] = useState<Record<string, string>>({});
+  const [checking, setChecking] = useState(true);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const checkId = React.useRef(0);
   const [saving, setSaving] = useState(false);
+  const requestLeave = (action: () => void) => {
+    if (saving) return;
+    if (dirty) setLeave(() => action);
+    else action();
+  };
   const [copiedKey, setCopiedKey] = useState('');
   const [copyOpenTerminal, setCopyOpenTerminal] = useState<boolean>(() => {
     try {
@@ -517,12 +543,21 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   >({});
 
   const runHealthCheck = async () => {
+    const id = ++checkId.current;
     setChecking(true);
+    setCheckFailed(false);
     try {
-      const res = await api.checkProviders();
+      const res = await api.checkProviders(true);
+      if (id !== checkId.current) return;
       setHealth(res.health);
+      setLocalClis(res.localClis ?? {});
+    } catch {
+      if (id !== checkId.current) return;
+      setHealth([]);
+      setLocalClis({});
+      setCheckFailed(true);
     } finally {
-      setChecking(false);
+      if (id === checkId.current) setChecking(false);
     }
   };
 
@@ -572,7 +607,10 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   };
 
   const addPreset = (creator: () => ProviderConfig) => {
-    setDraft((prev) => [creator(), ...prev]);
+    const added = creator();
+    pendingCard.current = added.id;
+    setExpanded(added.id);
+    setDraft(prev => [added, ...prev]);
   };
 
   const removeProvider = (idx: number) => {
@@ -676,101 +714,79 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   };
 
   const handleSave = async () => {
+    setSaveError(false);
     setSaving(true);
     try {
       const res = await api.saveProviders(draft);
       onSaved(res.providers);
       onClose();
+    } catch {
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
   };
 
-  const gitHealth = healthMap.get('git');
-  const ghHealth = healthMap.get('gh');
+  const detected = CLI_MODEL_SOURCES.filter((source) => localClis[source.id]);
+  const renderStatus = (h: ProviderHealth | undefined, label: string) => {
+    if (checking || !h || h.lookupFailed) {
+      const status = checking ? tr('检测中…', 'Checking…')
+        : checkFailed || h?.lookupFailed ? tr('检测失败', 'Check failed')
+        : tr('保存后检测', 'Save to check');
+      return <span className="health-pill">{label} · {status}</span>;
+    }
+    return (
+      <span className={`health-pill ${h.installed ? 'ok' : 'miss'}`} title={[h.resolvedPath, h.version].filter(Boolean).join('\n')}>
+        {h.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+        {h.installed ? tr(`已找到 ${label}`, `${label} found`) : tr(`未检测到 ${label}`, `${label} not found`)}
+      </span>
+    );
+  };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal modal-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={() => requestLeave(onClose)}>
+      <div className="modal modal-xl pool-panel" role="dialog" aria-modal="true" aria-labelledby="pool-title"
+        onClick={e => e.stopPropagation()} onKeyDown={e => {
+          if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return;
+          e.stopPropagation();
+          if (leave) setLeave(null);
+          else requestLeave(onClose);
+        }}>
         <div className="modal-header">
-          <div>
-            <h2>{tr('模型池配置（支持订阅制 CLI / API 直连）', 'Model Pool (Subscription CLI / Direct API)')}</h2>
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 3 }}>
-              {tr(
-                '每个模型可自由切换「订阅制本地 CLI」或「API 直连（OpenAI 兼容 / Anthropic / Gemini）」，所有密钥仅保存在本机。',
-                'Switch any model between Local Subscription CLI and Direct API (OpenAI-compat / Anthropic / Gemini). Keys stay local.',
-              )}
-              {onOpenRules && (
-                <button type="button" className="guide-inline-link" onClick={onOpenRules}>
-                  {tr('各平台的订阅 / API 使用规则 →', 'Each platform’s rules for subscriptions / APIs →')}
-                </button>
-              )}
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button className="btn btn-sm" onClick={runHealthCheck} disabled={checking}>
-              <RefreshCw size={13} className={checking ? 'spin' : ''} />
-              {checking ? tr('检测中...', 'Checking...') : tr('检测环境', 'Check Env')}
-            </button>
-            <button className="btn btn-sm" onClick={onClose}>
-              <X size={15} />
-            </button>
-          </div>
+          <h2 id="pool-title">{tr('模型池', 'Model pool')}</h2>
+          <button className="btn btn-sm" onClick={runHealthCheck} disabled={checking}>
+            <RefreshCw size={13} className={checking ? 'spin' : ''} />
+            {checking ? tr('检测中…', 'Checking…') : tr('检测环境', 'Check environment')}
+          </button>
+          <button autoFocus className="btn btn-sm" aria-label={tr('关闭', 'Close')} onClick={() => requestLeave(onClose)}><X size={15} /></button>
         </div>
-
         <div className="modal-body">
+          <div className="pool-routes">
+            <button aria-pressed={route === 'cli'} onClick={() => setRoute('cli')}>{tr('本机 CLI', 'Local CLI')}</button>
+            <button aria-pressed={route === 'api'} onClick={() => setRoute('api')}>{tr('API 直连', 'Direct API')}</button>
+            {onOpenInvite && <button onClick={() => requestLeave(onOpenInvite)}>{tr('邀请 AI 窗口', 'Invite AI')} <ArrowRight size={13}/></button>}
+          </div>
+          {route === 'cli' ? <>
+          <div role={checkFailed ? 'alert' : 'status'} style={{ fontSize: 13, marginBottom: 10 }}>
+            {checking ? tr('正在检测本机命令…', 'Checking local commands…')
+              : checkFailed ? tr('环境检测失败，请确认本地服务正在运行后重试。', 'Environment check failed. Check the local server and retry.')
+              : detected.length ? tr(`本机已找到 ${detected.length} 个模型命令，登录状态需单独验证。`, `Found ${detected.length} local model commands. Sign-in is checked separately.`)
+              : tr('未在本机搜索路径中找到支持的模型命令。', 'No supported model commands found on the local search path.')}
+          </div>
           {onOpenModels && (
             <div className="model-picker-sources" aria-label={tr('模型入群入口', 'Model entry points')}>
-              {[...CLI_MODEL_SOURCES, ...configuredModelPickerSources(providers)].map((source) => (
-                <button type="button" key={source.id} className="btn btn-sm" onClick={() => onOpenModels(source)}>
-                  <UserPlus size={13} /> {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
+              {[...detected, ...CLI_MODEL_SOURCES.filter(source => !localClis[source.id])].map((source) => (
+                <button type="button" key={source.id} className="btn btn-sm" title={localClis[source.id]} onClick={() => requestLeave(() => onOpenModels(source))}>
+                  {localClis[source.id]
+                    ? <CheckCircle2 size={14} color="#16a34a" aria-label={tr('已找到本机命令', 'Command found')} />
+                    : <UserPlus size={13} />}
+                  {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
                 </button>
               ))}
             </div>
           )}
-          {/* 3-Way Onboarding & Shortcut Banner */}
-          <div className="providers-onboarding-strip">
-            <div className="providers-onboarding-copy">
-              <strong>{tr('不知道选哪种？3 秒选对接入方式：', 'Not sure which to pick? 3-second guide:')}</strong>
-              <span>
-                {tr(
-                  '① 已有豆包 / DeepSeek / Cursor / Antigravity 等现成 AI 窗口 → 直接「邀请入群」免配 Key；② 有官方订阅 → 下面 CLI 点「终端运行」两步装好登录；③ 有 API Key → 点下方快捷模板，点「去获取 Key」粘贴测通即可。',
-                  '① Existing AI window (Cursor / Antigravity / WorkBuddy / Doubao) → use "Invite Agent" (no key needed); ② Subscription CLI → click "Run in Terminal" below to install & sign in; ③ API Key → pick a preset below, paste your key, and test.',
-                )}
-              </span>
-            </div>
-            {onOpenInvite && (
-              <button
-                type="button"
-                className="btn btn-ink btn-sm"
-                style={{ flexShrink: 0 }}
-                onClick={onOpenInvite}
-              >
-                <UserPlus size={12} />
-                <span>{tr('去「邀请模型入群」', 'Invite Agent')}</span>
-                <ArrowRight size={12} />
-              </button>
-            )}
-          </div>
-
-          {/* Quick-Add Preset Strip */}
-          <div className="quick-add-bar">
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Plus size={13} />
-              {tr('快速接入其他模型：', 'Quick Add Model:')}
-            </span>
-            {API_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                className="preset-chip active-chip"
-                onClick={() => addPreset(preset.create)}
-              >
-                {isEn ? preset.labelEn : preset.label}
-              </button>
-            ))}
-          </div>
-
+          <details className="pool-tools">
+            <summary>{tr('本机工具与终端设置', 'Local tools and terminal settings')}</summary>
           <div
             style={{
               display: 'flex',
@@ -780,22 +796,16 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
               justifyContent: 'space-between',
               marginBottom: 14,
               padding: '8px 12px',
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
               borderRadius: 10,
               fontSize: 12,
             }}
           >
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
               <strong>{tr('本机工具：', 'Local Tools:')}</strong>
-              <span className={`health-pill ${gitHealth?.installed ? 'ok' : 'miss'}`}>
-                {gitHealth?.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                git {gitHealth?.installed ? tr('已安装', 'Ready') : tr('未安装', 'Missing')}
-              </span>
-              <span className={`health-pill ${ghHealth?.installed ? 'ok' : 'miss'}`}>
-                {ghHealth?.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                gh{tr('（可选）', ' (opt)')} {ghHealth?.installed ? tr('已安装', 'Ready') : tr('未安装', 'Missing')}
-              </span>
+              {renderStatus(healthMap.get('git'), 'git')}
+              {renderStatus(healthMap.get('gh'), tr('gh（可选）', 'gh (optional)'))}
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -826,10 +836,29 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             </div>
           </div>
 
+          </details>
+          </> : <>
+            <p className="pool-hint">{tr('选择模板后填写地址、模型名和密钥。密钥保存在本机，填写完成后可测试连接。', 'Choose a preset and enter the endpoint, model and key. Keys are stored locally. Test the connection when ready.')}</p>
+            {onOpenModels && configuredModelPickerSources(providers).map(source =>
+              <button key={source.id} className="btn btn-sm" onClick={() => requestLeave(() => onOpenModels(source))}>
+                {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
+              </button>)}
+          </>}
+          <div className="pool-presets">
+            {API_PRESETS.filter(preset => Boolean(preset.cli) === (route === 'cli')).map(preset =>
+              <button key={preset.label} className="btn btn-sm" onClick={() => addPreset(preset.create)}>
+                {isEn ? preset.labelEn : preset.label}
+              </button>)}
+          </div>
+          <div className="pool-caption">
+            <strong>{tr('模型配置', 'Configurations')} · {draft.length}</strong>
+            {onOpenRules && <button className="guide-inline-link" onClick={onOpenRules}>{tr('订阅与 API 规则', 'Subscription and API rules')}</button>}
+          </div>
           {draft.map((p, idx) => {
             const connType: ProviderConnectionType = p.connectionType || 'cli';
             const isApi = connType !== 'cli';
-            const h = healthMap.get(p.id);
+            const saved = healthMap.get(p.id);
+            const h = saved?.command === p.command ? saved : undefined;
             const testState = testResults[p.id];
             const isLocalApi = p.connectionType === 'openai_api' && isLoopbackApi(p.apiBaseUrl);
             const apiReady = isApi && Boolean((p.apiKey?.trim() || isLocalApi) && p.model?.trim());
@@ -845,7 +874,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
               : CONNECTION_LABELS;
 
             return (
-              <div key={p.id} className="provider-card">
+              <div key={p.id} className="provider-card" tabIndex={-1} ref={expanded === p.id ? card : undefined}>
                 <div className="provider-card-head">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span
@@ -865,7 +894,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                           {connLabelMap[connType]}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         {p.subscriptionHint}
                       </div>
                     </div>
@@ -873,22 +902,25 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     {isApi ? (
-                      <span className={`health-pill ${apiReady ? 'ok' : 'miss'}`}>
-                        {apiReady ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                        {apiReady
-                          ? tr(`API 已填 (${p.model})`, `API Ready (${p.model})`)
-                          : tr('待填 API Key / 模型名', 'API Key / Model Needed')}
+                      <span className="health-pill">
+                        {apiReady ? tr('信息已填', 'Fields filled') : isLocalApi || p.apiKey?.trim()
+                          ? tr('待填模型名', 'Model needed') : tr('待填密钥', 'Key needed')}
                       </span>
-                    ) : (
-                      <span className={`health-pill ${h?.installed ? 'ok' : 'miss'}`}>
-                        {h?.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                        {h?.installed
-                          ? tr('CLI 已就绪', 'CLI Ready')
-                          : tr(`未检测到 ${p.command}`, `${p.command} not found`)}
+                    ) : renderStatus(h, p.command)}
+                    {!isApi && h?.command === 'agy' && !h.installed && localClis['gemini-cli'] && (
+                      <span className="health-pill ok" title={localClis['gemini-cli']}>
+                        {tr('已找到 Gemini CLI，可在上方选择模型', 'Gemini CLI found. Choose models above.')}
                       </span>
                     )}
 
-                    {draft.length > 1 && (
+                    <button className="btn btn-sm" aria-expanded={expanded === p.id}
+                      onClick={() => {
+                        pendingCard.current = expanded === p.id ? null : p.id;
+                        setExpanded(pendingCard.current);
+                      }}>
+                      {expanded === p.id ? tr('收起', 'Collapse') : tr('配置', 'Configure')}
+                    </button>
+                    {expanded === p.id && draft.length > 1 && (
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -901,6 +933,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                   </div>
                 </div>
 
+                {expanded === p.id && <>
                 {/* Common row: Display Name + Relay + Connection Mode */}
                 <div className="grid-2" style={{ marginTop: 10 }}>
                   <div className="field" style={{ marginBottom: 8 }}>
@@ -1357,19 +1390,27 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                     </div>
                   </>
                 )}
+                </>}
               </div>
             );
           })}
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>
+          {leave ? <>
+            <span role="alert">{tr('要放弃未保存的修改吗？', 'Discard unsaved changes?')}</span>
+            <button autoFocus className="btn btn-primary" onClick={() => setLeave(null)}>{tr('继续编辑', 'Keep editing')}</button>
+            <button className="btn" onClick={leave}>{tr('放弃修改', 'Discard changes')}</button>
+          </> : <>
+          {saveError && <span role="alert">{tr('保存失败，请重试', 'Save failed. Try again.')}</span>}
+          <button className="btn" onClick={() => requestLeave(onClose)} disabled={saving}>
             {tr('取消', 'Cancel')}
           </button>
           <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
             <Save size={14} />
             {saving ? tr('保存中...', 'Saving...') : tr('保存模型池', 'Save Model Pool')}
           </button>
+          </>}
         </div>
       </div>
     </div>

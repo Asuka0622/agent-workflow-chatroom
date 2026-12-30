@@ -90,7 +90,7 @@ export function diagnoseMessageError(content: string): ErrorDiagnosis {
       reason: '系统未能找到对应模型的本地命令行工具。',
       steps: [
         '打开左下角「模型池」查看该模型的安装命令与登录命令，或在终端执行 `claude --version` / `gemini --version` 核实。',
-        '也可改用「邀请模型入群」接入外部 Agent，或填写 API Key 走直连模式。',
+        '也可改用「添加成员」接入外部 Agent，或填写 API Key 走直连模式。',
       ],
       suggestProviders: true,
     };
@@ -110,7 +110,7 @@ export function diagnoseMessageError(content: string): ErrorDiagnosis {
     title: '执行异常排障建议',
     reason: '模型返回了错误或执行未能正常结束。',
     steps: [
-      '展开上方「执行过程」查看具体报错日志。',
+      '点击消息时间旁的箭头，查看执行详情和报错日志。',
       '外部接入模型请确认其已挂起 `chatroom wait` 保活待命；本地 CLI/API 模型请点左下角「模型池」测试连接。',
     ],
     suggestStandby: true,
@@ -281,6 +281,15 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
             ) : (
               <div className="diag-agent-list">
                 {agents.map((a) => {
+                if (/^(doubao|deepseek)-web-/.test(a.id)) return (
+                  <div className="diag-agent-row" key={a.id}>
+                    <div className="diag-agent-info"><strong>{a.name}</strong>
+                      <div className="diag-agent-sub">{a.online
+                        ? tr('浏览器扩展已连接。若等待过久，请打开网页检查登录或真人验证。','Extension connected. Check the page for sign-in or verification.')
+                        : tr('网页未连接。右键成员打开网页版。','Right-click the member to reopen web chat.')}</div>
+                    </div>
+                  </div>
+                );
                   const isCli = a.trigger?.type === 'cli';
                   const isListening = Boolean(a.listening);
                   const needsStandby = a.online && !isCli && !isListening;

@@ -24,7 +24,7 @@ export function hasMention(text: string, name: string): boolean {
   return mentionPositions(text, name).length > 0;
 }
 
-function mentionPositions(text: string, name: string): number[] {
+export function mentionPositions(text: string, name: string): number[] {
   const hay = text.toLowerCase();
   const needle = `@${name.toLowerCase()}`;
   const found: number[] = [];

@@ -1,0 +1,102 @@
+.thinking-orb {
+  display: inline-block;
+  vertical-align: middle;
+  flex: none;
+  color: var(--text, #f5f6f7);
+}
+.run-current {
+  stroke: #e7f4ff;
+  stroke-width: 2.5;
+  stroke-dasharray: 13 117;
+  animation: run-flow 1.85s linear infinite;
+}
+@keyframes run-flow {
+  from { stroke-dashoffset: 13; }
+  to { stroke-dashoffset: -117; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-current { display: none; animation: none; }
+}
+.cc-node .cc-status-pill.is-next { color: var(--node-live); }
+.cc-flow-wrap .cc-node .cc-handle:is(.cc-handle-top,.cc-handle-bottom):not(:hover,.connectingfrom,.connectingto) {
+  background: var(--node-state) !important;
+  border-color: var(--node-surface) !important;
+  box-shadow: none;
+}
+
+/* Keep the measured card box and ports stable across the zoom threshold. */
+.cc-node.cc-overview { position: relative; }
+.cc-node.cc-overview > :not(.cc-route-summary,.cc-handle) { visibility: hidden; }
+.cc-route-summary {
+  position: absolute;
+  inset: 0 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.cc-route-summary strong {
+  text-wrap: balance;
+  font-size: 31px;
+  line-height: 1.15;
+  font-weight: 650;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.cc-route-summary span {
+  font-size: 27px;
+  line-height: 1.15;
+  color: var(--node-state);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-route-summary .is-next { color: var(--node-live); }
+.cc-flow-wrap:has(.cc-overview) .react-flow__edge:not(.selected) .react-flow__edge-path { vector-effect: non-scaling-stroke; stroke-width: 1.5px !important; }
+
+.cc-node button.cc-route-summary {
+  appearance:none; border:0; padding:0; background:transparent; color:inherit;
+  font-family:inherit; align-items:center; cursor:zoom-in;
+}
+.cc-node.cc-overview:is(.status-waiting_approval,.status-running,.status-failed) {
+  outline:4px solid var(--node-state); outline-offset:-2px;
+}
+.cc-node.cc-overview:has(.cc-route-summary:is(:hover,:focus-visible)) {
+  outline:4px solid var(--node-live); outline-offset:3px;
+}
+.cc-flow-wrap .cc-zoom-btn[aria-pressed=true] { color:var(--bg-elevated); background:var(--text); }
+.cc-flow-wrap.cc-pan :is(.react-flow__node,.react-flow__edge,.react-flow__edgelabel-renderer),
+.cc-flow-wrap.cc-pan :is(.react-flow__node,.react-flow__edge,.react-flow__edgelabel-renderer) * {
+  pointer-events:none !important;
+}
+.cc-flow-wrap.cc-pan .react-flow__pane { cursor:grab; }
+.cc-flow-wrap.cc-pan .react-flow__pane:active { cursor:grabbing; }
+
+/* Leave React Flow's centering transform intact and enlarge only the hit area. */
+.cc-flow-wrap .cc-node .cc-handle::after {
+  content: ""; position: absolute; inset: -7px; border-radius: 50%;
+}
+.cc-flow-wrap .cc-node .cc-handle { transition: box-shadow 120ms ease, background 120ms ease; }
+.cc-flow-wrap .cc-node .cc-handle:is(:hover,.connectingfrom,.connectingto) {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--node-live) 24%, transparent);
+}
+.cc-flow-wrap .react-flow__node.dragging .cc-node {
+  outline: 2px solid var(--node-live); outline-offset: 2px; cursor: grabbing;
+}
+.cc-link-notice {
+  position:absolute; z-index:20; bottom:112px; left:50%; transform:translateX(-50%);
+  pointer-events:none; padding:8px 14px; max-width:90%; width:max-content;
+  background:var(--bg-elevated); color:var(--text); border:1px solid var(--border);
+  border-radius:10px; font-size:13px; box-shadow:0 4px 16px #0002;
+}
+
+.cc-flow-wrap .cc-alignment {
+  position:absolute; inset:0; width:1px; height:1px; overflow:visible;
+  pointer-events:none; stroke:#2874dc; stroke-width:1.2; opacity:.86;
+}
+html[data-theme="dark"] .cc-flow-wrap .cc-alignment { stroke:#8bbdff; }

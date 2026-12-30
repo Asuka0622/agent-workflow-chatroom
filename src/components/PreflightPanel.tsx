@@ -126,7 +126,7 @@ export const PreflightPanel: React.FC<Props> = ({
   };
 
   const renderMemberCmdDrawer = (m: PreflightMember, drawerKey: string) => {
-    if (openCmdKey !== drawerKey) return null;
+    if (/^(doubao|deepseek)-web-/.test(m.memberId) || openCmdKey !== drawerKey) return null;
     const isBridge = isBridgeIssue(m);
     const fullPrompt = isBridge
       ? buildFileBridgePrompt(m.memberId, m.name)
@@ -199,6 +199,7 @@ export const PreflightPanel: React.FC<Props> = ({
   };
 
   const renderMemberQuickBtns = (m: PreflightMember, scopePrefix: string) => {
+    if (/^(doubao|deepseek)-web-/.test(m.memberId)) return null;
     const drawerKey = `${scopePrefix}_${m.key}`;
     if (isStandbyIssue(m)) {
       const prompt = buildStandbyPrompt(m.memberId);

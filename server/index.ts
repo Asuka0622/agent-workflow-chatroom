@@ -1,4 +1,7 @@
+import { desktopBlock } from '../shared/desktopBlock.js';
 import cors from 'cors';
+import { desktopStatus, recoverDesktop } from './doubaoDesktop.js';
+import { mountDoubao } from './doubao.js';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { standbyCommand, standbyResponse, STANDBY_HEARTBEAT_SECONDS } from '../shared/standby.js';
@@ -39,12 +42,50 @@ import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
   autoDetectCliTriggerForModel,
   checkAllEnvironment,
+  discoverLocalClis,
   resolveCommandPath,
 } from './cliRunner.js';
 import { engine } from './engine.js';
 import { MCP_TOOLS, handleMcpJsonRpc, type JsonRpcRequest } from './mcpServer.js';
 import { isMcpAuthorized, mcpToken, MCP_AUTH_HINT } from './mcpAuth.js';
 import { browserEvents, browserStatus, handleBrowserRpc, setBrowserEndpoint, setBrowserPaused } from './sharedBrowser.js';
+import {
+  addDesktopAnnotation,
+  approveDesktopAction,
+  clearDesktopAnnotations,
+  desktopEvents,
+  desktopPilotStatus,
+  getDesktopMode,
+  handleDesktopRpc,
+  runDirectDesktopScreenshot,
+  runDirectDesktopUiTree,
+  runDirectDesktopWindows,
+  setDesktopEndpoint,
+  setDesktopMode,
+  setDesktopPaused,
+  type DesktopPilotMode,
+} from './desktopPilot.js';
+import {
+  detectVoiceCapabilities,
+  getVoiceSettings,
+  showNumberedDesktopControls,
+  transcribeVoiceWav,
+  updateVoiceSettings,
+  type VoiceSettings,
+} from './voiceEngine.js';
+import {
+  cancelOllamaSetup,
+  getOllamaSetupProgress,
+  getSkydiveRunState,
+  probeOllama,
+  publicSkydiveConfig,
+  RECOMMENDED_SMALL_MODELS,
+  runSkydiveTurn,
+  saveSkydiveConfig,
+  startOllamaQuickSetup,
+  stopSkydiveTurn,
+  type SkydiveSmallModelConfig,
+} from './skydiveAgent.js';
 import {
   deleteRun,
   getUploadsDir,
@@ -172,6 +213,35 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.use(cors({ origin: /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/ }));
   app.use(express.json({ limit: '25mb' }));
 
+  for (const site of ['doubao','deepseek'] as const) mountDoubao(app, agentHub, id => isSafeRunId(id) && !!engine.getRun(id),
+    options?.distDir || path.resolve(process.cwd(), 'dist'), site);
+
+  app.get('/api/doubao-desktop/status', async (_req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    res.json(await desktopStatus());
+  });
+
+  app.post(['/api/doubao-desktop/models','/api/doubao-desktop/restore','/api/doubao-desktop/launch'], async (req,res)=>{
+    const origin=req.get('origin');
+    if (!req.is('application/json') || req.get('X-Relay-UI')!=='1' ||
+        (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+      res.sendStatus(403); return;
+    }
+    const agent=agentHub.getAgent('doubao-desktop-local');
+    if(!agent?.online || agent.busy) {
+      res.status(409).json({error:'桌面成员离线或正在处理任务'}); return;
+    }
+    if(req.path.endsWith('/models')){
+      res.json(await desktopStatus(true,req.body?.otherOnly!==false));
+      return;
+    }
+    try {
+      res.json(await recoverDesktop(req.path.endsWith('/restore')?'restore':'launch'));
+    } catch(err) {
+      res.status(409).json({error:err instanceof Error?err.message:'无法恢复豆包'});
+    }
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -264,6 +334,317 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       browserEvents.off('activity', onActivity);
       browserEvents.off('paused', onPaused);
     });
+  });
+
+  // ===== Skydive-style Local Desktop Pilot: authenticated MCP endpoint + live REST/SSE controls =====
+  app.post('/mcp/desktop', async (req, res) => {
+    if (!isMcpAuthorized(req)) {
+      refuseMcp(req, res, req.body);
+      return;
+    }
+    const actor = String(req.query.member || '成员').slice(0, 40);
+    const body = req.body;
+    try {
+      if (Array.isArray(body)) {
+        const results = [];
+        for (const item of body) {
+          const out = await handleDesktopRpc(item as JsonRpcRequest, actor);
+          if (out) results.push(out);
+        }
+        if (results.length === 0) res.status(202).end();
+        else res.json(results);
+        return;
+      }
+      const out = await handleDesktopRpc((body || {}) as JsonRpcRequest, actor);
+      if (!out) res.status(202).end();
+      else res.json(out);
+    } catch (err) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: (body as JsonRpcRequest | undefined)?.id ?? null,
+        error: { code: -32603, message: publicErrorMessage(err) },
+      });
+    }
+  });
+
+  app.get('/api/desktop/status', (_req, res) => {
+    res.json(desktopPilotStatus());
+  });
+
+  app.post('/api/desktop/mode', (req, res) => {
+    const raw = (req.body as { mode?: unknown } | undefined)?.mode;
+    if (raw !== 'off' && raw !== 'guide' && raw !== 'assist' && raw !== 'auto') {
+      res.status(400).json({ error: '无效模式，仅支持 off / guide / assist / auto' });
+      return;
+    }
+    setDesktopMode(raw as DesktopPilotMode);
+    res.json(desktopPilotStatus());
+  });
+
+  app.post('/api/desktop/pause', (req, res) => {
+    const body = req.body as { paused?: boolean; reason?: string } | undefined;
+    setDesktopPaused(Boolean(body?.paused), typeof body?.reason === 'string' ? body.reason : undefined);
+    res.json(desktopPilotStatus());
+  });
+
+  app.post('/api/desktop/approve/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const body = req.body as { approved?: boolean; reason?: string } | undefined;
+    const ok = approveDesktopAction(id, Boolean(body?.approved), typeof body?.reason === 'string' ? body.reason : undefined);
+    if (!ok) {
+      res.status(404).json({ error: '未找到待确认操作或已超时', status: desktopPilotStatus() });
+      return;
+    }
+    res.json({ ok: true, status: desktopPilotStatus() });
+  });
+
+  app.post('/api/desktop/annotate', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const x = Number(body.x);
+    const y = Number(body.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      res.status(400).json({ error: '请提供有效坐标 x, y' });
+      return;
+    }
+    const ann = addDesktopAnnotation({
+      x,
+      y,
+      width: Number.isFinite(Number(body.width)) ? Number(body.width) : 140,
+      height: Number.isFinite(Number(body.height)) ? Number(body.height) : 48,
+      label: typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'Skydive 视觉指引',
+      step: Number.isFinite(Number(body.step)) ? Number(body.step) : undefined,
+      kind: 'guide',
+      actor: typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : '工作台测试',
+      durationMs: Number.isFinite(Number(body.durationMs)) ? Number(body.durationMs) : 6000,
+    });
+    res.json({ ok: true, annotation: ann, status: desktopPilotStatus() });
+  });
+
+  app.post('/api/desktop/annotations/clear', (_req, res) => {
+    clearDesktopAnnotations();
+    res.json(desktopPilotStatus());
+  });
+
+  app.get('/api/desktop/windows', async (_req, res) => {
+    try {
+      const windows = await runDirectDesktopWindows();
+      res.json({ windows });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/desktop/ui-tree', async (req, res) => {
+    try {
+      const winTitle = typeof req.query.windowTitle === 'string' ? req.query.windowTitle : undefined;
+      const maxItems = Number(req.query.maxItems) || 40;
+      const tree = await runDirectDesktopUiTree(winTitle, maxItems);
+      res.json(tree);
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/desktop/screenshot', async (req, res) => {
+    try {
+      const winTitle = typeof req.query.windowTitle === 'string' ? req.query.windowTitle : undefined;
+      const shot = await runDirectDesktopScreenshot(winTitle);
+      res.json({
+        width: shot.width,
+        height: shot.height,
+        cursor: shot.cursor,
+        windowTitle: shot.windowTitle || '',
+        dataUrl: `data:image/png;base64,${shot.png.toString('base64')}`,
+      });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/desktop/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+    res.write(`data: ${JSON.stringify({ status: desktopPilotStatus(), skydive: getSkydiveRunState(), ollamaSetup: getOllamaSetupProgress() })}\n\n`);
+    const onStatus = (status: unknown) => res.write(`data: ${JSON.stringify({ status })}\n\n`);
+    const onActivity = (activity: unknown) => res.write(`data: ${JSON.stringify({ activity })}\n\n`);
+    const onAnnotations = (annotations: unknown) => res.write(`data: ${JSON.stringify({ annotations })}\n\n`);
+    const onSkydive = (skydive: unknown) => res.write(`data: ${JSON.stringify({ skydive })}\n\n`);
+    const onOllamaSetup = (ollamaSetup: unknown) => res.write(`data: ${JSON.stringify({ ollamaSetup })}\n\n`);
+    desktopEvents.on('status', onStatus);
+    desktopEvents.on('activity', onActivity);
+    desktopEvents.on('annotations', onAnnotations);
+    desktopEvents.on('skydive', onSkydive);
+    desktopEvents.on('ollama_setup', onOllamaSetup);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => {
+      clearInterval(ping);
+      desktopEvents.off('status', onStatus);
+      desktopEvents.off('activity', onActivity);
+      desktopEvents.off('annotations', onAnnotations);
+      desktopEvents.off('skydive', onSkydive);
+      desktopEvents.off('ollama_setup', onOllamaSetup);
+    });
+  });
+
+  // ===== Skydive Voice Engine (Local Offline Windows STT / Optional Whisper + Direct Voice Dispatch) =====
+  app.get('/api/desktop/voice/status', async (_req, res) => {
+    try {
+      const capabilities = await detectVoiceCapabilities();
+      res.json({ capabilities, settings: getVoiceSettings() });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/desktop/voice/settings', async (req, res) => {
+    try {
+      const body = (req.body || {}) as Partial<VoiceSettings>;
+      const updated = updateVoiceSettings(body);
+      const capabilities = await detectVoiceCapabilities();
+      res.json({ capabilities, settings: updated });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/desktop/voice/transcribe', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { audioBase64?: unknown; lang?: unknown; engine?: unknown };
+      if (typeof body.audioBase64 !== 'string' || !body.audioBase64.trim()) {
+        throw new HttpError('缺少音频数据 audioBase64');
+      }
+      const cleanB64 = body.audioBase64.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '');
+      const buf = Buffer.from(cleanB64, 'base64');
+      if (buf.length < 44) {
+        throw new HttpError('录音太短，请再试一次');
+      }
+      if (buf.length > 12 * 1024 * 1024) {
+        throw new HttpError('音频体积超过 12MB 限制');
+      }
+      const result = await transcribeVoiceWav(buf, {
+        lang: typeof body.lang === 'string' ? body.lang : undefined,
+        engine:
+          body.engine === 'auto' || body.engine === 'windows_offline' || body.engine === 'whisper'
+            ? body.engine
+            : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/desktop/numbered', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { windowTitle?: unknown; maxBadges?: unknown };
+      const winTitle = typeof body.windowTitle === 'string' && body.windowTitle.trim() ? body.windowTitle.trim() : undefined;
+      const maxBadges = Number.isFinite(Number(body.maxBadges)) ? Number(body.maxBadges) : 16;
+      const result = await showNumberedDesktopControls(winTitle, maxBadges);
+      res.json({ ok: true, ...result, status: desktopPilotStatus() });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  // ===== Opensky-style Direct Small-Model Skydive Loop (Zero Chatroom / Zero CLI Cold-Start) =====
+  app.get('/api/skydive/config', async (_req, res) => {
+    try {
+      const config = publicSkydiveConfig();
+      const ollama = await probeOllama(config.ollamaUrl);
+      const voice = await detectVoiceCapabilities();
+      res.json({
+        config,
+        ollama,
+        voice,
+        presets: RECOMMENDED_SMALL_MODELS,
+        runState: getSkydiveRunState(),
+      });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/skydive/config', async (req, res) => {
+    try {
+      const patch = (req.body || {}) as Partial<SkydiveSmallModelConfig>;
+      const config = saveSkydiveConfig(patch);
+      const ollama = await probeOllama(config.ollamaUrl);
+      res.json({ ok: true, config, ollama });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/skydive/run', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { command?: unknown; mode?: unknown };
+      const command = typeof body.command === 'string' ? body.command.trim() : '';
+      if (!command) throw new HttpError('请说出或输入桌面指令');
+      const mode =
+        body.mode === 'off' || body.mode === 'guide' || body.mode === 'assist' || body.mode === 'auto'
+          ? (body.mode as DesktopPilotMode)
+          : undefined;
+      const result = await runSkydiveTurn({ command, mode });
+      res.json({ ok: result.phase !== 'error', ...result, status: desktopPilotStatus() });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/skydive/stop', (_req, res) => {
+    stopSkydiveTurn(true);
+    res.json({ ok: true, runState: getSkydiveRunState(), status: desktopPilotStatus() });
+  });
+
+  app.post('/api/skydive/ollama/setup', (req, res) => {
+    try {
+      const body = (req.body || {}) as { model?: unknown; action?: unknown };
+      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+      const action =
+        body.action === 'install' || body.action === 'start' || body.action === 'pull' || body.action === 'quick'
+          ? body.action
+          : 'quick';
+      const task = startOllamaQuickSetup({ model, action });
+      res.json({ ok: true, setupTask: task });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/skydive/ollama/cancel', (_req, res) => {
+    cancelOllamaSetup();
+    res.json({ ok: true, setupTask: getOllamaSetupProgress() });
+  });
+
+  app.post('/api/desktop/voice/command', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        transcript?: unknown;
+        mode?: unknown;
+      };
+      const transcript = typeof body.transcript === 'string' ? body.transcript.trim() : '';
+      if (!transcript) {
+        throw new HttpError('语音内容为空，请重新口述');
+      }
+      const mode =
+        body.mode === 'off' || body.mode === 'guide' || body.mode === 'assist' || body.mode === 'auto'
+          ? (body.mode as DesktopPilotMode)
+          : undefined;
+      // Direct Opensky small-model loop (fast-path <300ms first, then direct small VLM)
+      const result = await runSkydiveTurn({ command: transcript, mode });
+      res.json({
+        ok: result.phase !== 'error',
+        fastPath: Boolean(result.fastPath),
+        message: result.replyText || result.statusText,
+        ...result,
+        transcript,
+        status: desktopPilotStatus(),
+      });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.post('/mcp', async (req, res) => {
@@ -574,7 +955,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     let resolvedTrigger = body.trigger;
     let autoCliDetection: Awaited<ReturnType<typeof autoDetectCliTriggerForModel>> | undefined;
 
-    if (resolvedTrigger?.type === 'cli' && resolvedTrigger.command?.trim()) {
+    const isDoubaoDesktop = body.id === 'doubao-desktop-local';
+    if (isDoubaoDesktop) {
+      resolvedTrigger = { type: 'manual' };
+    } else if (resolvedTrigger?.type === 'cli' && resolvedTrigger.command?.trim()) {
       const cmdPath = await resolveCommandPath(resolvedTrigger.command.trim());
       if (!cmdPath) {
         // Reported CLI command doesn't exist locally -> try auto-detecting official CLI
@@ -606,7 +990,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       color: body.color,
       roomId: targetRoomId,
     });
-    const modeLabel =
+    const modeLabel = isDoubaoDesktop ? '桌面版 · 仅接收直接 @ 的消息' :
       agent.trigger?.type === 'cli'
         ? `⚡ 自动拉起 CLI：\`${agent.trigger.command}\``
         : agent.trigger?.type === 'webhook'
@@ -628,7 +1012,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       cliDetection: autoCliDetection,
       pullUrl: `/api/agent/${agent.id}/pull`,
       replyUrl: `/api/agent/${agent.id}/reply`,
-      note:
+      note: isDoubaoDesktop ? '桌面成员已加入，直接 @ 它即可发送。' :
         agent.trigger?.type === 'cli'
           ? '注册成功并已自动绑定本机 CLI 启动方式！聊天室后续会直接自动拉起你。'
           : '注册成功！未检测到本机对应 CLI，已设为按需待命模式，请立即结束本轮、严禁循环轮询。',
@@ -1137,11 +1521,14 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ provider: maskProviders([providers[idx]])[0], providers: maskProviders(providers) });
   });
 
-  app.post('/api/providers/check', async (_req, res) => {
+  app.post('/api/providers/check', async (req, res) => {
     try {
       const providers = loadProviders();
-      const health = await checkAllEnvironment(providers);
-      res.json({ health });
+      const [health, localClis] = await Promise.all([
+        checkAllEnvironment(providers),
+        req.body?.discover === true ? discoverLocalClis() : undefined,
+      ]);
+      res.json({ health, localClis });
     } catch (err) {
       console.error('[rinne] 检查模型环境失败:', err);
       res.status(500).json({ error: '检查模型环境失败' });
@@ -1542,6 +1929,15 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       if (payload && payload.repoPath !== undefined && payload.repoPath !== null) {
         if (typeof payload.repoPath !== 'string') throw new HttpError('字段 repoPath 必须是字符串');
         if (payload.repoPath.trim()) payload.repoPath = assertExistingWorkspaceDir(payload.repoPath);
+      }
+      // A stale client or cached status must not create a failed assistant turn.
+      if (payload?.mode !== 'workflow' && Array.isArray(payload?.targetProviderIds) &&
+          payload.targetProviderIds.includes('doubao-desktop-local')) {
+        const agent = agentHub.getAgent('doubao-desktop-local');
+        if (!agent?.online || agent.busy) throw new HttpError('豆包桌面版离线或忙碌，消息未发送',409);
+        const state = await desktopStatus(false,true,true);
+        const reason = desktopBlock(state,payload.desktopOtherOnly !== false);
+        if (reason) throw new HttpError('未发送。' + reason,409);
       }
       const run = await engine.sendChatMessage(req.params.id, payload);
       res.json({ run });
@@ -2425,6 +2821,7 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
       }
       const actualPort = addr.port;
       setBrowserEndpoint(`http://${host}:${actualPort}`);
+      setDesktopEndpoint(`http://${host}:${actualPort}`);
       workbenchScheduler.start(async (sched, targetRoomId) => {
         const onlineAgents = agentHub.listAgents().filter((a) => a.online).map((a) => a.id);
         const fallbackTargets =

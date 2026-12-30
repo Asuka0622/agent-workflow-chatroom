@@ -170,9 +170,10 @@ export const api = {
       },
     ),
 
-  checkProviders: () =>
-    request<{ health: ProviderHealth[] }>('/api/providers/check', {
+  checkProviders: (discover = false) =>
+    request<{ health: ProviderHealth[]; localClis?: Record<string, string> }>('/api/providers/check', {
       method: 'POST',
+      body: JSON.stringify({ discover }),
     }),
 
   testProvider: (provider: ProviderConfig) =>
@@ -477,6 +478,11 @@ export const api = {
     return res.text();
   },
 
+  joinDoubaoDesktop: (roomId: string) => request<{ agent: ConnectedAgent }>('/api/agent/join', {
+    method: 'POST',
+    body: JSON.stringify({ id: 'doubao-desktop-local', model: '豆包', relay: '桌面版', roomId, color: '#e78400' }),
+  }),
+
   listAgents: () => request<{ agents: ConnectedAgent[] }>('/api/agents'),
 
   renameAgent: (
@@ -634,7 +640,42 @@ export const api = {
 };
 
 /** Resilient EventSource wrapper that auto-recovers after local server restarts or tab sleep. */
-function subscribeEventStream(
+// A room normally opens four SSE connections. Share common streams so a
+// second tab cannot exhaust the browser's HTTP/1.1 connection pool.
+export function subscribeEventStream(url:string, onMessage:(data:string)=>void, onReconnect?:()=>void):()=>void {
+  if (!navigator.locks || typeof BroadcastChannel === 'undefined' || url.startsWith('/api/runs/'))
+    return openEventStream(url,onMessage,onReconnect);
+  const name = 'rinne:sse:' + url;
+  const channel = new BroadcastChannel(name);
+  const pending = new AbortController();
+  let release: (()=>void) | undefined;
+  let stop: (()=>void) | undefined;
+  channel.onmessage = ({data}) => {
+    if (typeof data === 'string') onMessage(data);
+    else if (data === null) onReconnect?.();
+  };
+  void navigator.locks.request(name,{signal:pending.signal},async()=>{
+    if(pending.signal.aborted)return;
+    stop=openEventStream(url,data=>{
+      channel.postMessage(data);
+      onMessage(data);
+    },()=>{
+      channel.postMessage(null);
+      onReconnect?.();
+    });
+    await new Promise<void>(resolve=>{release=resolve});
+  }).catch(()=>{
+    if(!pending.signal.aborted)stop=openEventStream(url,onMessage,onReconnect);
+  });
+  return ()=>{
+    pending.abort();
+    stop?.();
+    channel.close();
+    release?.();
+  };
+}
+
+function openEventStream(
   url: string,
   onMessage: (data: string) => void,
   onReconnect?: () => void,

@@ -5,11 +5,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ClaudeLiveParser, CodexLiveParser, LineSplitter, type LiveUpdate } from './liveEvents.js';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
-import { cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
+import { CLI_MODEL_SOURCES, cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
 import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
 import { codexComputerUseOff } from './codexComputerUse.js';
 import { sharedBrowserSpec } from './sharedBrowser.js';
+import { desktopPilotSpec } from './desktopPilot.js';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -82,18 +83,32 @@ export interface RunCliResult {
 export async function resolveCommandPath(cmd: string): Promise<string | undefined> {
   const clean = (cmd || '').trim();
   if (!clean) return undefined;
-  if (path.isAbsolute(clean) && fs.existsSync(clean)) {
-    return clean;
+  if (path.isAbsolute(clean)) {
+    return fs.statSync(clean, { throwIfNoEntry: false })?.isFile() ? clean : undefined;
   }
   // Check well-known user CLI bin folders first (works immediately after fresh install without restarting app)
   const exts = IS_WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
   for (const dir of getExtraCliBinDirs()) {
     for (const ext of exts) {
       const candidate = path.join(dir, `${clean}${ext}`);
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
         return candidate;
       }
     }
+  }
+  // A restricted desktop process can read PATH even when it can't spawn where.exe.
+  // Prefer the runnable Windows shim over npm's extensionless Unix shell script.
+  if (IS_WIN && path.basename(clean) === clean) {
+    const suffixes = path.extname(clean) ? [''] : (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+    for (const entry of (process.env.PATH || '').split(';')) {
+      const dir = entry.trim().replace(/^"|"$/g, '');
+      if (!path.isAbsolute(dir)) continue;
+      for (const suffix of suffixes) {
+        const candidate = path.join(dir, clean + suffix);
+        if (fs.existsSync(candidate) && fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    return undefined;
   }
   try {
     const locator = IS_WIN ? 'where' : 'which';
@@ -110,6 +125,17 @@ export async function resolveCommandPath(cmd: string): Promise<string | undefine
   } catch {
     return undefined;
   }
+}
+
+/** Only look up known picker commands. Discovery must not execute unconfigured tools. */
+export async function discoverLocalClis(): Promise<Record<string, string>> {
+  const found: Record<string, string> = {};
+  await Promise.all(CLI_MODEL_SOURCES.map(async (source) => {
+    const resolved = await resolveCommandPath(source.command).catch(() => undefined)
+      ?? (source.id === 'cursor' ? await resolveCommandPath('agent').catch(() => undefined) : undefined);
+    if (resolved) found[source.id] = resolved;
+  }));
+  return found;
 }
 
 export interface AutoCliDetectionResult {
@@ -284,8 +310,12 @@ export async function autoDetectCliTriggerForModel(
 
 async function probeVersion(cmd: string): Promise<string | undefined> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, ['--version'], {
-      shell: IS_WIN,
+    const shim = IS_WIN && /\.(cmd|bat)$/i.test(cmd);
+    const args = IS_WIN && path.basename(cmd).toLowerCase() === 'powershell.exe'
+      ? ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.ToString()']
+      : ['--version'];
+    const child = spawn(shim ? `"${cmd}" --version` : cmd, shim ? [] : args, {
+      shell: shim,
       windowsHide: true,
       env: buildAugmentedEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -305,8 +335,9 @@ async function probeVersion(cmd: string): Promise<string | undefined> {
       clearTimeout(timer);
       resolve(undefined);
     });
-    child.on('close', () => {
+    child.on('close', (code) => {
       clearTimeout(timer);
+      if (code !== 0) return resolve(undefined);
       const line = out
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -321,7 +352,12 @@ export async function checkSingleCommand(
   command: string,
 ): Promise<ProviderHealth> {
   const checkedAt = new Date().toISOString();
-  const resolvedPath = await resolveCommandPath(command);
+  let resolvedPath: string | undefined;
+  try {
+    resolvedPath = await resolveCommandPath(command);
+  } catch {
+    return { id, command, installed: false, checkedAt, lookupFailed: true };
+  }
   if (!resolvedPath) {
     return {
       id,
@@ -330,7 +366,9 @@ export async function checkSingleCommand(
       checkedAt,
     };
   }
-  const version = await probeVersion(command);
+  // spawn can throw synchronously (e.g. EPERM). A version is optional, and
+  // a single denied probe must not invalidate the rest of the environment.
+  const version = await probeVersion(resolvedPath).catch(() => undefined);
   return {
     id,
     command,
@@ -736,9 +774,15 @@ export function runProviderCli(
   // MCP servers enabled on the plugin page, for the CLIs that can take them
   let mcp: CliMcp | undefined;
   if (options.mcp !== false && /(^|[\\/])(claude|codex)(\.cmd|\.exe)?$/i.test(provider.command.trim())) {
-    // the shared browser panel (desktop app) comes with every Claude / Codex member
-    const shared = sharedBrowserSpec(provider.shortName || provider.name);
-    const specs = [...enabledMcpSpecs(loadWorkbench().plugins), ...(shared ? [shared] : [])];
+    // the shared browser panel & Skydive desktop pilot come with every Claude / Codex member when active
+    const memberLabel = provider.shortName || provider.name;
+    const shared = sharedBrowserSpec(memberLabel);
+    const desktop = desktopPilotSpec(memberLabel);
+    const specs = [
+      ...enabledMcpSpecs(loadWorkbench().plugins),
+      ...(shared ? [shared] : []),
+      ...(desktop ? [desktop] : []),
+    ];
     if (specs.length) {
       const isClaude = /(^|[\\/])claude(\.cmd|\.exe)?$/i.test(provider.command.trim());
       mcp = { specs, claudeConfigPath: isClaude ? writeClaudeMcpConfig(dataDirPath(), specs) : undefined };

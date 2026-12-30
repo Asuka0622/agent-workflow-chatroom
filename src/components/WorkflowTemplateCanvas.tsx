@@ -1,27 +1,39 @@
+import { PromptEditor } from './PromptEditor';
+import { NodeAdvancedSettings } from './NodeAdvancedSettings';
+import { changeText, readText, acknowledge, type Drafts, type TextDraft } from '../inspectorDrafts';
+import { CanvasMiniMap } from './CanvasMiniMap';
+import { directLinks } from '../canvasLinks';
+import { computeAutoLayout, bypassLanes } from '../canvasLayout';
+import { alignment, type Guide } from '../canvasAlignment';
+import { routeState, nextSteps } from '../workflowRoutes';
+import { MODEL_NODE_KINDS, ThinkingOrb, routeAppearance, runEdgeTypes } from './RunMotion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
   Handle,
-  MarkerType,
-  MiniMap,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
-  useViewport,
+  useStore,
+  useNodesInitialized,
   type Connection,
   type Edge,
+  type EdgeMouseHandler,
   type Node,
   type NodeProps,
   type OnConnect,
-  type OnEdgesDelete,
-  type OnNodesDelete,
+  type OnDelete,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  Undo2,
+  Redo2,
   AlertCircle,
   ArrowDown,
   BookOpen,
@@ -40,6 +52,7 @@ import {
   Hand,
   HelpCircle,
   Layers,
+  Unlink,
   LayoutGrid,
   ListOrdered,
   Loader2,
@@ -56,9 +69,11 @@ import {
   Save,
   Scale,
   Scan,
+  LocateFixed, Search,
   SkipForward,
   Sparkles,
   Square,
+  SquareDashed,
   Stethoscope,
   Terminal,
   Trash2,
@@ -95,78 +110,42 @@ type CanvasTab = 'steps' | 'canvas' | 'artifacts';
 interface CanvasNodeData extends Record<string, unknown> {
   config: WorkflowNodeConfig;
   state?: NodeExecutionState;
+  isNext?: boolean;
   nowTick?: number;
   flowHint?: { label: string; tone: 'parallel' | 'merge' | 'chain' };
   providers: ProviderConfig[];
   selected: boolean;
   onQuickModelChange: (nodeId: string, providerId: string) => void;
-  onQuickToggleEnabled: (nodeId: string) => void;
+  openMenu: (id: string, trigger: HTMLElement, point?: { x: number; y: number }) => void;
+  menuOpen: boolean;
   onQuickAddChild: (parentId: string) => void;
-  onQuickDeleteNode: (nodeId: string) => void;
   onOpenArtifact: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
   /** result of the last pre-run check for this step */
   preflight?: { level: PreflightLevel; text: string };
 }
 
+function inspectorExcerpt(output: string) {
+  const lines = output.trim().slice(0, 2000).split(/\r?\n/);
+  const text: string[] = [];
+  for (const line of lines) {
+    const value = line.trim();
+    if (!value || /^~~~|^\x60{3}/.test(value)) continue;
+    if (value.startsWith('|') && value.endsWith('|')) {
+      if (/^[\s|:-]+$/.test(value)) continue;
+      const cells = value.slice(1, -1).split('|').map(cell => cell.trim());
+      text.push(cells.join(' · '));
+    } else {
+      text.push(value.replace(/^#{1,6}\s+/, ''));
+    }
+  }
+  return text.join('\n').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').slice(0, 500);
+}
+
 const NODE_WIDTH = 252;
 const H_GAP = 58;
-const V_GAP = 156;
+const V_GAP = 196;
 
-/** Compute a clean top-down layered DAG layout (centers parallel siblings automatically) */
-function computeAutoLayout(nodes: WorkflowNodeConfig[]): Record<string, { x: number; y: number }> {
-  const depthMap = new Map<string, number>();
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-
-  const getDepth = (id: string, visiting = new Set<string>()): number => {
-    if (depthMap.has(id)) return depthMap.get(id)!;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const n = nodeMap.get(id);
-    if (!n || !n.dependsOn || n.dependsOn.length === 0) {
-      depthMap.set(id, 0);
-      return 0;
-    }
-    let maxParent = -1;
-    for (const dep of n.dependsOn) {
-      if (nodeMap.has(dep)) {
-        maxParent = Math.max(maxParent, getDepth(dep, new Set(visiting)));
-      }
-    }
-    const d = maxParent + 1;
-    depthMap.set(id, d);
-    return d;
-  };
-
-  for (const n of nodes) {
-    getDepth(n.id);
-  }
-
-  const layers = new Map<number, WorkflowNodeConfig[]>();
-  for (const n of nodes) {
-    const d = depthMap.get(n.id) ?? 0;
-    const arr = layers.get(d) || [];
-    arr.push(n);
-    layers.set(d, arr);
-  }
-
-  const positions: Record<string, { x: number; y: number }> = {};
-  const sortedDepths = Array.from(layers.keys()).sort((a, b) => a - b);
-  const centerX = 360;
-
-  for (const d of sortedDepths) {
-    const group = layers.get(d)!;
-    const totalWidth = group.length * NODE_WIDTH + (group.length - 1) * H_GAP;
-    const startX = Math.round(centerX - totalWidth / 2);
-    group.forEach((n, idx) => {
-      positions[n.id] = {
-        x: startX + idx * (NODE_WIDTH + H_GAP),
-        y: 36 + d * V_GAP,
-      };
-    });
-  }
-  return positions;
-}
 
 function needsPixelLayout(nodes: WorkflowNodeConfig[]): boolean {
   if (nodes.length <= 1) return false;
@@ -313,7 +292,7 @@ const NODE_PALETTE_GROUPS: Array<{ title: string; titleEn: string; items: Palett
   },
 ];
 
-const MODEL_NODE_KINDS = new Set<NodeKind>(['llm', 'consensus', 'debate', 'review_loop']);
+
 
 const CANVAS_SNAP = 16;
 
@@ -360,6 +339,8 @@ function useNowTick(active: boolean): number {
   return now;
 }
 
+const ZoomNodeContext = React.createContext<(id: string) => void>(() => {});
+
 const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data }) => {
   const { isEn, tr } = useI18n();
   const {
@@ -369,9 +350,8 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     providers,
     selected,
     onQuickModelChange,
-    onQuickToggleEnabled,
+    openMenu, menuOpen,
     onQuickAddChild,
-    onQuickDeleteNode,
     onOpenArtifact,
     onSelectNode,
     preflight,
@@ -379,6 +359,8 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
 
   const disabled = config.enabled === false;
   const status = disabled ? 'skipped' : state?.status || 'idle';
+  const zoomNode = React.useContext(ZoomNodeContext);
+  const overview = useStore(store => store.transform[2] < 0.56);
   const nowTick = useNowTick(status === 'running');
   const kindMeta = KIND_META[config.kind] || KIND_META.llm;
   const provider = providers.find((p) => p.id === config.providerId);
@@ -393,7 +375,7 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     switch (status) {
       case 'running':
         return {
-          icon: <Loader2 size={11} className="spin" />,
+          icon: isModelNode ? <ThinkingOrb size={19} /> : <Loader2 size={11} className="spin" />,
           text: `${state?.round ? tr(`第${state.round}轮`, `R${state.round}`) : tr('运行中', 'Running')}${runningElapsedSec !== null ? ` ${runningElapsedSec}s` : ''}`,
           cls: 'is-running',
         };
@@ -419,6 +401,7 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
       case 'skipped':
         return { icon: <SkipForward size={11} />, text: tr('跳过', 'Skipped'), cls: 'is-skipped' };
       default:
+        if (data.isNext) return { icon: <ArrowDown size={12} />, text: tr('下一步', 'Next'), cls: 'is-next' };
         return { icon: <Circle size={10} />, text: tr('待命', 'Idle'), cls: 'is-idle' };
     }
   })();
@@ -427,8 +410,6 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
     switch (config.kind) {
       case 'human_input':
         return { icon: <User size={11} />, text: tr('任务起点', 'Task Entry') };
-      case 'human_gate':
-        return { icon: <Hand size={11} />, text: tr('人工确认关卡', 'Human Gate') };
       case 'condition': {
         const modeText =
           config.conditionMode === 'regex'
@@ -473,24 +454,27 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
 
   return (
     <div
-      className={`cc-node status-${status} ${selected ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''} ${isCondition ? 'is-condition' : ''}`}
-      onClick={() => onSelectNode(config.id)}
+      className={`cc-node ${overview ? "cc-overview" : ""} status-${status} ${selected ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''} ${isCondition ? 'is-condition' : ''}`}
+      onClick={e => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) onSelectNode(config.id); }}
     >
       {config.kind !== 'human_input' && (
         <Handle type="target" position={Position.Top} className="cc-handle cc-handle-top" />
       )}
 
+      {overview && (
+        <button type="button" className="cc-route-summary nodrag nopan"
+          title={tr('放大查看', 'Zoom to node') + ' · ' + config.title}
+          onClick={e => { e.stopPropagation(); zoomNode(config.id); }}>
+          <strong>{config.title}</strong>
+          <span className={statusPill.cls}>
+            {status === 'completed' && !isCondition ? tr('已完成', 'Done') : statusPill.text}
+          </span>
+        </button>
+      )}
       <div className="cc-node-head">
-        <span
-          className="cc-kind-badge"
-          style={{
-            color: kindMeta.color,
-            borderColor: `${kindMeta.color}33`,
-            background: `${kindMeta.color}12`,
-          }}
-        >
-          {renderKindIcon(config.kind, 11)}
-          <span>{isEn ? kindMeta.labelEn : kindMeta.label}</span>
+        <span className="cc-kind-badge">
+          {renderKindIcon(config.kind, 14)}
+          <span>{config.kind === 'human_gate' ? tr('人工节点', 'Human gate') : isEn ? kindMeta.labelEn : kindMeta.label}</span>
         </span>
         <span className={`cc-status-pill ${statusPill.cls}`}>
           {statusPill.icon}
@@ -509,7 +493,7 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
 
       {flowHint && (
         <div className={`cc-node-flow-hint tone-${flowHint.tone}`} title={flowHint.label}>
-          {flowHint.label}
+          <ArrowDown size={12} aria-hidden="true" />{flowHint.label}
         </div>
       )}
 
@@ -571,6 +555,11 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
               ))}
             </select>
           </div>
+        ) : config.kind === 'human_gate' ? (
+          <button type="button" className="cc-node-details nodrag nopan"
+            onClick={(e) => { e.stopPropagation(); onSelectNode(config.id); }}>
+            {tr('查看节点详情', 'View details')}
+          </button>
         ) : (
           <span className="cc-human-chip" title={footerMeta?.text}>
             {footerMeta?.icon}
@@ -578,7 +567,10 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
           </span>
         )}
 
-        <div className="cc-node-quick-ops nodrag nopan" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="cc-node-quick-ops nodrag nopan"
+          onClick={(e) => e.stopPropagation()}
+        >
           {hasOutput && (
             <button
               type="button"
@@ -586,37 +578,20 @@ const CanvasStepNodeView: React.FC<NodeProps<Node<CanvasNodeData>>> = ({ data })
               title={tr('查看本节点产出预览', 'Preview node output')}
               onClick={() => onOpenArtifact(config.id)}
             >
-              <FileText size={11} />
+              <FileText size={14} />
             </button>
           )}
-          {config.kind !== 'human_input' && (
-            <button
-              type="button"
-              className="cc-mini-btn"
-              title={disabled ? tr('启用该节点', 'Enable node') : tr('跳过该节点', 'Skip node')}
-              onClick={() => onQuickToggleEnabled(config.id)}
-            >
-              <SkipForward size={11} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="cc-mini-btn"
+          <button type="button" className="cc-mini-btn"
             title={tr('在此节点后追加下游节点', 'Append downstream node')}
-            onClick={() => onQuickAddChild(config.id)}
-          >
-            <Plus size={12} />
+            onClick={() => onQuickAddChild(config.id)}>
+            <Plus size={15} />
           </button>
-          {config.kind !== 'human_input' && (
-            <button
-              type="button"
-              className="cc-mini-btn is-danger"
-              title={tr(`删除节点「${config.title}」`, `Delete node "${config.title}"`)}
-              onClick={() => onQuickDeleteNode(config.id)}
-            >
-              <Trash2 size={11} />
-            </button>
-          )}
+          <button type="button" className="cc-mini-btn cc-node-more"
+            aria-label={tr('更多节点操作', 'More node actions')} aria-haspopup="menu"
+            aria-expanded={menuOpen} title={tr('更多节点操作', 'More node actions')}
+            onClick={e => openMenu(config.id, e.currentTarget)}>
+            <MoreHorizontal size={16} />
+          </button>
         </div>
       </div>
 
@@ -794,6 +769,208 @@ export const WorktreePanel: React.FC<{
 // Re-render a node only when its own data object changes (the canvas reuses unchanged data objects).
 const CanvasStepNode = React.memo(CanvasStepNodeView);
 
+function useLinkPreview(scope: string | null, nodes: Node<CanvasNodeData>[], edges: Edge[]) {
+  const [hover, setHover] = useState<string | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const clear = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setHover(null);
+  }, []);
+  useEffect(() => {
+    clear();
+    window.addEventListener('blur', clear);
+    return () => {
+      window.clearTimeout(timer.current);
+      window.removeEventListener('blur', clear);
+    };
+  }, [scope, clear]);
+
+  const enter = useCallback((event: React.MouseEvent, node: Node) => {
+    if (!scope || event.buttons || !window.matchMedia('(any-hover: hover)').matches) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setHover(node.id), 145);
+  }, [scope]);
+
+  const view = useMemo(() => {
+    if (!scope || !hover || !nodes.some(n => n.id === hover)) return { nodes, edges };
+    const links = directLinks(hover, edges);
+    if (!links.neighbors.size) return { nodes, edges };
+    return {
+      nodes: nodes.map(n => {
+        const role = n.id === hover ? 'origin' : links.neighbors.has(n.id) ? 'neighbor' : 'quiet';
+        return { ...n, className: ((n.className || '') + ' cc-trace-' + role).trim() };
+      }),
+      edges: edges.map(e => {
+        const related = links.edges.has(e.id);
+        if (e.selected || (!related && ['live', 'approval', 'failed'].includes(String(e.data?.state)))) return e;
+        return { ...e, className: ((e.className || '') + (related ? ' cc-trace-link' : ' cc-trace-quiet')).trim() };
+      }),
+    };
+  }, [scope, hover, nodes, edges]);
+  return { ...view, enter, clear };
+}
+
+function NodeFinder({ nodes, jump }: { nodes: WorkflowNodeConfig[]; jump: (id: string) => void }) {
+  const { tr, isEn } = useI18n();
+  const uid = React.useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const open = query !== null;
+  const term = query?.trim().toLowerCase() ?? '';
+  const matches = open ? nodes.map((node, i) => {
+    const meta = KIND_META[node.kind] || KIND_META.llm;
+    const kind = node.kind === 'human_gate' ? tr('人工节点', 'Human gate') : isEn ? meta.labelEn : meta.label;
+    return { node, number: i + 1, kind };
+  }).filter(({node, number, kind}) => !term || String(number) === term || String(number).padStart(2, '0') === term ||
+    (node.title + ' ' + kind).toLowerCase().includes(term)) : [];
+  const index = Math.min(cursor, matches.length - 1);
+  useEffect(() => {
+    list.current?.children[index]?.scrollIntoView({ block: 'nearest' });
+  }, [index, term, open]);
+  function finish(id?: string) {
+    setQuery(null);
+    trigger.current?.focus({ preventScroll: true });
+    if (id) jump(id);
+  }
+  const label = tr('查找节点', 'Find node');
+  return <div className="cc-finder" onBlur={e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setQuery(null);
+  }}>
+    <button type="button" ref={trigger} className="cc-zoom-btn" title={label + ' (/)'} aria-label={label}
+      aria-keyshortcuts="/" aria-expanded={open} onClick={() => { setCursor(0); setQuery(open ? null : ''); }}>
+      <Search size={14}/>
+    </button>
+    {open && <div className="cc-finder-panel">
+      <label><Search size={15}/>
+        <input autoFocus role="combobox" aria-label={label} aria-expanded="true" aria-controls={uid}
+          aria-autocomplete="list" aria-activedescendant={index >= 0 ? uid + '-' + index : undefined}
+          placeholder={tr('搜索名称、类型或序号', 'Name, type or number')} value={query}
+          onChange={e => { setQuery(e.target.value); setCursor(0); }}
+          onKeyDown={e => {
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Escape') { e.preventDefault(); finish(); }
+            if (!matches.length) return;
+            if (e.key === 'Enter') { e.preventDefault(); finish(matches[index].node.id); }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              setCursor((index + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+            }
+          }}/>
+        <small aria-live="polite">{matches.length}/{nodes.length}</small>
+      </label>
+      <div ref={list} id={uid} role="listbox" aria-label={label} onMouseDown={e => e.preventDefault()}>
+        {matches.map(({node, number, kind}, i) =>
+          <div key={node.id} id={uid + '-' + i} role="option" aria-selected={i === index}
+            onPointerMove={e => { if (e.pointerType === 'mouse') setCursor(i); }}
+            onClick={() => finish(node.id)}>
+            <small>{String(number).padStart(2, '0')}</small>
+            <span title={node.title}>{node.title}</span><small>{kind}</small>
+          </div>)}
+      </div>
+      {!matches.length && <div role="status">{tr('未找到匹配的节点', 'No matching nodes')}</div>}
+      <footer>{tr('↑↓ 选择　↵ 定位　Esc 关闭', '↑↓ Select　↵ Go　Esc Close')}</footer>
+    </div>}
+  </div>;
+}
+
+function ZoomPercent() {
+  const percent = useStore((state) => Math.round(state.transform[2] * 100));
+  return <>{percent}%</>;
+}
+
+function cameraDuration() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220;
+}
+
+function useCanvasCamera(key: string | null, target?: string) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const initialized = useNodesInitialized();
+  const { getNodes, getNodesBounds, setViewport, getViewport, viewportInitialized } = useReactFlow();
+  const mode = useRef<'initial' | 'focus' | 'all' | 'manual'>('initial');
+  const current = useRef(target);
+  React.useLayoutEffect(() => { current.current = target; }, [target]);
+
+  const frame = useCallback((view: 'focus' | 'all', duration = 0, nodeId?: string) => {
+    const el = wrap.current;
+    if (!el || !el.clientWidth || !el.clientHeight) return;
+    const nodes = getNodes().filter(n => !n.hidden);
+    if (!nodes.length) return;
+    const hud = el.querySelector<HTMLElement>('.cc-flow-overlays');
+    const controls = el.querySelector<HTMLElement>('.cc-zoom-pill');
+    const top = hud ? hud.offsetTop + hud.offsetHeight + 14 : 16;
+    const bottom = (controls?.offsetTop ?? el.clientHeight) - 14;
+    const height = Math.max(80, bottom - top);
+    const focus = nodes.find(n => n.id === (nodeId ?? current.current)) ?? nodes[0];
+    const box = getNodesBounds(view === 'all' ? nodes : [focus]);
+    if (!box.width || !box.height) return;
+    const inset = view === 'all' ? 100 : 36;
+    const zoom = Math.max(0.08, Math.min(1, (el.clientWidth - inset) / box.width, height / box.height));
+    mode.current = nodeId ? 'manual' : view;
+    void setViewport({
+      x: el.clientWidth / 2 - (box.x + box.width / 2) * zoom,
+      y: top + height / 2 - (box.y + box.height / 2) * zoom,
+      zoom,
+    }, { duration });
+  }, [getNodes, getNodesBounds, setViewport]);
+
+  const zoomNode = useCallback((id: string) => frame('focus', cameraDuration(), id), [frame]);
+
+  React.useLayoutEffect(() => { mode.current = 'initial'; }, [key]);
+  React.useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!key || !el || !initialized || !viewportInitialized) return;
+    let width = el.clientWidth;
+    let height = el.clientHeight;
+    const resize = () => {
+      if (mode.current === 'manual') {
+        const v = getViewport();
+        void setViewport({ ...v, x: v.x + (el.clientWidth - width) / 2, y: v.y + (el.clientHeight - height) / 2 });
+      } else {
+        frame(mode.current === 'initial' ? (current.current ? 'focus' : 'all') : mode.current);
+      }
+      width = el.clientWidth;
+      height = el.clientHeight;
+    };
+    if (mode.current === 'initial') resize();
+    const observer = new ResizeObserver(() => {
+      if (width !== el.clientWidth || height !== el.clientHeight) resize();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [key, initialized, viewportInitialized, frame, getViewport, setViewport]);
+
+  return {
+    wrap, zoomNode,
+    zoomBy: (factor: number | null, selected: string | null) => {
+      const el = wrap.current;
+      if (!el) return;
+      mode.current = 'manual';
+      const v = getViewport();
+      const zoom = factor === null ? 1 : Math.max(0.08, Math.min(2, v.zoom * factor));
+      const node = selected && getNodes().find(n => n.id === selected);
+      let x = el.clientWidth / 2;
+      let y = el.clientHeight / 2;
+      if (node) {
+        const box = getNodesBounds([node]);
+        const cx = v.x + (box.x + box.width / 2) * v.zoom;
+        const cy = v.y + (box.y + box.height / 2) * v.zoom;
+        if (cx > 0 && cy > 0 && cx < el.clientWidth && cy < el.clientHeight) {
+          x = cx;
+          y = cy;
+        }
+      }
+      const ratio = zoom / v.zoom;
+      void setViewport({ x: x + (v.x - x) * ratio, y: y + (v.y - y) * ratio, zoom },
+        { duration: cameraDuration() ? 150 : 0 });
+    },
+    manual: () => { mode.current = 'manual'; },
+    show: (view: 'focus' | 'all') => frame(view, cameraDuration()),
+  };
+}
+
 const nodeTypes = {
   canvasStep: CanvasStepNode,
 };
@@ -809,8 +986,11 @@ export interface WorkflowTemplateCanvasProps {
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onClose: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onHistory: (action: 'undo' | 'redo') => void;
   onSaveWorkflow: (updated: WorkflowDefinition, toastMsg?: string) => Promise<void>;
-  onSaveNode: (updated: WorkflowNodeConfig) => Promise<void>;
+  onSaveNode: (updated: WorkflowNodeConfig) => Promise<boolean>;
   onApplyTemplate: (templateId: string) => Promise<void>;
   onSaveAsTemplate: (name: string, description: string, sourceWorkflow?: WorkflowDefinition) => Promise<void>;
   onCreateBlankCanvas?: () => Promise<void>;
@@ -865,6 +1045,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   isFullscreen,
   onToggleFullscreen,
   onClose,
+  canUndo, canRedo, onHistory,
   onSaveWorkflow: onSaveWorkflowProp,
   onSaveNode: onSaveNodeProp,
   onApplyTemplate,
@@ -909,8 +1090,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   onRemoveAttachment,
 }) => {
   const { isEn, tr } = useI18n();
-  const { fitView, zoomIn, zoomOut } = useReactFlow();
-  const { zoom } = useViewport();
+  const { fitView, getNodes, getZoom, screenToFlowPosition } = useReactFlow();
   const run = runForWorkflowCanvas(roomRun, workflow);
   // The parent hands us fresh save functions on every render; keep stable wrappers so node
   // callbacks (and so the memoised nodes) do not change each time the room updates.
@@ -957,6 +1137,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const [stepTitleDraft, setStepTitleDraft] = useState('');
   const [stepSubDraft, setStepSubDraft] = useState('');
   const [stepPromptDraft, setStepPromptDraft] = useState('');
+  const [boxMode, setBoxMode] = useState(false);
+  const [handMode, setHandMode] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [copiedArtifact, setCopiedArtifact] = useState(false);
@@ -968,7 +1150,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showNodePalette && !showMoreTools && !showCanvasMgr && !showHeaderDeleteConfirm) return;
+    if (!handMode && !showNodePalette && !showMoreTools && !showCanvasMgr && !showHeaderDeleteConfirm) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as globalThis.Node | null;
       if (!target) return;
@@ -990,6 +1172,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        setHandMode(false);
         setShowNodePalette(false);
         setShowMoreTools(false);
         setShowCanvasMgr(false);
@@ -1003,7 +1186,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [showNodePalette, showMoreTools, showCanvasMgr, showHeaderDeleteConfirm]);
+  }, [handMode, showNodePalette, showMoreTools, showCanvasMgr, showHeaderDeleteConfirm]);
 
   // Save-as-template inline popover
   const [showSaveTpl, setShowSaveTpl] = useState(false);
@@ -1091,18 +1274,30 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     return () => window.clearInterval(id);
   }, [hasRunningWorkflowNode]);
 
-  // Inspector local drafts
-  const [draftTitle, setDraftTitle] = useState('');
-  const [draftSubtitle, setDraftSubtitle] = useState('');
-  const [draftPrompt, setDraftPrompt] = useState('');
-  const [draftShellCmd, setDraftShellCmd] = useState('');
-  const [draftCondPattern, setDraftCondPattern] = useState('');
-  const [draftFilePaths, setDraftFilePaths] = useState('');
-  const [draftTargetFile, setDraftTargetFile] = useState('');
-  const [draftHttpUrl, setDraftHttpUrl] = useState('');
-  const [draftHttpHeaders, setDraftHttpHeaders] = useState('');
-  const [draftHttpBody, setDraftHttpBody] = useState('');
-
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'output' | 'settings'>('overview');
+  const editingNode = inspectorTab === 'settings';
+  const inspectorRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (selectedNodeId) inspectorRef.current?.focus({ preventScroll: true });
+  }, [selectedNodeId]);
+  const [drafts, setDrafts] = useState<Drafts>(() => new Map());
+  const [saving, setSaving] = useState(() => new Set<string>());
+  React.useLayoutEffect(() => {
+    setDrafts(new Map());
+    setSaving(new Set());
+    setInspectorTab('overview');
+  }, [workflow.id]);
+  useEffect(() => {
+    setDrafts(prev => {
+      if (!prev.size) return prev;
+      const ids = new Set(workflow.nodes.map(n => n.id));
+      const stale = [...prev.keys()].filter(id => !ids.has(id));
+      if (!stale.length) return prev;
+      const next = new Map(prev);
+      stale.forEach(id => next.delete(id));
+      return next;
+    });
+  }, [workflow.nodes]);
   const workflowRef = useRef(workflow);
   workflowRef.current = workflow;
 
@@ -1140,42 +1335,41 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     [workflow.nodes, selectedNodeId],
   );
 
-  useEffect(() => {
-    if (!selectedNode) return;
-    setDraftTitle(selectedNode.title || '');
-    setDraftSubtitle(selectedNode.subtitle || '');
-    setDraftPrompt(selectedNode.promptTemplate || '');
-    setDraftShellCmd(selectedNode.shellCommand || '');
-    setDraftCondPattern(selectedNode.conditionPattern || 'PASS');
-    setDraftFilePaths(selectedNode.filePaths || '');
-    setDraftTargetFile(selectedNode.targetFilePath || '');
-    setDraftHttpUrl(selectedNode.httpUrl || '');
-    setDraftHttpHeaders(selectedNode.httpHeaders || '');
-    setDraftHttpBody(selectedNode.httpBody || '');
-  }, [
-    selectedNode?.id,
-    selectedNode?.title,
-    selectedNode?.subtitle,
-    selectedNode?.promptTemplate,
-    selectedNode?.shellCommand,
-    selectedNode?.conditionPattern,
-    selectedNode?.filePaths,
-    selectedNode?.targetFilePath,
-    selectedNode?.httpUrl,
-    selectedNode?.httpHeaders,
-    selectedNode?.httpBody,
-  ]);
+  const patch = selectedNode ? drafts.get(selectedNode.id) : undefined;
+  const busy = !!selectedNode && saving.has(selectedNode.id);
+  const unsavedText = !!patch;
+  React.useLayoutEffect(() => {
+    // Resolve the tab only on navigation, not on every keystroke.
+    setInspectorTab(prev => selectedNodeId && (patch || prev === 'settings') ? 'settings' : 'overview');
+  }, [selectedNodeId]);
+  function field(key: keyof TextDraft) {
+    const value = patch?.[key] ?? readText(selectedNode, key);
+    const update = (input: React.SetStateAction<string>) => {
+      if (selectedNode) setDrafts(prev => changeText(prev, selectedNode, key, input));
+    };
+    return [value, update] as const;
+  }
+  const [draftTitle, setDraftTitle] = field('title');
+  const [draftSubtitle, setDraftSubtitle] = field('subtitle');
+  const [draftPrompt, setDraftPrompt] = field('promptTemplate');
+  const [draftShellCmd, setDraftShellCmd] = field('shellCommand');
+  const [draftCondPattern, setDraftCondPattern] = field('conditionPattern');
+  const [draftFilePaths, setDraftFilePaths] = field('filePaths');
+  const [draftTargetFile, setDraftTargetFile] = field('targetFilePath');
+  const [draftHttpUrl, setDraftHttpUrl] = field('httpUrl');
+  const [draftHttpHeaders, setDraftHttpHeaders] = field('httpHeaders');
+  const [draftHttpBody, setDraftHttpBody] = field('httpBody');
 
   const resolvedPositions = useMemo(() => {
     if (needsPixelLayout(workflow.nodes)) {
-      return computeAutoLayout(workflow.nodes);
+      return computeAutoLayout(workflow.nodes, workflow.edges);
     }
     const map: Record<string, { x: number; y: number }> = {};
     for (const n of workflow.nodes) {
       map[n.id] = { x: n.position?.x ?? 120, y: n.position?.y ?? 60 };
     }
     return map;
-  }, [workflow.nodes]);
+  }, [workflow.nodes, workflow.edges]);
 
   const handleQuickModelChange = useCallback(
     (nodeId: string, providerId: string) => {
@@ -1201,7 +1395,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   }, []);
 
   const addNodeToCanvas = useCallback(
-    async (kind: NodeKind, mode: 'child' | 'parallel', anchorNodeId?: string) => {
+    async (kind: NodeKind, mode: 'child' | 'parallel', anchorNodeId?: string, split?: WorkflowEdgeConfig) => {
       const wf = workflowRef.current;
       const anchor =
         wf.nodes.find((n) => n.id === anchorNodeId) ||
@@ -1210,7 +1404,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
       const id = `stage_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
       const basePositions = needsPixelLayout(wf.nodes)
-        ? computeAutoLayout(wf.nodes)
+        ? computeAutoLayout(wf.nodes, wf.edges)
         : Object.fromEntries(wf.nodes.map((n) => [n.id, n.position]));
 
       const anchorPos = (anchor && basePositions[anchor.id]) || { x: 240, y: 40 };
@@ -1345,6 +1539,41 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         ...n,
         position: basePositions[n.id] || n.position,
       }));
+      if (split && anchor) {
+        const dest = materializedNodes.find(n => n.id === split.target);
+        if (!dest?.dependsOn.includes(anchor.id) || anchor.id !== split.source) return;
+        // Make room for one row without re-laying out manually positioned branches.
+        const row = dest.position.y;
+        if (row > anchorPos.y) {
+          const insertY = Math.max(anchorPos.y + V_GAP, row - V_GAP);
+          newNode.position = { x: dest.position.x, y: insertY };
+          const blocked = materializedNodes.some(n => Math.abs(n.position.x - dest.position.x) < NODE_WIDTH &&
+            Math.abs(n.position.y - insertY) < V_GAP);
+          if (blocked) {
+            // Open a slot immediately above the target without overlapping its neighbours.
+            newNode.position.y = Math.max(row, anchorPos.y + V_GAP);
+            const shift = newNode.position.y + V_GAP - row;
+            for (const n of materializedNodes) {
+              if (n.position.y >= row) n.position = { ...n.position, y: n.position.y + shift };
+            }
+          }
+        } else {
+          newNode.position.x = Math.max(...materializedNodes.map(n => n.position.x + (n.width ?? NODE_WIDTH))) + H_GAP;
+        }
+        dest.dependsOn = dest.dependsOn.map(dep => dep === anchor.id ? id : dep);
+        materializedNodes.splice(materializedNodes.indexOf(dest), 0, newNode);
+        const edges = buildEdgesFromNodes(materializedNodes, wf.edges);
+        const input = edges.find(e => e.source === anchor.id && e.target === id);
+        const output = edges.find(e => e.source === id && e.target === dest.id);
+        if (!input || !output) return;
+        Object.assign(input, { sourceHandle: split.sourceHandle, label: split.label, dashed: split.dashed });
+        output.targetHandle = split.targetHandle;
+        focusGroup.current = [anchor.id, id, dest.id];
+        await onSaveWorkflow({ ...wf, nodes: materializedNodes, edges },
+          tr(`已插入「${newNode.title}」`, `Inserted ${newNode.title}`));
+        setSelectedNodeId(id);
+        return;
+      }
       const nextNodes = [...materializedNodes, newNode];
       const nextEdges = buildEdgesFromNodes(nextNodes, wf.edges);
 
@@ -1364,7 +1593,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
       setSelectedNodeId(id);
       setShowNodePalette(false);
     },
-    [onSaveWorkflow, selectedNodeId],
+    [onSaveWorkflow, selectedNodeId, tr],
   );
 
   const handleQuickAddChild = useCallback(
@@ -1390,10 +1619,85 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     [onSaveWorkflow, tr],
   );
 
+  const [nodeMenu, setNodeMenu] = useState<{
+    id: string; trigger: HTMLElement | SVGElement; x: number; y: number; edgeId?: string;
+  } | null>(null);
+  const nodeMenuRef = useRef<HTMLDivElement>(null);
+  const openMenu = useCallback<CanvasNodeData['openMenu']>((id, trigger, point) => {
+    const rect = trigger.getBoundingClientRect();
+    setShowNodePalette(false);
+    setShowMoreTools(false);
+    setNodeMenu(prev => !point && prev?.trigger === trigger ? null : {
+      id, trigger, x: point?.x ?? rect.left, y: point?.y ?? rect.bottom,
+    });
+  }, []);
+  const openEdgeMenu: EdgeMouseHandler = (event, edge) => {
+    if (handMode || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setShowNodePalette(false);
+    setShowMoreTools(false);
+    const trigger = event.currentTarget as SVGElement;
+    const rect = trigger.getBoundingClientRect();
+    const atPointer = event.clientX || event.clientY;
+    setNodeMenu({ id: edge.source, edgeId: edge.id, trigger,
+      x: atPointer ? event.clientX : rect.left + rect.width / 2,
+      y: atPointer ? event.clientY : rect.top + rect.height / 2 });
+  };
+  const menuTarget = nodeMenu && workflow.nodes.find(n => n.id === nodeMenu.id);
+  const menuEdge = nodeMenu?.edgeId
+    ? (workflow.edges.length ? workflow.edges : buildEdgesFromNodes(workflow.nodes)).find(e => e.id === nodeMenu.edgeId)
+    : undefined;
+  const edgeDest = menuEdge && workflow.nodes.find(n => n.id === menuEdge.target);
+  const menuTitle = edgeDest ? `${menuTarget?.title} → ${edgeDest.title}` : menuTarget?.title;
+  const switchBranch = (edge: WorkflowEdgeConfig, branch: 'true' | 'false') => {
+    setNodeMenu(null);
+    const edges = buildEdgesFromNodes(workflow.nodes, workflow.edges).map(e =>
+      e.source === edge.source && e.target === edge.target && e.sourceHandle !== branch
+        ? { ...e, sourceHandle: branch, label: branch === 'true' ? '满足' : '不满足' } : e);
+    void onSaveWorkflow({ ...workflow, edges }, tr('已切换条件分支', 'Branch updated'));
+  };
+  React.useLayoutEffect(() => {
+    if (!nodeMenu) return;
+    const menu = nodeMenuRef.current;
+    const wrap = menu?.parentElement;
+    if (!menu || !wrap || !menuTarget || (nodeMenu.edgeId && !edgeDest)) { setNodeMenu(null); return; }
+    const bounds = wrap.getBoundingClientRect();
+    const x = nodeMenu.x - bounds.left, y = nodeMenu.y - bounds.top;
+    const left = x + menu.offsetWidth + 8 < bounds.width ? x + 4 : x - menu.offsetWidth - 4;
+    menu.style.left = Math.max(6, Math.min(bounds.width - menu.offsetWidth - 6, left)) + 'px';
+    const top = y + menu.offsetHeight + 8 < bounds.height ? y + 4 : y - menu.offsetHeight - 4;
+    menu.style.top = Math.max(6, Math.min(bounds.height - menu.offsetHeight - 6, top)) + 'px';
+    (menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus({ preventScroll: true });
+    const outside = (e: Event) => {
+      if (e.target instanceof globalThis.Node && (menu.contains(e.target) ||
+        (nodeMenu.trigger.tagName === 'BUTTON' && nodeMenu.trigger.contains(e.target)))) return;
+      setNodeMenu(null);
+    };
+    const close = () => setNodeMenu(null);
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [nodeMenu, menuTarget?.id, edgeDest?.id, effectiveTab, isFullscreen, workflow.id]);
   const handleSelectNode = useCallback((nid: string) => {
     setSelectedNodeId(nid);
     setShowNodePalette(false);
   }, []);
+
+  const routes = useMemo(() => {
+    const edges = workflow.edges.length ? workflow.edges : buildEdgesFromNodes(workflow.nodes);
+    const disabled = new Set(workflow.nodes.filter(n => n.enabled === false).map(n => n.id));
+    const enabled = edges.filter(e => !disabled.has(e.source) && !disabled.has(e.target));
+    const next = nextSteps(run, enabled);
+    return { edges, next, disabled };
+  }, [workflow.edges, workflow.nodes, run]);
 
   const computedNodes = useMemo<Node<CanvasNodeData>[]>(() => {
     const enabledList = workflow.nodes.filter((n) => n.enabled !== false);
@@ -1434,18 +1738,18 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
       return {
         id: cfg.id,
         type: 'canvasStep',
+        deletable: cfg.kind !== 'human_input',
         position: resolvedPositions[cfg.id] || { x: 240, y: 40 },
-        draggable: true,
         data: {
           config: cfg,
           state: run?.nodes[cfg.id],
+          isNext: routes.next.has(cfg.id),
           flowHint,
           providers,
           selected: selectedNodeId === cfg.id,
           onQuickModelChange: handleQuickModelChange,
-          onQuickToggleEnabled: handleQuickToggleEnabled,
+          openMenu, menuOpen: !nodeMenu?.edgeId && nodeMenu?.id === cfg.id,
           onQuickAddChild: handleQuickAddChild,
-          onQuickDeleteNode: handleQuickDeleteNode,
           onOpenArtifact: handleOpenArtifact,
           onSelectNode: handleSelectNode,
           preflight: preflightByNode.get(cfg.id),
@@ -1454,6 +1758,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     });
   }, [
     preflightByNode,
+    routes,
     workflow.nodes,
     resolvedPositions,
     run,
@@ -1461,38 +1766,16 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     selectedNodeId,
     handleSelectNode,
     handleQuickModelChange,
-    handleQuickToggleEnabled,
+    openMenu, nodeMenu?.id, nodeMenu?.edgeId,
     handleQuickAddChild,
-    handleQuickDeleteNode,
     handleOpenArtifact,
     tr,
   ]);
 
   const computedEdges = useMemo<Edge[]>(() => {
-    const rawEdges =
-      workflow.edges.length > 0 ? workflow.edges : buildEdgesFromNodes(workflow.nodes);
-    return rawEdges.map((e) => {
-      const srcStatus = run?.nodes[e.source]?.status;
-      const dstStatus = run?.nodes[e.target]?.status;
-      const isRunningEdge = dstStatus === 'running';
-      const isWaitingEdge = dstStatus === 'waiting_approval';
-      const isDoneEdge = srcStatus === 'completed' && dstStatus === 'completed';
-
-      const branchStroke =
-        e.sourceHandle === 'true'
-          ? '#10b981'
-          : e.sourceHandle === 'false'
-            ? '#f59e0b'
-            : null;
-
-      const stroke = isRunningEdge
-        ? '#3b82f6'
-        : isWaitingEdge
-          ? '#d97706'
-          : isDoneEdge
-            ? '#10b981'
-            : branchStroke || (theme === 'dark' ? '#4b5263' : '#b8bcc6');
-
+    return routes.edges.map((e) => {
+      const state = routes.disabled.has(e.source) || routes.disabled.has(e.target) ? 'inactive' : routeState(run, e);
+      const route = state === 'next' && !routes.next.has(e.target) ? 'idle' : state;
       return {
         id: e.id,
         source: e.source,
@@ -1502,37 +1785,34 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         label:
           e.label ||
           (e.sourceHandle === 'true'
-            ? '满足'
+            ? tr('满足', 'True')
             : e.sourceHandle === 'false'
-              ? '不满足'
+              ? tr('不满足', 'False')
               : undefined),
         labelStyle: {
           fontSize: 10.5,
           fontWeight: 600,
-          fill: branchStroke || (theme === 'dark' ? '#cbd5e1' : '#475569'),
+          fill: theme === 'dark' ? '#cbd5e1' : '#475569',
         },
         labelBgStyle: {
           fill: theme === 'dark' ? '#1a1c21' : '#ffffff',
           fillOpacity: 0.92,
         },
-        type: 'smoothstep',
-        animated: isRunningEdge || isWaitingEdge,
-        style: {
-          stroke,
-          strokeWidth: isRunningEdge || isWaitingEdge || isDoneEdge || branchStroke ? 2 : 1.6,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: 15,
-          height: 15,
-        },
+        interactionWidth: 24,
+        ...routeAppearance(e, route, theme === 'dark'),
       };
     });
-  }, [workflow.edges, workflow.nodes, run, theme]);
+  }, [routes, run, theme, tr]);
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node<CanvasNodeData>>(computedNodes);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>(computedEdges);
+
+  const routedEdges = useMemo(() => {
+    const lanes = bypassLanes(rfNodes, rfEdges);
+    return lanes.size ? rfEdges.map(edge => lanes.has(edge.id)
+      ? { ...edge, data: { ...edge.data, laneX: lanes.get(edge.id) } }
+      : edge) : rfEdges;
+  }, [rfNodes, rfEdges]);
 
   // Nodes being dragged right now: run updates must not pull them back to their saved spot.
   const draggingIdsRef = useRef<Set<string>>(new Set());
@@ -1551,12 +1831,13 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
           position.x === cur.position.x &&
           position.y === cur.position.y &&
           cur.type === next.type &&
+          cur.deletable === next.deletable &&
           cur.draggable === next.draggable
         ) {
           return cur;
         }
         // keep React Flow's own fields (measured size, selection) and swap in the new data / position
-        return { ...cur, type: next.type, draggable: next.draggable, data, position };
+        return { ...cur, type: next.type, draggable: next.draggable, deletable: next.deletable, data, position };
       });
     });
   }, [computedNodes, setRfNodes]);
@@ -1576,26 +1857,164 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     if (prevWorkflowIdRef.current !== workflow.id) {
       prevWorkflowIdRef.current = workflow.id;
       setSelectedNodeId(null);
-      requestAnimationFrame(() => {
-        void fitView({ padding: 0.16, duration: 260 });
-      });
     }
-  }, [workflow.id, fitView]);
+  }, [workflow.id]);
+
+  const picked = rfNodes.filter(n => n.selected);
+  const editable = picked.filter(n => n.data.config.kind !== 'human_input');
+  const batch = boxMode || picked.length > 1;
+  const trace = useLinkPreview(
+    effectiveTab === 'canvas' && !handMode && !batch && !nodeMenu ? workflow.id : null,
+    rfNodes, routedEdges,
+  );
+  const clearSelection = () => {
+    setBoxMode(false);
+    setSelectedNodeId(null);
+    setRfNodes(nodes => nodes.map(n => n.selected ? { ...n, selected: false } : n));
+    setRfEdges(edges => edges.map(e => e.selected ? { ...e, selected: false } : e));
+  };
+  const toggleBatch = (enabled: boolean) => {
+    const ids = new Set(editable.map(n => n.id));
+    const nodes = workflow.nodes.map(n => ids.has(n.id) ? { ...n, enabled } : n);
+    void onSaveWorkflow({ ...workflow, nodes }, enabled ? tr('已启用所选节点', 'Selection enabled') : tr('已停用所选节点', 'Selection disabled'));
+  };
+  const pendingCopies = useRef<string[]>([]);
+  useEffect(() => {
+    const ids = pendingCopies.current;
+    if (!ids.length) return;
+    pendingCopies.current = [];
+    if (!workflow.nodes.some(n => n.id === ids[0])) return;
+    setRfNodes(nodes => nodes.map(n => ({ ...n, selected: ids.includes(n.id) })));
+    setRfEdges(edges => edges.map(e => e.selected ? { ...e, selected: false } : e));
+  }, [workflow, setRfNodes, setRfEdges]);
+  const focusGroup = useRef<string[]>([]);
+  useEffect(() => {
+    const ids = focusGroup.current;
+    if (!ids.length) return;
+    if (!ids.every(id => workflow.nodes.some(n => n.id === id))) {
+      focusGroup.current = [];
+      return;
+    }
+    const group = rfNodes.filter(n => ids.includes(n.id));
+    if (group.length !== ids.length || group.some(n => !n.measured?.width || !n.measured.height)) return;
+    focusGroup.current = [];
+    void fitView({ nodes: group, padding: 0.24, maxZoom: 1, duration: cameraDuration() });
+  }, [rfNodes, workflow, fitView]);
+  const duplicateNodes = (ids: string[]) => {
+    const originals = workflow.nodes.filter(n => ids.includes(n.id) && n.kind !== 'human_input');
+    if (!originals.length) return;
+    const prefix = 'copy_' + Date.now().toString(36) + '_';
+    const copies = new Map(originals.map((n, i) => [n.id, prefix + i]));
+    const right = Math.max(...workflow.nodes.map(n => resolvedPositions[n.id].x + (n.width || 248)));
+    const left = Math.min(...originals.map(n => resolvedPositions[n.id].x));
+    const dx = Math.ceil((right - left + 64) / CANVAS_SNAP) * CANVAS_SNAP;
+    const nodes = [
+      ...workflow.nodes.map(n => ({ ...n, position: resolvedPositions[n.id] })),
+      ...originals.map(n => ({
+        ...n, id: copies.get(n.id)!, title: n.title + tr(' 副本', ' Copy'),
+        position: { x: resolvedPositions[n.id].x + dx, y: resolvedPositions[n.id].y },
+        dependsOn: n.dependsOn.map(id => copies.get(id) ?? id),
+      })),
+    ];
+    const copiedEdges = workflow.edges.filter(e => copies.has(e.target)).map((e, i) => ({
+      ...e, id: prefix + 'edge_' + i, source: copies.get(e.source) ?? e.source, target: copies.get(e.target)!,
+    }));
+    pendingCopies.current = [...copies.values()];
+    focusGroup.current = [...copies.keys(), ...copies.values()];
+    setSelectedNodeId(null);
+    setBoxMode(false);
+    void onSaveWorkflow({ ...workflow, nodes, edges: buildEdgesFromNodes(nodes, [...workflow.edges, ...copiedEdges]) },
+      tr(`已复制 ${originals.length} 个节点`, `Duplicated ${originals.length} nodes`));
+  };
+  const selectionKeys = useRef<(event: KeyboardEvent) => boolean>(() => false);
+  const paneRef = useRef<HTMLElement>(null);
+  const historyHandler = useRef(onHistory);
+  historyHandler.current = onHistory;
+  useEffect(() => {
+    if (effectiveTab !== 'canvas') return;
+    let inside = isFullscreen;
+    const track = (event: PointerEvent) => {
+      inside = !!paneRef.current?.contains(event.target as HTMLElement);
+    };
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || (!(event.ctrlKey || event.metaKey) && event.key !== 'Escape' && event.key !== '/')
+        || draggingIdsRef.current.size || document.querySelector('.modal-backdrop, [role="dialog"][aria-modal="true"]')) return;
+      const el = event.target;
+      if (!(el instanceof HTMLElement) || el.isContentEditable || el.closest('input,textarea,select,[role="textbox"]')) return;
+      if (el === document.body ? !inside : !paneRef.current?.contains(el)) return;
+      if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.repeat) {
+        const finder = paneRef.current?.querySelector<HTMLButtonElement>('.cc-finder button');
+        if (finder?.offsetWidth && getComputedStyle(finder).visibility === 'visible') {
+          event.preventDefault();
+          finder.click();
+        }
+        return;
+      }
+      if (selectionKeys.current(event)) { event.preventDefault(); return; }
+      const key = event.key.toLowerCase();
+      if (key !== 'z' && !(key === 'y' && !event.shiftKey)) return;
+      event.preventDefault();
+      historyHandler.current(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+    };
+    document.addEventListener('pointerdown', track, true);
+    document.addEventListener('keydown', keyDown);
+    return () => {
+      document.removeEventListener('pointerdown', track, true);
+      document.removeEventListener('keydown', keyDown);
+    };
+  }, [effectiveTab, isFullscreen]);
+  useEffect(() => {
+    if (selectedNodeId && !workflow.nodes.some(n => n.id === selectedNodeId)) setSelectedNodeId(null);
+  }, [workflow.nodes, selectedNodeId]);
+
+  // React Flow starts after the drag threshold. Preserve the initial grab point
+  // even if the first pointer move covered more than the threshold.
+  const grab = useRef<{ x: number; y: number } | null>(null);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const pointerNodes = useCallback((event: MouseEvent | TouchEvent, anchor: Node, nodes: Node[]) => {
+    const moved = nodes.length ? nodes : [anchor];
+    const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+    if (!point || !grab.current || !origin.current) return moved;
+    const cursor = screenToFlowPosition({ x: point.clientX, y: point.clientY });
+    const dx = origin.current.x + cursor.x - grab.current.x - anchor.position.x;
+    const dy = origin.current.y + cursor.y - grab.current.y - anchor.position.y;
+    return moved.map(n => ({ ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }));
+  }, [screenToFlowPosition]);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const handleNodeDrag = useCallback((event: MouseEvent | TouchEvent, node: Node, nodes: Node[]) => {
+    const moved = pointerNodes(event, node, nodes);
+    const match = event.altKey ? { dx: 0, dy: 0, guides: [] } : alignment(moved, getNodes(), getZoom());
+    setGuides(match.guides);
+    const positions = new Map(moved.map(n => [n.id, {
+      x: n.position.x + (match.dx ?? 0), y: n.position.y + (match.dy ?? 0),
+    }]));
+    setRfNodes(prev => prev.map(n => {
+      const position = positions.get(n.id);
+      return position ? { ...n, position } : n;
+    }));
+  }, [getNodes, getZoom, setRfNodes, pointerNodes]);
 
   const handleNodeDragStart = useCallback((_evt: unknown, node: Node, nodes: Node[]) => {
+    origin.current = node.position;
     for (const n of nodes?.length ? nodes : [node]) draggingIdsRef.current.add(n.id);
   }, []);
 
   const handleNodeDragStop = useCallback(
-    (_evt: unknown, dragged: Node, draggedNodes: Node[]) => {
-      const moved = draggedNodes?.length ? draggedNodes : [dragged];
+    (event: MouseEvent | TouchEvent, dragged: Node, draggedNodes: Node[]) => {
+      setGuides([]);
+      const moved = pointerNodes(event, dragged, draggedNodes);
+      grab.current = origin.current = null;
+      const anchor = moved.find(n => n.id === dragged.id) ?? dragged;
       const wf = workflowRef.current;
       const basePos = needsPixelLayout(wf.nodes)
-        ? computeAutoLayout(wf.nodes)
+        ? computeAutoLayout(wf.nodes, wf.edges)
         : Object.fromEntries(wf.nodes.map((n) => [n.id, n.position]));
-      // free movement while dragging, snapped to the grid once dropped
-      const snap = (v: number) => Math.round(v / CANVAS_SNAP) * CANVAS_SNAP;
-      const movedPos = new Map(moved.map((m) => [m.id, { x: snap(m.position.x), y: snap(m.position.y) }]));
+      // React Flow reports raw positions on drop. Keep the previewed alignment, including off-grid anchors.
+      const match = event.altKey ? { dx: 0, dy: 0 } : alignment(moved, getNodes(), getZoom());
+      const gridDelta = (v: number) => Math.round(v / CANVAS_SNAP) * CANVAS_SNAP - v;
+      const dx = match.dx ?? gridDelta(anchor.position.x);
+      const dy = match.dy ?? gridDelta(anchor.position.y);
+      const movedPos = new Map(moved.map(m => [m.id, { x: m.position.x + dx, y: m.position.y + dy }]));
       setRfNodes((prev) =>
         prev.map((n) => {
           const pos = movedPos.get(n.id);
@@ -1609,20 +2028,41 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         return { ...n, position: basePos[n.id] || n.position };
       });
       for (const m of moved) draggingIdsRef.current.delete(m.id);
+      if (moved.every(m => {
+        const before = basePos[m.id];
+        const after = movedPos.get(m.id);
+        return before && after && before.x === after.x && before.y === after.y;
+      })) return;
       void onSaveWorkflow({ ...wf, nodes: nextNodes });
     },
-    [onSaveWorkflow, setRfNodes],
+    [onSaveWorkflow, setRfNodes, getNodes, getZoom, pointerNodes],
   );
 
+  const [linkNotice, setLinkNotice] = useState('');
+  useEffect(() => {
+    if (!linkNotice) return;
+    const timer = window.setTimeout(() => setLinkNotice(''), 2200);
+    return () => window.clearTimeout(timer);
+  }, [linkNotice]);
+  const linkProblem = useCallback(({ source, target, sourceHandle }: Pick<Connection, 'source' | 'target' | 'sourceHandle'>) => {
+    const wf = workflowRef.current;
+    const dest = wf.nodes.find(n => n.id === target);
+    if (!dest || dest.kind === 'human_input') return tr('起点不能接收连线', 'The start node cannot accept links');
+    if (source === target) return tr('不能连接节点自身', 'Cannot connect a node to itself');
+    if (wouldCreateCycle(wf.nodes, source, target)) return tr('这条连线会形成循环', 'This link would create a cycle');
+    if (dest.dependsOn?.includes(source)) {
+      const edge = wf.edges?.find(e => e.source === source && e.target === target);
+      if (!sourceHandle || sourceHandle === edge?.sourceHandle) return tr('这两个节点已连接', 'These nodes are already connected');
+    }
+    return '';
+  }, [tr]);
   const handleConnect: OnConnect = useCallback(
     (connection: Connection) => {
       const { source, target, sourceHandle } = connection;
       if (!source || !target) return;
       const wf = workflowRef.current;
-      if (wouldCreateCycle(wf.nodes, source, target)) return;
-
-      const targetNode = wf.nodes.find((n) => n.id === target);
-      if (!targetNode || targetNode.kind === 'human_input') return;
+      const issue = linkProblem(connection);
+      if (issue) { setLinkNotice(issue); return; }
 
       const nextNodes = wf.nodes.map((n) =>
         n.id === target
@@ -1650,50 +2090,27 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
             : '已连接上下游依赖',
       );
     },
-    [onSaveWorkflow],
+    [onSaveWorkflow, linkProblem],
   );
 
-  const handleEdgesDelete: OnEdgesDelete = useCallback(
-    (deletedEdges) => {
-      if (deletedEdges.length === 0) return;
+  // React Flow includes attached edges in the same delete event. Save them as one edit.
+  const handleDelete: OnDelete = useCallback(
+    ({ nodes, edges }) => {
       const wf = workflowRef.current;
-      const pairSet = new Set(deletedEdges.map((e) => `${e.source}__${e.target}`));
-      const nextNodes = wf.nodes.map((n) => ({
+      const removed = new Set(nodes.map(n => n.id));
+      const pairs = new Set(edges.map(e => JSON.stringify([e.source, e.target])));
+      if (!removed.size && !pairs.size) return;
+      const nextNodes = wf.nodes.filter(n => !removed.has(n.id)).map(n => ({
         ...n,
-        dependsOn: (n.dependsOn || []).filter((dep) => !pairSet.has(`${dep}__${n.id}`)),
+        dependsOn: (n.dependsOn || []).filter(dep =>
+          !removed.has(dep) && !pairs.has(JSON.stringify([dep, n.id]))),
       }));
+      setSelectedNodeId(id => id && removed.has(id) ? null : id);
       void onSaveWorkflow(
         { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
-        '已断开连线',
+        removed.size ? tr('已删除节点', 'Nodes removed') : tr('已断开连线', 'Links removed'),
       );
-    },
-    [onSaveWorkflow],
-  );
-
-  const handleNodesDelete: OnNodesDelete = useCallback(
-    (deletedNodes) => {
-      const deletableIds = new Set(
-        deletedNodes
-          .map((n) => n.id)
-          .filter((id) => workflowRef.current.nodes.find((x) => x.id === id)?.kind !== 'human_input'),
-      );
-      if (deletableIds.size === 0) return;
-      const wf = workflowRef.current;
-      const nextNodes = wf.nodes
-        .filter((n) => !deletableIds.has(n.id))
-        .map((n) => ({
-          ...n,
-          dependsOn: (n.dependsOn || []).filter((dep) => !deletableIds.has(dep)),
-        }));
-      if (selectedNodeId && deletableIds.has(selectedNodeId)) {
-        setSelectedNodeId(null);
-      }
-      void onSaveWorkflow(
-        { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
-        '已删除节点',
-      );
-    },
-    [onSaveWorkflow, selectedNodeId],
+    }, [onSaveWorkflow, tr],
   );
 
   // Same subscription, different models: heavy thinking on the strong model, routine work on cheaper ones
@@ -1720,47 +2137,48 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
     await onSaveWorkflow({ ...wf, nodes: nextNodes }, tr(`已按难度给 ${changed} 个节点分配模型`, `Tiered ${changed} nodes`));
   };
 
+  useEffect(() => {
+    if (!isAnimatingLayout) return;
+    const timer = window.setTimeout(() => setIsAnimatingLayout(false), 380);
+    return () => window.clearTimeout(timer);
+  }, [isAnimatingLayout]);
+
   const handleAutoLayout = async () => {
     const wf = workflowRef.current;
-    const layout = computeAutoLayout(wf.nodes);
-    const nextNodes = wf.nodes.map((n) => ({
-      ...n,
-      position: layout[n.id] || n.position,
-    }));
-    setIsAnimatingLayout(true);
-    window.setTimeout(() => setIsAnimatingLayout(false), 420);
-    await onSaveWorkflow(
-      { ...wf, nodes: nextNodes, edges: buildEdgesFromNodes(nextNodes, wf.edges) },
-      '已自动对齐画布节点',
-    );
+    const sizes = new Map(getNodes().map(n => [n.id, n.measured ?? {}]));
+    const layout = computeAutoLayout(wf.nodes, wf.edges, sizes);
+    const changed = wf.nodes.some(n => n.position?.x !== layout[n.id].x || n.position?.y !== layout[n.id].y);
+    if (changed) {
+      setIsAnimatingLayout(cameraDuration() > 0);
+      const nodes = wf.nodes.map(n => ({ ...n, position: layout[n.id] }));
+      await onSaveWorkflow({ ...wf, nodes }, tr('已按依赖关系排布', 'Arranged by dependency'));
+    }
     requestAnimationFrame(() => {
-      void fitView({ padding: 0.18, duration: 340 });
+      if (workflowRef.current.id === wf.id) camera.show('all');
     });
   };
 
   const handleSaveInspector = async () => {
-    if (!selectedNode) return;
-    await onSaveNode({
-      ...selectedNode,
-      title: draftTitle.trim() || selectedNode.title,
-      subtitle: draftSubtitle.trim(),
-      promptTemplate:
-        selectedNode.kind === 'llm' ||
-        selectedNode.kind === 'consensus' ||
-        selectedNode.kind === 'review_loop' ||
-        selectedNode.kind === 'file_write'
-          ? draftPrompt
-          : selectedNode.promptTemplate,
-      shellCommand: selectedNode.kind === 'shell' ? draftShellCmd : selectedNode.shellCommand,
-      conditionPattern:
-        selectedNode.kind === 'condition' ? draftCondPattern.trim() : selectedNode.conditionPattern,
-      filePaths: selectedNode.kind === 'file_read' ? draftFilePaths : selectedNode.filePaths,
-      targetFilePath:
-        selectedNode.kind === 'file_write' ? draftTargetFile.trim() : selectedNode.targetFilePath,
-      httpUrl: selectedNode.kind === 'http' ? draftHttpUrl.trim() : selectedNode.httpUrl,
-      httpHeaders: selectedNode.kind === 'http' ? draftHttpHeaders : selectedNode.httpHeaders,
-      httpBody: selectedNode.kind === 'http' ? draftHttpBody : selectedNode.httpBody,
-    });
+    if (!selectedNode || !patch || busy) return;
+    const { id } = selectedNode;
+    const fields = { ...patch };
+    for (const key of ['title', 'subtitle', 'conditionPattern', 'targetFilePath', 'httpUrl'] as const) {
+      if (fields[key] !== undefined) fields[key] = fields[key].trim();
+    }
+    if (fields.title === '') fields.title = selectedNode.title;
+    setSaving(prev => new Set(prev).add(id));
+    try {
+      const saved = await onSaveNode({ ...selectedNode, ...fields });
+      if (saved && workflowRef.current.id === workflow.id) {
+        setDrafts(prev => acknowledge(prev, id, patch));
+      }
+    } finally {
+      if (workflowRef.current.id === workflow.id) setSaving(prev => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
   };
 
   const handleDeleteSelectedNode = async () => {
@@ -1984,6 +2402,19 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               item.state.status === 'failed'),
         ),
     );
+  const activeId = ['waiting_approval', 'running', 'failed', 'queued']
+    .map(status => activeRunNodes.find(item => item.state.status === status)?.node.id)
+    .find(Boolean);
+  selectionKeys.current = e => {
+    if (e.key === 'Escape' && batch) { clearSelection(); return true; }
+    if (e.key.toLowerCase() !== 'd' || e.shiftKey || handMode || unsavedText) return false;
+    const ids = selectedNode && !batch ? [selectedNode.id] : editable.map(n => n.id);
+    if (!ids.length) return false;
+    duplicateNodes(ids);
+    return true;
+  };
+
+  const camera = useCanvasCamera(effectiveTab === 'canvas' ? workflow.id : null, activeId ?? selectedNodeId ?? undefined);
   const showProgressStrip = Boolean(
     run &&
       (isWorkflowRunning ||
@@ -1992,6 +2423,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
         (Boolean(run.requirement) && progressDone > 0)),
   );
   const selectedNodeState = selectedNode ? run?.nodes[selectedNode.id] : undefined;
+  const hasOutput = Boolean(selectedNodeState?.output?.trim());
+  const readingOutput = inspectorTab === 'output' && hasOutput;
 
   // Detect unmerged parallel AI branches so new users don't accidentally run blind parallel dead-ends
   const unmergedParallelLeaves = useMemo(() => {
@@ -2228,7 +2661,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
   };
 
   return (
-    <section className={`claude-canvas-pane ${isFullscreen ? 'is-fullscreen' : ''}`}>
+    <section ref={paneRef} className={`claude-canvas-pane ${isFullscreen ? 'is-fullscreen' : ''}`}>
       <input
         ref={runFileInputRef}
         type="file"
@@ -2975,7 +3408,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                             {st?.status === 'completed' ? (
                               <CheckCircle2 size={14} />
                             ) : st?.status === 'running' ? (
-                              <Loader2 size={13} className="spin" />
+                              isModelStep ? <ThinkingOrb size={19} /> : <Loader2 size={13} className="spin" />
                             ) : st?.status === 'failed' ? (
                               <AlertCircle size={14} />
                             ) : isParallelStage ? (
@@ -3715,7 +4148,12 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
           {/* ReactFlow Interactive Graph */}
           <div
-            className={`cc-flow-wrap ${isAnimatingLayout ? 'is-animating-layout' : ''}`}
+            ref={camera.wrap}
+            onPointerDownCapture={event => {
+              trace.clear();
+              if (event.isPrimary) grab.current = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+            }}
+            className={`cc-flow-wrap ${handMode ? 'cc-pan' : ''} ${isAnimatingLayout ? 'is-animating-layout' : ''}`}
             onDragOver={(e) => {
               if (onImportWorkflow && e.dataTransfer.types.includes('Files')) e.preventDefault();
             }}
@@ -3889,7 +4327,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                             onClick={() => setSelectedNodeId(node.id)}
                           >
                             {state.status === 'running' ? (
-                              <Loader2 size={11} className="spin" />
+                              MODEL_NODE_KINDS.has(node.kind) ? <ThinkingOrb size={19} /> : <Loader2 size={11} className="spin" />
                             ) : state.status === 'queued' ? (
                               <Loader2 size={11} />
                             ) : state.status === 'waiting_approval' ? (
@@ -3924,96 +4362,228 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               />
             )}
 
-            <ReactFlow
-              nodes={rfNodes}
-              edges={rfEdges}
-              nodeTypes={nodeTypes}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onNodeDragStart={handleNodeDragStart}
-              onNodeDragStop={handleNodeDragStop}
-              onConnect={handleConnect}
-              onEdgesDelete={handleEdgesDelete}
-              onNodesDelete={handleNodesDelete}
-              onPaneClick={() => {
-                setSelectedNodeId(null);
-                setShowNodePalette(false);
-                setShowMoreTools(false);
-              }}
-              deleteKeyCode={['Backspace', 'Delete']}
-              snapToGrid
-              snapGrid={[12, 12]}
-              elevateNodesOnSelect
-              elevateEdgesOnSelect
-              connectionLineStyle={{
-                stroke: '#007aff',
-                strokeWidth: 2.2,
-                strokeDasharray: '6 4',
-              }}
-              fitView
-              fitViewOptions={{ padding: 0.18 }}
-              minZoom={0.25}
-              maxZoom={2.0}
-              proOptions={{ hideAttribution: true }}
-            >
-              <Background
-                variant={BackgroundVariant.Dots}
-                gap={20}
-                size={1.25}
-                color={theme === 'dark' ? '#2c2c30' : '#d2d2d7'}
-              />
-              {isFullscreen && (
-                <MiniMap
-                  className="cc-minimap"
-                  pannable
-                  zoomable
-                  maskColor={theme === 'dark' ? 'rgba(13,14,17,0.68)' : 'rgba(245,245,247,0.72)'}
-                  nodeColor={(n) => {
-                    const st = (n.data as CanvasNodeData)?.state?.status;
-                    if (st === 'completed') return '#30d158';
-                    if (st === 'running') return '#007aff';
-                    if (st === 'waiting_approval') return '#ff9500';
-                    if (st === 'failed') return '#ff3b30';
-                    return theme === 'dark' ? '#636366' : '#aeaeb2';
-                  }}
+            <ZoomNodeContext.Provider value={camera.zoomNode}>
+              <ReactFlow
+                selectionOnDrag={boxMode}
+                panOnDrag={boxMode ? [1, 2] : true}
+                selectionMode={SelectionMode.Partial}
+                selectionKeyCode={handMode ? null : 'Shift'}
+                multiSelectionKeyCode={handMode ? null : ['Control', 'Meta']}
+                onSelectionStart={() => setSelectedNodeId(null)}
+                nodesFocusable={!handMode}
+                edgesFocusable={!handMode}
+                elementsSelectable={!handMode}
+                nodesConnectable={!handMode}
+                nodesDraggable={!handMode}
+                nodes={trace.nodes}
+                onNodeMouseEnter={trace.enter}
+                onNodeMouseLeave={trace.clear}
+                edges={trace.edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={runEdgeTypes}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onEdgeClick={openEdgeMenu}
+                onEdgeContextMenu={openEdgeMenu}
+                onNodeContextMenu={(event, node) => {
+                  if (handMode || (event.target as HTMLElement).closest('input, textarea, select')) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openMenu(node.id, event.currentTarget as HTMLElement, event.clientX || event.clientY
+                    ? { x: event.clientX, y: event.clientY } : undefined);
+                }}
+                onNodeDragStart={handleNodeDragStart}
+                onNodeDrag={handleNodeDrag}
+                onNodeDragStop={handleNodeDragStop}
+                onConnectStart={() => setLinkNotice('')}
+                onClickConnectStart={() => setLinkNotice('')}
+                connectionRadius={26}
+                onConnect={handleConnect}
+                onDelete={handleDelete}
+                onPaneClick={() => {
+                  setSelectedNodeId(null);
+                  setShowNodePalette(false);
+                  setShowMoreTools(false);
+                }}
+                deleteKeyCode={handMode || nodeMenu ? null : ['Backspace', 'Delete']}
+                nodeDragThreshold={3}
+                onMoveStart={(event) => { trace.clear(); setNodeMenu(null); if (event) camera.manual(); }}
+                elevateNodesOnSelect
+                elevateEdgesOnSelect
+                connectionLineStyle={{
+                  stroke: theme === 'dark' ? '#99c5ff' : '#326bb5',
+                  strokeWidth: 2,
+                  strokeDasharray: '6 4',
+                }}
+                minZoom={0.08}
+                maxZoom={2.0}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background
+                  variant={BackgroundVariant.Dots}
+                  gap={CANVAS_SNAP}
+                  size={1.25}
+                  color={theme === 'dark' ? '#2c2c30' : '#d2d2d7'}
                 />
-              )}
-            </ReactFlow>
+                {isFullscreen && (
+                  <CanvasMiniMap dark={theme === 'dark'} focusNode={camera.zoomNode} manual={camera.manual}
+                    label={tr('小地图 · 点节点查看，点空白处平移，拖动或滚轮缩放', 'Minimap · Click a node to focus, click background to center, drag to pan or scroll to zoom')}/>
+                )}
+                {guides.length > 0 && <ViewportPortal>
+                  <svg className="cc-alignment" aria-hidden="true">
+                    {guides.map(({ axis, at, start, end }) => (
+                      <line key={axis} vectorEffect="non-scaling-stroke"
+                        x1={axis === 'x' ? at : start} x2={axis === 'x' ? at : end}
+                        y1={axis === 'y' ? at : start} y2={axis === 'y' ? at : end} />
+                    ))}
+                  </svg>
+                </ViewportPortal>}
+              </ReactFlow>
+              {linkNotice && <div className="cc-link-notice" role="status">{linkNotice}</div>}
+            </ZoomNodeContext.Provider>
+
+            {menuTarget && nodeMenu && (
+              <div ref={nodeMenuRef} tabIndex={-1} role="menu" aria-label={menuTitle} className="cc-context"
+                onContextMenu={e => e.preventDefault()}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setNodeMenu(null);
+                    nodeMenu.trigger.focus({ preventScroll: true });
+                    return;
+                  }
+                  if (e.key === 'Tab') { setNodeMenu(null); return; }
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+                  if (!items.length) return;
+                  const i = items.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+                    : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                  items[next]?.focus();
+                }}>
+                <strong title={menuTitle}>{menuTitle}</strong>
+                {menuEdge && edgeDest ? <>
+                  {unsavedText && <small>{tr('请先保存节点修改', 'Save your edits first')}</small>}
+                  {(['llm', 'human_gate'] as const).map(kind =>
+                    <button key={kind} role="menuitem" disabled={!!unsavedText} onClick={() => {
+                      setNodeMenu(null);
+                      clearSelection();
+                      void addNodeToCanvas(kind, 'child', menuEdge.source, menuEdge);
+                    }}>
+                      <Plus size={15}/>{kind === 'llm' ? tr('插入 AI 节点', 'Insert AI node') : tr('插入人工审批', 'Insert approval')}
+                    </button>)}
+                  {menuTarget.kind === 'condition' && <>
+                    <div role="separator"/>
+                    {(['true', 'false'] as const).map(branch =>
+                      <button key={branch} role="menuitem" disabled={menuEdge.sourceHandle === branch}
+                        onClick={() => switchBranch(menuEdge, branch)}>
+                        {menuEdge.sourceHandle === branch ? <CheckCircle2 size={15}/> : <GitBranch size={15}/>}
+                        {branch === 'true' ? tr('满足', 'True') : tr('不满足', 'False')}
+                      </button>)}
+                  </>}
+                  <div role="separator"/>
+                  <button role="menuitem" className="cc-context-remove" onClick={() => {
+                    setNodeMenu(null);
+                    void handleRemoveDependency(menuEdge.target, menuEdge.source);
+                  }}><Unlink size={15}/>{tr('断开连线', 'Disconnect')}</button>
+                </> : <>
+                {unsavedText && <small>{tr('请先保存节点修改', 'Save your edits first')}</small>}
+                <button role="menuitem" disabled={!!unsavedText && menuTarget.id !== selectedNodeId}
+                  onClick={() => {
+                    setNodeMenu(null);
+                    if (batch) clearSelection();
+                    handleSelectNode(menuTarget.id);
+                  }}><FileText size={15}/>{tr('节点详情', 'Node details')}</button>
+                <button role="menuitem" disabled={!!unsavedText}
+                  onClick={() => {
+                    setNodeMenu(null);
+                    if (batch) clearSelection();
+                    handleQuickAddChild(menuTarget.id);
+                  }}><Plus size={15}/>{tr('添加下游 AI 节点', 'Add downstream AI node')}</button>
+                {menuTarget.kind !== 'human_input' && <>
+                  <button role="menuitem" disabled={!!unsavedText}
+                    onClick={() => { setNodeMenu(null); duplicateNodes([menuTarget.id]); }}>
+                    <Copy size={15}/>{tr('复制节点', 'Duplicate node')}</button>
+                  <button role="menuitem" onClick={() => { setNodeMenu(null); handleQuickToggleEnabled(menuTarget.id); }}>
+                    <SkipForward size={15}/>{menuTarget.enabled === false ? tr('启用节点', 'Enable node') : tr('停用节点', 'Disable node')}</button>
+                  <div role="separator" />
+                  <button role="menuitem" className="cc-context-remove" disabled={!!unsavedText && selectedNodeId === menuTarget.id}
+                    onClick={() => { setNodeMenu(null); handleQuickDeleteNode(menuTarget.id); }}>
+                    <Trash2 size={15}/>{tr('删除节点', 'Delete node')}</button>
+                </>}
+                </>}
+              </div>
+            )}
 
             {/* Apple Freeform Bottom-Left Liquid Glass Zoom Pill */}
-            <div className="cc-zoom-pill" role="group" aria-label={tr('画布缩放', 'Canvas Zoom')}>
+            <div className="cc-zoom-pill" role="group" aria-label={tr('画布操作', 'Canvas controls')}>
+              <button type="button" className="cc-zoom-btn cc-history-btn" disabled={!canUndo}
+                title={tr('撤销 (Ctrl/⌘ Z)', 'Undo (Ctrl/⌘ Z)')} aria-label={tr('撤销', 'Undo')}
+                aria-keyshortcuts="Control+z Meta+z" onClick={() => onHistory('undo')}>
+                <Undo2 size={15} />
+              </button>
+              <button type="button" className="cc-zoom-btn cc-history-btn" disabled={!canRedo}
+                title={tr('重做 (Ctrl/⌘ Shift Z)', 'Redo (Ctrl/⌘ Shift Z)')} aria-label={tr('重做', 'Redo')}
+                aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y" onClick={() => onHistory('redo')}>
+                <Redo2 size={15} />
+              </button>
+              <span className="cc-dock-sep" aria-hidden="true" />
               <button
                 type="button"
                 className="cc-zoom-btn"
+                aria-pressed={handMode}
+                title={handMode ? tr('退出平移（Esc）', 'Exit pan mode (Esc)') : tr('平移画布', 'Pan canvas')}
+                onClick={() => { clearSelection(); setHandMode(v => !v); }}
+              >
+                <Hand size={14} />
+              </button>
+              <button type="button" className="cc-zoom-btn" aria-pressed={boxMode}
+                aria-label={tr('框选', 'Box select')} title={tr('Shift 拖动框选 · Alt 拖动不吸附', 'Shift + drag to select · Alt + drag for free placement')}
+                onClick={() => { setHandMode(false); setSelectedNodeId(null); setBoxMode(v => !v); }}>
+                <SquareDashed size={14} />
+              </button>
+              <span className="cc-dock-sep" aria-hidden="true" />
+              <button type="button" className="cc-zoom-btn"
                 title={tr('缩小画布', 'Zoom out')}
-                onClick={() => void zoomOut({ duration: 220 })}
+                onClick={() => { camera.zoomBy(1 / 1.2, selectedNodeId); }}
               >
                 <Minus size={13} />
               </button>
               <button
                 type="button"
                 className="cc-zoom-pct"
-                title={tr('点击适配全图', 'Click to fit view')}
-                onClick={() => void fitView({ padding: 0.18, duration: 340 })}
+                title={tr('恢复到 100%', 'Reset to 100%')}
+                onClick={() => { camera.zoomBy(null, selectedNodeId); }}
               >
-                {Math.round(zoom * 100)}%
+                <ZoomPercent />
               </button>
               <button
                 type="button"
                 className="cc-zoom-btn"
                 title={tr('放大画布', 'Zoom in')}
-                onClick={() => void zoomIn({ duration: 220 })}
+                onClick={() => { camera.zoomBy(1.2, selectedNodeId); }}
               >
                 <Plus size={13} />
               </button>
               <span className="cc-dock-sep" aria-hidden="true" />
+              <NodeFinder key={workflow.id} nodes={workflow.nodes} jump={camera.zoomNode}/>
               <button
                 type="button"
-                className="cc-zoom-btn"
-                title={tr('居中适配全部节点', 'Fit all nodes to view')}
-                onClick={() => void fitView({ padding: 0.18, duration: 340 })}
+                className="cc-zoom-btn cc-view-btn"
+                title={tr('定位当前节点', 'Center current node')}
+                onClick={() => camera.show('focus')}
               >
-                <Scan size={13} />
+                <LocateFixed size={14} />{tr('定位', 'Focus')}
+              </button>
+              <button
+                type="button"
+                className="cc-zoom-btn cc-view-btn"
+                title={tr('居中适配全部节点', 'Fit all nodes to view')}
+                onClick={() => camera.show('all')}
+              >
+                <Scan size={13} />{tr('全图', 'Fit')}
               </button>
             </div>
 
@@ -4164,6 +4734,20 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
             {/* Apple Freeform Bottom-Center Floating Liquid Glass Authoring Dock (Decluttered) */}
             <div ref={dockRef} className="cc-freeform-dock" role="toolbar" aria-label={tr('画布工具栏', 'Canvas Toolbar')}>
+              {batch ? <>
+                <span className="cc-picked" role="status">{picked.length
+                  ? tr(`已选 ${picked.length}`, `${picked.length} selected`)
+                  : tr('在空白处拖动框选', 'Drag on empty space to select')}</span>
+                {editable.length > 0 && <>
+                  <button className="cc-dock-btn is-accent" title={tr('复制所选节点，起点除外 (Ctrl/⌘ D)', 'Duplicate except start (Ctrl/⌘ D)')}
+                    onClick={() => duplicateNodes(editable.map(n => n.id))}><Copy size={13}/>{tr('复制', 'Duplicate')}</button>
+                  {editable.some(n => n.data.config.enabled === false) &&
+                    <button className="cc-dock-btn" onClick={() => toggleBatch(true)}>{tr('启用', 'Enable')}</button>}
+                  {editable.some(n => n.data.config.enabled !== false) &&
+                    <button className="cc-dock-btn" onClick={() => toggleBatch(false)}>{tr('停用', 'Disable')}</button>}
+                </>}
+                <button className="cc-dock-btn is-icon" onClick={clearSelection} title={tr('取消选择 (Esc)', 'Clear selection (Esc)')}><X size={15}/></button>
+              </> : <>
               <button
                 type="button"
                 className={`cc-dock-btn is-accent ${showNodePalette ? 'active' : ''}`}
@@ -4238,81 +4822,102 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
               >
                 <MoreHorizontal size={14} />
               </button>
+              </>}
             </div>
 
             {/* Floating Node Inspector Card */}
-            {selectedNode && (
-              <aside className="cc-inspector">
+            {selectedNode && !batch && (
+              <aside className="cc-inspector" ref={inspectorRef} tabIndex={-1}
+                data-view={readingOutput ? 'output' : editingNode ? 'settings' : 'overview'} key={selectedNode.id} aria-label={tr('节点详情', 'Node details')}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (editingNode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) void handleSaveInspector();
+                    return;
+                  }
+                  if (e.key !== 'Escape') return;
+                  e.stopPropagation();
+                  if (editingNode || readingOutput) {
+                    e.currentTarget.querySelector<HTMLButtonElement>('.cc-inspector-switch button')?.focus();
+                    setInspectorTab('overview');
+                  }
+                  else setSelectedNodeId(null);
+                }}>
                 <div className="cc-inspector-head">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <span
-                      className="cc-model-dot"
-                      style={{ background: KIND_META[selectedNode.kind]?.color || 'var(--ink)' }}
-                    />
-                    <strong className="cc-inspector-title">{selectedNode.title}</strong>
-                  </div>
-                  <button
-                    type="button"
-                    className="mini-icon-btn"
-                    onClick={() => setSelectedNodeId(null)}
-                    title={tr('收起属性面板', 'Close inspector')}
-                  >
-                    <X size={14} />
+                  {renderKindIcon(selectedNode.kind, 17)}
+                  <strong className="cc-inspector-title" title={selectedNode.title}>{selectedNode.title}</strong>
+                  {selectedNode.kind !== 'human_input' && <button type="button" className="mini-icon-btn"
+                    disabled={!!unsavedText} title={unsavedText ? tr('请先保存修改', 'Save changes first') : tr('复制节点 (Ctrl/⌘ D)', 'Duplicate node (Ctrl/⌘ D)')}
+                    onClick={() => duplicateNodes([selectedNode.id])}><Copy size={15}/></button>}
+                  <button type="button" className="mini-icon-btn" onClick={() => setSelectedNodeId(null)}
+                    title={tr('收起属性面板', 'Close inspector')}><X size={16} /></button>
+                </div>
+                <div className="cc-inspector-switch">
+                  <button type="button" aria-pressed={!editingNode && !readingOutput} onClick={() => setInspectorTab('overview')}>
+                    {tr('概览', 'Overview')}
+                  </button>
+                  {hasOutput && <button type="button" aria-pressed={readingOutput} onClick={() => setInspectorTab('output')}>
+                    {tr('产出', 'Output')}
+                  </button>}
+                  <button type="button" aria-pressed={editingNode} onClick={() => setInspectorTab('settings')}>
+                    {tr('节点配置', 'Settings')}
+                    {unsavedText && <span className="cc-draft-dot" title={tr('有未保存的修改', 'Unsaved changes')}>●</span>}
                   </button>
                 </div>
-
-                <div className="cc-inspector-body">
-                  {selectedNodeState && selectedNodeState.status !== 'idle' && (
-                    <div className={`cc-inspector-live status-${selectedNodeState.status}`}>
-                      <div className="cc-inspector-live-head">
-                        <span>
-                          {selectedNodeState.status === 'running'
-                            ? `${tr('运行中', 'Running')} · ${
-                                selectedNodeState.startedAt
-                                  ? Math.max(
-                                      0,
-                                      Math.floor(
-                                        (nowTick - new Date(selectedNodeState.startedAt).getTime()) /
-                                          1000,
-                                      ),
-                                    )
-                                  : 0
-                              }s`
-                            : selectedNodeState.status === 'completed'
-                              ? `${tr('已完成', 'Done')}${
-                                  selectedNodeState.durationMs !== undefined
-                                    ? ` · ${(selectedNodeState.durationMs / 1000).toFixed(1)}s`
-                                    : ''
-                                }`
-                              : selectedNodeState.status === 'waiting_approval'
-                                ? tr('等待人工拍板', 'Awaiting Approval')
-                                : tr('执行失败', 'Failed')}
-                          {selectedNodeState.providerUsed ? ` (${selectedNodeState.providerUsed})` : ''}
-                        </span>
-                        {selectedNodeState.output?.trim() && (
-                          <button
-                            type="button"
-                            className="cc-tool-btn"
-                            style={{ padding: '1px 6px', fontSize: 10.5 }}
-                            onClick={() => {
-                              setSelectedArtifactId(selectedNode.id);
-                              setActiveTab('artifacts');
-                            }}
-                          >
-                            {tr('查看产出', 'View Output')}
-                          </button>
-                        )}
-                      </div>
-                      {selectedNodeState.error && (
-                        <div className="cc-inspector-live-err">{selectedNodeState.error}</div>
-                      )}
-                      {selectedNodeState.logs.length > 0 && (
-                        <pre className="cc-inspector-live-logs">
-                          {selectedNodeState.logs.slice(-12).join('\n')}
-                        </pre>
-                      )}
+                <div className="cc-inspector-body" key={inspectorTab}>
+                  {readingOutput ? <div className="cc-output-reader">
+                    <MarkdownView content={selectedNodeState?.output || ''} />
+                  </div> : !editingNode ? <>
+                    <div className={`cc-summary-state status-${selectedNodeState?.status || 'idle'}`}>
+                      <strong>{selectedNode.enabled === false ? tr('已停用', 'Disabled') : ({
+                        idle: routes.next.has(selectedNode.id) ? tr('下一步', 'Next') : tr('待命', 'Idle'),
+                        queued: tr('排队中', 'Queued'),
+                        running: tr('运行中', 'Running'),
+                        completed: tr('已完成', 'Completed'),
+                        waiting_approval: tr('等待人工拍板', 'Awaiting approval'),
+                        failed: tr('执行失败', 'Failed'),
+                        skipped: tr('已跳过', 'Skipped'),
+                      })[selectedNodeState?.status || 'idle']}</strong>
+                      {selectedNodeState?.status === 'running' && selectedNodeState.startedAt
+                        ? <span>{Math.max(0, Math.floor((nowTick - Date.parse(selectedNodeState.startedAt)) / 1000))}s</span>
+                        : selectedNodeState?.durationMs !== undefined && <span>{(selectedNodeState.durationMs / 1000).toFixed(1)}s</span>}
                     </div>
-                  )}
+                    {selectedNode.subtitle && <p className="cc-summary-desc">{selectedNode.subtitle}</p>}
+                    {selectedNodeState?.error && <div className="cc-inspector-live-err">{selectedNodeState.error}</div>}
+                    {selectedNodeState?.output?.trim() && <section className="cc-summary-section">
+                      <h4 className="cc-preview-heading">{tr('产出预览', 'Output preview')}
+                        <button type="button" onClick={() => setInspectorTab('output')}>{tr('展开阅读', 'Read more')}</button>
+                      </h4>
+                      <p className="cc-output-excerpt">{inspectorExcerpt(selectedNodeState.output)}</p>
+                    </section>}
+                    <section className="cc-summary-section">
+                      <h4>{tr('节点信息', 'Node information')}</h4>
+                      <dl>
+                        <dt>{tr('类型', 'Type')}</dt>
+                        <dd>{isEn ? KIND_META[selectedNode.kind]?.labelEn : KIND_META[selectedNode.kind]?.label}</dd>
+                        {MODEL_NODE_KINDS.has(selectedNode.kind) && <>
+                          <dt>{selectedNodeState?.providerUsed ? tr('实际使用', 'Used') : tr('执行模型', 'Model')}</dt>
+                          <dd>{selectedNodeState?.providerUsed || providers.find(p => p.id === selectedNode.providerId)?.shortName || selectedNode.providerId || tr('自动选择', 'Automatic')}</dd>
+                        </>}
+                        {(['target', 'source'] as const).map(side => {
+                          const related = routes.edges.filter(e => e[side] === selectedNode.id)
+                            .map(e => side === 'source' ? e.target : e.source);
+                          if (!related.length) return null;
+                          return <React.Fragment key={side}>
+                            <dt>{side === 'source' ? tr('下游', 'Downstream') : tr('上游', 'Upstream')}</dt>
+                            <dd>{related.map(id => workflow.nodes.find(n => n.id === id)?.title || id).join(isEn ? ', ' : '、')}</dd>
+                          </React.Fragment>;
+                        })}
+                      </dl>
+                    </section>
+                    {!!selectedNodeState?.logs.length && (
+                      <details className="cc-summary-section" open={selectedNodeState.status === 'running' || selectedNodeState.status === 'failed'}>
+                        <summary>{tr('执行日志', 'Execution log')} ({selectedNodeState.logs.length})</summary>
+                        <pre className="cc-inspector-live-logs">{selectedNodeState.logs.join('\n')}</pre>
+                      </details>
+                    )}
 
                   {run && selectedNodeState?.worktree && (
                     <WorktreePanel
@@ -4322,38 +4927,22 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                     />
                   )}
 
-                  {selectedNode.kind === 'llm' && (
-                    <label className="cc-wt-toggle">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedNode.codeEdits)}
-                        onChange={(e) => void onSaveNode({ ...selectedNode, codeEdits: e.target.checked })}
-                      />
-                      <span>
-                        <strong>{tr('在独立 git 工作区里改代码', 'Edit code in its own git worktree')}</strong>
-                        <small>
-                          {tr(
-                            '这个节点会在单独的分支和文件夹里直接改文件，并行节点互不覆盖；你的仓库不受影响，看过差异再决定合并或丢弃。仅本地命令行模型（Claude / Codex / Gemini CLI）可用。',
-                            'The node edits files on its own branch and folder, so parallel nodes never collide. Your repo is untouched until you review the diff and merge. Local CLI models only (Claude / Codex / Gemini CLI).',
-                          )}
-                        </small>
-                      </span>
-                    </label>
-                  )}
-
+                  </> : <>
+                  <p className="cc-edit-note">{tr('模型和选项自动保存。切换节点会保留文字草稿，离开画布前请保存。', 'Models and options auto-save. Text drafts survive node switches. Save before leaving the canvas.')}</p>
                   <div className="cc-field">
-                    <label>{tr('节点标题', 'Node Title')}</label>
+                    <label htmlFor="cc-edit-title">{tr('节点标题', 'Node Title')}</label>
                     <input
                       className="input"
                       style={{ padding: '6px 9px', fontSize: 12.5 }}
+                      id="cc-edit-title"
                       value={draftTitle}
                       onChange={(e) => setDraftTitle(e.target.value)}
                     />
                   </div>
 
                   <div className="cc-field">
-                    <label>{tr('职责说明', 'Description')}</label>
-                    <input
+                    <label htmlFor="cc-edit-description">{tr('职责说明', 'Description')}</label>
+                    <textarea rows={2} id="cc-edit-description"
                       className="input"
                       style={{ padding: '6px 9px', fontSize: 12 }}
                       value={draftSubtitle}
@@ -4364,8 +4953,8 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                   {selectedNode.kind !== 'human_input' && (
                     <div className="grid-2" style={{ marginBottom: 10 }}>
                       <div className="cc-field" style={{ marginBottom: 0 }}>
-                        <label>{tr('节点类型', 'Node Type')}</label>
-                        <select
+                        <label htmlFor="cc-edit-kind">{tr('节点类型', 'Node Type')}</label>
+                        <select id="cc-edit-kind"
                           className="select"
                           style={{ padding: '5px 8px', fontSize: 12 }}
                           value={selectedNode.kind}
@@ -4402,7 +4991,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
 
                       {MODEL_NODE_KINDS.has(selectedNode.kind) && (
                         <div className="cc-field" style={{ marginBottom: 0 }}>
-                          <label>
+                          <label htmlFor="cc-edit-provider">
                             {selectedNode.kind === 'debate'
                               ? tr('正方模型', 'Side A Model')
                               : selectedNode.kind === 'review_loop'
@@ -4412,6 +5001,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           <select
                             className="select"
                             style={{ padding: '5px 8px', fontSize: 12 }}
+                            id="cc-edit-provider"
                             value={selectedNode.providerId || ''}
                             onChange={(e) =>
                               void onSaveNode({ ...selectedNode, providerId: e.target.value })
@@ -4444,12 +5034,12 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           </datalist>
                           <div className="grid-2" style={{ marginBottom: 10 }}>
                             <div className="cc-field" style={{ marginBottom: 0 }}>
-                              <label title={tr('同一个成员（同一份订阅）里用哪个模型；留空用成员默认', 'Model within the member’s subscription; empty = member default')}>
+                              <label htmlFor="cc-edit-model" title={tr('同一个成员（同一份订阅）里用哪个模型；留空用成员默认', 'Model within the member’s subscription; empty = member default')}>
                                 {tr('本节点模型', 'Node Model')}
                               </label>
                               <input
                                 className="input"
-                                list={listId}
+                                id="cc-edit-model" list={listId}
                                 style={{ padding: '5px 8px', fontSize: 12 }}
                                 placeholder={member?.model || tr('成员默认', 'member default')}
                                 defaultValue={selectedNode.model || ''}
@@ -4461,10 +5051,11 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                               />
                             </div>
                             <div className="cc-field" style={{ marginBottom: 0 }}>
-                              <label>{tr('思考强度', 'Effort')}</label>
+                              <label htmlFor="cc-edit-effort">{tr('思考强度', 'Effort')}</label>
                               <select
                                 className="select"
                                 style={{ padding: '5px 8px', fontSize: 12 }}
+                                id="cc-edit-effort"
                                 value={selectedNode.effort || 'default'}
                                 onChange={(e) =>
                                   void onSaveNode({
@@ -4482,75 +5073,9 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                               </select>
                             </div>
                           </div>
-                          <div className="cc-field">
-                            <label
-                              title={tr(
-                                '主模型被限流或额度不够时，先降到同一订阅里的这个模型（比如 opus → sonnet），还不行再换「备用模型」。',
-                                'On rate limit / quota, first drop to this model of the same subscription, then the fallback member.',
-                              )}
-                            >
-                              {tr('同订阅降级到', 'Downgrade within subscription')}
-                            </label>
-                            <input
-                              className="input"
-                              list={listId}
-                              style={{ padding: '5px 8px', fontSize: 12 }}
-                              placeholder={tr('不降级', 'none')}
-                              defaultValue={selectedNode.downgradeModel || ''}
-                              key={`d-${selectedNode.id}-${selectedNode.downgradeModel || ''}`}
-                              onBlur={(e) => {
-                                const v = e.target.value.trim() || undefined;
-                                if (v !== selectedNode.downgradeModel) void onSaveNode({ ...selectedNode, downgradeModel: v });
-                              }}
-                            />
-                          </div>
                         </>
                       );
                     })()}
-
-                  {/* Recovery: retries on transient failures, fallback member on quota / rate limit */}
-                  {selectedNode.kind === 'llm' && (
-                    <div className="grid-2" style={{ marginBottom: 10 }}>
-                      <div className="cc-field" style={{ marginBottom: 0 }}>
-                        <label title={tr('超时、断网、进程崩溃这类临时失败会自动重试，间隔 5s / 15s / 30s', 'Timeouts, network errors and crashes are retried after 5s / 15s / 30s')}>
-                          {tr('失败自动重试', 'Auto Retry')}
-                        </label>
-                        <select
-                          className="select"
-                          style={{ padding: '5px 8px', fontSize: 12 }}
-                          value={String(selectedNode.retries ?? 1)}
-                          onChange={(e) => void onSaveNode({ ...selectedNode, retries: Number(e.target.value) })}
-                        >
-                          <option value="0">{tr('不重试', 'Off')}</option>
-                          <option value="1">{tr('1 次（默认）', '1 (default)')}</option>
-                          <option value="2">{tr('2 次', '2')}</option>
-                          <option value="3">{tr('3 次', '3')}</option>
-                        </select>
-                      </div>
-                      <div className="cc-field" style={{ marginBottom: 0 }}>
-                        <label title={tr('主模型额度用完、被限流或无法运行时，自动换成这个模型', 'Used when the main model is out of quota, rate-limited or cannot run')}>
-                          {tr('备用模型', 'Fallback Model')}
-                        </label>
-                        <select
-                          className="select"
-                          style={{ padding: '5px 8px', fontSize: 12 }}
-                          value={selectedNode.fallbackProviderId || ''}
-                          onChange={(e) =>
-                            void onSaveNode({ ...selectedNode, fallbackProviderId: e.target.value || undefined })
-                          }
-                        >
-                          <option value="">{tr('不设置', 'None')}</option>
-                          {providers
-                            .filter((p) => p.id !== selectedNode.providerId)
-                            .map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.shortName}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                    </div>
-                  )}
 
                   {/* Debate / Review Loop partner model & rounds */}
                   {(selectedNode.kind === 'review_loop' || selectedNode.kind === 'debate') && (
@@ -4687,7 +5212,7 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                           className="textarea"
                           rows={4}
                           style={{ fontSize: 12 }}
-                          value={draftPrompt || '{{previousOutput}}'}
+                          value={draftPrompt} placeholder="{{previousOutput}}"
                           onChange={(e) => setDraftPrompt(e.target.value)}
                         />
                       </div>
@@ -4771,161 +5296,53 @@ const InnerWorkflowCanvas: React.FC<WorkflowTemplateCanvasProps> = ({
                   {(selectedNode.kind === 'llm' ||
                     selectedNode.kind === 'consensus' ||
                     selectedNode.kind === 'review_loop') && (
-                    <div className="cc-field">
-                      <div className="cc-field-row">
-                        <label style={{ marginBottom: 0 }}>{tr('提示词模板', 'Prompt Template')}</label>
-                        <div className="cc-var-chips">
-                          {['{{requirement}}', '{{previousOutput}}', '{{repoContext}}'].map(
-                            (tok) => (
-                              <button
-                                key={tok}
-                                type="button"
-                                className="cc-var-chip"
-                                onClick={() =>
-                                  setDraftPrompt((prev) => (prev ? `${prev}\n${tok}` : tok))
-                                }
-                              >
-                                +{tok.replace(/[{}]/g, '')}
-                              </button>
-                            ),
-                          )}
-                        </div>
-                      </div>
-                      <textarea
-                        className="textarea"
-                        rows={5}
-                        style={{ fontSize: 12 }}
-                        value={draftPrompt}
-                        onChange={(e) => setDraftPrompt(e.target.value)}
-                      />
-                      {/* Reference one upstream node explicitly: its handoff summary or its full output */}
-                      {(selectedNode.dependsOn || []).length > 0 && (
-                        <div className="cc-ref-chips">
-                          <span>{tr('插入上游引用：', 'Insert upstream:')}</span>
-                          {(selectedNode.dependsOn || []).map((depId) => {
-                            const dep = workflow.nodes.find((n) => n.id === depId);
-                            if (!dep || dep.kind === 'human_input') return null;
-                            return (
-                              <span key={depId} className="cc-ref-chip">
-                                <em>{dep.title}</em>
-                                <button
-                                  type="button"
-                                  title={`{{summary.${depId}}}`}
-                                  onClick={() => setDraftPrompt((prev) => `${prev}${prev ? '\n' : ''}{{summary.${depId}}}`)}
-                                >
-                                  {tr('摘要', 'summary')}
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`{{full.${depId}}}`}
-                                  onClick={() => setDraftPrompt((prev) => `${prev}${prev ? '\n' : ''}{{full.${depId}}}`)}
-                                >
-                                  {tr('全文', 'full')}
-                                </button>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                    <PromptEditor node={selectedNode} nodes={workflow.nodes} value={draftPrompt}
+                      run={run?.workflow?.id === workflow.id ? run : null}
+                      providerName={providers.find(p => p.id === selectedNode.providerId)?.shortName}
+                      onChange={setDraftPrompt} onSave={handleSaveInspector} dirty={unsavedText} busy={busy} />
                   )}
 
-                  {/* How upstream outputs reach this node */}
-                  {selectedNode.kind === 'llm' && (
-                    <div className="cc-field">
-                      <label
-                        title={tr(
-                          '自动：上游输出 6000 字以内原样传，更长的改传它的「交接摘要」（没有摘要就保留开头和结尾）。代码改动清单始终保留。',
-                          'Auto: outputs up to 6000 chars pass whole; longer ones pass their handoff summary (or head + tail). Code-change lists are always kept.',
-                        )}
-                      >
-                        {tr('前序产出传递方式', 'Upstream Context')}
-                      </label>
-                      <select
-                        className="select"
-                        style={{ padding: '5px 8px', fontSize: 12 }}
-                        value={selectedNode.inputMode || 'auto'}
-                        onChange={(e) =>
-                          void onSaveNode({
-                            ...selectedNode,
-                            inputMode: e.target.value === 'auto' ? undefined : (e.target.value as 'full' | 'summary' | 'none'),
-                          })
-                        }
-                      >
-                        <option value="auto">{tr('自动（推荐，长输出只传交接摘要）', 'Auto (recommended)')}</option>
-                        <option value="full">{tr('完整（全文传入，最费 token）', 'Full (most tokens)')}</option>
-                        <option value="summary">{tr('仅摘要（最省）', 'Summary only (fewest tokens)')}</option>
-                        <option value="none">{tr('不传（只看需求和自己的提示词）', 'None')}</option>
-                      </select>
-                    </div>
-                  )}
-
-                  {selectedNode.dependsOn && selectedNode.dependsOn.length > 0 && (
-                    <div className="cc-field">
-                      <label>{tr('上游依赖（点击 × 断开）', 'Upstream Dependencies (click × to unlink)')}</label>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {selectedNode.dependsOn.map((depId) => {
-                          const depNode = workflow.nodes.find((n) => n.id === depId);
-                          return (
-                            <span key={depId} className="cc-dep-pill">
-                              <span>{depNode?.title || depId}</span>
-                              <button
-                                type="button"
-                                onClick={() => void handleRemoveDependency(selectedNode.id, depId)}
-                              >
-                                ×
-                              </button>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  <NodeAdvancedSettings selectedNode={selectedNode} providers={providers}
+                    nodes={workflow.nodes} onSaveNode={onSaveNode} handleRemoveDependency={handleRemoveDependency} />
+                  </>}
                 </div>
-
                 <div className="cc-inspector-foot">
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  {editingNode ? <>
                     {selectedNode.kind !== 'human_input' && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void handleDeleteSelectedNode()}
-                        title={tr('删除该节点', 'Delete node')}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      <button type="button" className="btn btn-sm btn-danger" disabled={busy || unsavedText} onClick={() => void handleDeleteSelectedNode()}
+                        title={tr('删除该节点', 'Delete node')}><Trash2 size={14} /></button>
                     )}
+                    {patch && !busy && <button type="button" className="btn btn-sm"
+                      title={tr('仅还原当前节点未保存的文字', 'Reset unsaved text for this node only')}
+                      onClick={() => setDrafts(prev => acknowledge(prev, selectedNode.id, patch))}>
+                      {tr('还原文字', 'Reset text')}
+                    </button>}
+                    <button type="button" className="btn btn-ink btn-sm" disabled={!patch || busy}
+                      title={tr('保存节点 (Ctrl/⌘ S)', 'Save node (Ctrl/⌘ S)')} aria-keyshortcuts="Control+s Meta+s"
+                      onClick={() => void handleSaveInspector()}>
+                      <Save size={14} />{busy ? tr('保存中…', 'Saving…') : tr('保存节点', 'Save Node')}
+                    </button>
+                  </> : <>
                     {run?.requirement && selectedNode.kind !== 'human_input' && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => onRerunFromNode(selectedNode.id)}
-                        title={tr('从此节点开始重新执行后续画布', 'Rerun canvas starting from this node')}
-                      >
-                        <RotateCcw size={12} />
-                        {tr('重跑', 'Rerun')}
+                      <button type="button" className="btn btn-sm" onClick={() => onRerunFromNode(selectedNode.id)}
+                        title={tr('从此节点开始重新执行后续画布', 'Rerun canvas starting from this node')}>
+                        <RotateCcw size={13} />{tr('重跑', 'Rerun')}
                       </button>
                     )}
-                    {run?.nodes[selectedNode.id]?.output?.trim() && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => handleOpenArtifact(selectedNode.id)}
-                      >
-                        <FileText size={12} />
-                        {tr('看产出', 'Output')}
+                    {isWaitingApproval && selectedNodeState?.status === 'waiting_approval' ? (
+                      <button type="button" className="btn btn-ink btn-sm" onClick={onOpenApproval}>
+                        <Hand size={14} />{tr('查看审批', 'Review')}
+                      </button>
+                    ) : selectedNodeState?.output?.trim() ? (
+                      <button type="button" className="btn btn-ink btn-sm" onClick={() => handleOpenArtifact(selectedNode.id)}>
+                        <FileText size={14} />{readingOutput ? tr('在产出页打开', 'Open in outputs') : tr('查看完整产出', 'View output')}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn btn-ink btn-sm" onClick={() => setInspectorTab('settings')}>
+                        {tr('编辑节点', 'Edit node')}
                       </button>
                     )}
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-ink btn-sm"
-                    onClick={() => void handleSaveInspector()}
-                  >
-                    <Save size={12} />
-                    {tr('保存节点', 'Save Node')}
-                  </button>
+                  </>}
                 </div>
               </aside>
             )}

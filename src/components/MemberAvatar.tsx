@@ -17,7 +17,7 @@ interface MemberAvatarProps {
   color?: string;
   size?: number;
   radius?: number;
-  status?: 'on' | 'busy' | 'off';
+  status?: 'on' | 'busy' | 'off' | 'standby';
   className?: string;
   onClick?: (e: React.MouseEvent) => void;
   title?: string;

@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { StartedServer } from '../server/index.js';
 import { startServer } from '../server/index.js';
 import { setupSharedBrowser } from './browserView.js';
+import { setupDesktopOverlay } from './desktopOverlay.js';
+import { setupSkydiveVoiceBar } from './skydiveVoiceBar.js';
 
 let mainWindow: BrowserWindow | null = null;
 let startedServer: StartedServer | null = null;
@@ -158,6 +160,8 @@ if (!gotLock) {
       startedServer = await bootBackend();
       mainWindow = createWindow(startedServer.port);
       setupSharedBrowser(mainWindow);
+      setupDesktopOverlay();
+      setupSkydiveVoiceBar(startedServer.port);
       if (focusWhenReady) {
         const win = mainWindow;
         win.once('ready-to-show', () => bringToFront(win));

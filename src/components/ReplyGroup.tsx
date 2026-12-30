@@ -1,3 +1,5 @@
+import { ReplyComparison } from './ReplyComparison';
+import { SearchTarget } from './MessageSearch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Code2, Columns3, FileText, Rows3, Table2 } from 'lucide-react';
 import type { ChatMessage } from '../../shared/types';
@@ -7,14 +9,56 @@ import { MemberAvatar } from './MemberAvatar';
 
 /** A long reply shown as a concise chatroom brief by default, expanding into full Markdown on demand. */
 export const FoldableContent: React.FC<{
+  messageId?: string;
   content: string;
   compact?: boolean;
   streaming?: boolean;
   disabled?: boolean;
   children: React.ReactNode;
-}> = ({ content, compact = true, streaming = false, disabled = false, children }) => {
+}> = ({ messageId, content, compact = true, streaming = false, disabled = false, children }) => {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
+  const target = React.useContext(SearchTarget);
+  React.useLayoutEffect(() => {
+    if (target && target.id === messageId) setOpen(true);
+  }, [target, messageId]);
+
+  const action = useRef<HTMLButtonElement>(null);
+  const restore = useRef(false);
+  const destination = useRef<number | 'table' | 'code' | null>(null);
+  const jump = (to: number | 'table' | 'code') => {
+    destination.current = to;
+    toggle();
+  };
+  const toggle = () => {
+    restore.current = true;
+    setOpen(value => !value);
+  };
+  React.useLayoutEffect(() => {
+    if (!restore.current) return;
+    restore.current = false;
+    const button = action.current;
+    if (!button) return;
+    const target = destination.current;
+    destination.current = null;
+    const body = button.closest('.fold-content');
+    const section = typeof target === 'number'
+      ? body?.querySelectorAll<HTMLElement>('h1,h2,h3,h4')[target]
+      : target === 'table' ? body?.querySelector<HTMLElement>('.reply-table-frame, .reply-table')
+      : target === 'code' ? body?.querySelector<HTMLElement>('.reply-code') : null;
+    if (section) section.tabIndex = -1;
+    (section || button).focus({ preventScroll: true });
+    const feed = button.closest('.studio-feed');
+    const turn = button.closest('.studio-ai-turn');
+    if (feed && turn) {
+      const top = (section || turn).getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      const end = feed.scrollHeight - feed.clientHeight;
+      const start = feed.scrollTop + top - 8;
+      // Avoid leaving a small sliver of the final card behind the composer.
+      const target = !open && end - start < 100 ? end : start;
+      feed.scrollTo({ top: target, behavior: 'instant' });
+    } else button.scrollIntoView({ block: 'nearest' });
+  }, [open]);
 
   const brief = useMemo(() => extractReplyBrief(content), [content]);
 
@@ -33,7 +77,7 @@ export const FoldableContent: React.FC<{
         <button
           type="button"
           className="fold-toggle"
-          onClick={() => setOpen(true)}
+          ref={action} aria-expanded={false} onClick={toggle}
         >
           <ChevronDown size={13} />
           <span>{tr('展开实时全文', 'Expand live stream')}</span>
@@ -51,22 +95,22 @@ export const FoldableContent: React.FC<{
           <div className="chat-brief-tags">
             {brief.headings.length >= 2 &&
               brief.headings.map((h, i) => (
-                <span key={`${h}_${i}`} className="chat-brief-chip">
+                <button key={`${h}_${i}`} type="button" title={h} className="chat-brief-chip" onClick={() => jump(i)}>
                   <FileText size={10} />
                   <span>{h}</span>
-                </span>
+                </button>
               ))}
             {brief.codeBlocks > 0 && (
-              <span className="chat-brief-chip is-meta">
+              <button type="button" className="chat-brief-chip is-meta" onClick={() => jump('code')}>
                 <Code2 size={10} />
                 <span>{tr(`${brief.codeBlocks} 段代码`, `${brief.codeBlocks} code`)}</span>
-              </span>
+              </button>
             )}
             {brief.hasTable && (
-              <span className="chat-brief-chip is-meta">
+              <button type="button" className="chat-brief-chip is-meta" onClick={() => jump('table')}>
                 <Table2 size={10} />
                 <span>{tr('含表格', 'Table')}</span>
-              </span>
+              </button>
             )}
           </div>
         )}
@@ -74,7 +118,7 @@ export const FoldableContent: React.FC<{
           <button
             type="button"
             className="chat-brief-expand-btn"
-            onClick={() => setOpen(true)}
+            ref={action} aria-expanded={false} onClick={toggle}
           >
             <ChevronDown size={13} />
             <span>
@@ -90,21 +134,18 @@ export const FoldableContent: React.FC<{
   }
 
   // Expanded full Markdown view with easy top & bottom collapse pills
-  const collapse = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.currentTarget.closest('.studio-ai-turn')?.scrollIntoView({ block: 'nearest' });
-    setOpen(false);
-  };
+
 
   return (
     <div className="fold-content is-expanded">
       <div className="chat-expanded-top">
-        <button type="button" className="fold-toggle is-compact-top" onClick={collapse}>
+        <button type="button" className="fold-toggle is-compact-top" ref={action} aria-expanded={true} onClick={toggle}>
           <ChevronUp size={12} />
           <span>{tr('收起为简洁版', 'Back to brief')}</span>
         </button>
       </div>
       <div className="fold-content-inner">{children}</div>
-      <button type="button" className="fold-toggle" onClick={collapse}>
+      <button type="button" className="fold-toggle" aria-expanded={true} onClick={toggle}>
         <ChevronUp size={13} />
         <span>{tr('收起为简洁版', 'Collapse to brief')}</span>
       </button>
@@ -148,6 +189,11 @@ export const ReplyGroup: React.FC<ReplyGroupProps> = ({ msgs, render, memberOf }
   const [picked, setPicked] = useState<string | null>(null);
   const [all, setAll] = useState(() => localStorage.getItem(ALL_KEY) !== '0');
   const lastId = msgs[msgs.length - 1].id;
+  const target = React.useContext(SearchTarget);
+  const match = !all && target && msgs.some(m => m.id === target.id) ? target : null;
+  React.useLayoutEffect(() => {
+    if (match) setPicked(match.id);
+  }, [match]);
   const shown = msgs.find((m) => m.id === picked) || msgs[msgs.length - 1];
   const people = new Set(msgs.map((m) => m.senderId)).size;
   const seen = useRef(new Set<string>(msgs.map((m) => m.id)));
@@ -175,9 +221,10 @@ export const ReplyGroup: React.FC<ReplyGroupProps> = ({ msgs, render, memberOf }
             ? tr(`${people} 位成员回复了 ${msgs.length} 条`, `${people} members, ${msgs.length} replies`)
             : tr(`${msgs.length} 条回复`, `${msgs.length} replies`)}
         </span>
+        <ReplyComparison msgs={msgs} memberOf={memberOf} preferred={all ? undefined : shown.id} />
         <button type="button" className="reply-group-mode" onClick={toggleAll} title={all ? tr('切为分页标签一条条对比', 'Switch to tabs') : tr('像群聊一样依次平铺展示', 'Show all replies in stream')}>
           {all ? <Columns3 size={12} /> : <Rows3 size={12} />}
-          {all ? tr('分页对比', 'Tabs') : tr('群聊平铺', 'Stream')}
+          {all ? tr('分页查看', 'Tabs') : tr('群聊平铺', 'Stream')}
         </button>
       </header>
       {!all && (

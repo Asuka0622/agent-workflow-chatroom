@@ -59,6 +59,8 @@ function runCmd(cmdStr, env) {
 
 const env = await resolveElectronMirrorEnv();
 
+// The desktop distribution includes the offline model as a Vite public asset.
+if (mode !== 'dev') await runCmd('node scripts/setup-prompt-model.mjs', env);
 // 1. Always build server + frontend first (parallel)
 await runCmd('node scripts/build.mjs', env);
 

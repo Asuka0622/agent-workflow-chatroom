@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertTriangle, ArrowDown,
   Bot,
   Brain,
   Check,
@@ -77,19 +77,46 @@ const StepRow: React.FC<{ step: LiveStep; defaultOpen?: boolean }> = ({ step, de
   );
 };
 
+const LiveMarkdown = React.memo(MarkdownView);
+
+function LiveText({ text }: { text: string }) {
+  const { tr } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  // Keep a stable snapshot while reading, even if the server trims the start of a long stream.
+  const [snapshot, pause] = useState<string | null>(null);
+  const following = snapshot === null;
+  React.useLayoutEffect(() => {
+    const el = box.current;
+    if (el && following) el.scrollTop = el.scrollHeight;
+  }, [text, following]);
+
+  return <div className="stream-window">
+    <div className="live-text" ref={box} role="region" tabIndex={0}
+      aria-label={tr('实时回复', 'Live reply')}
+      onScroll={e => {
+        const el = e.currentTarget;
+        const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+        if (gap <= 6) pause(null);
+        else if (following) pause(text);
+      }}>
+      <LiveMarkdown content={snapshot ?? text} />
+    </div>
+    {!following && <button type="button" className="stream-resume" onClick={() => {
+      pause(null);
+      box.current?.focus({ preventScroll: true });
+    }}>
+      <ArrowDown size={13} />{snapshot === text ? tr('继续跟随', 'Resume') : tr('回到最新', 'Latest')}
+    </button>}
+  </div>;
+}
+
 /** While a member is working: the steps so far (newest at the bottom) and the reply as it is written. */
 export const LiveProgress: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   const { tr } = useI18n();
-  const textRef = useRef<HTMLDivElement>(null);
   const [showAll, setShowAll] = useState(false);
   const steps = msg.steps || [];
   const shown = showAll ? steps : steps.slice(-5);
 
-  // keep the newest text in view while it streams
-  useEffect(() => {
-    const el = textRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [msg.liveText]);
 
   if (!steps.length && !msg.liveText) return null;
   return (
@@ -108,12 +135,7 @@ export const LiveProgress: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
           </ol>
         </div>
       )}
-      {msg.liveText && (
-        <div className="live-text" ref={textRef} aria-live="polite">
-          <MarkdownView content={msg.liveText} />
-          <span className="live-caret" aria-hidden="true" />
-        </div>
-      )}
+      {msg.liveText && <LiveText text={msg.liveText} />}
     </div>
   );
 };

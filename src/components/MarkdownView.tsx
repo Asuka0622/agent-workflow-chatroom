@@ -1,4 +1,69 @@
 import React from 'react';
+import { Check, Copy, WrapText, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useI18n } from '../i18n';
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = React.useState(false);
+  const block = React.useRef<HTMLDivElement>(null);
+  const restoreLine = React.useRef<number | null>(null);
+  function toggleCode() {
+    const root = block.current;
+    const feed = root?.closest<HTMLElement>('.studio-feed');
+    const pre = root?.querySelector('pre');
+    if (root && feed && pre) {
+      const offset = feed.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      // Transfer the reading offset between the inner scroller and the chat feed.
+      restoreLine.current = expanded ? Math.max(0, offset) : pre.scrollTop;
+    }
+    setExpanded(v => !v);
+  }
+  React.useLayoutEffect(() => {
+    const offset = restoreLine.current;
+    restoreLine.current = null;
+    const root = block.current;
+    const feed = root?.closest<HTMLElement>('.studio-feed');
+    const pre = root?.querySelector('pre');
+    if (!root || !feed || !pre || !offset) return;
+    const top = root.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+    pre.scrollTop = expanded ? 0 : offset;
+    feed.scrollTop += top + (expanded ? offset : 0);
+  }, [expanded]);
+  const lines = code.split('\n').length;
+  const [wrap, setWrap] = React.useState(false);
+  const [result, setResult] = React.useState<'idle' | 'copied' | 'failed'>('idle');
+  React.useEffect(() => {
+    if (result === 'idle') return;
+    const timer = window.setTimeout(() => setResult('idle'), 2000);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setResult('copied');
+    } catch {
+      setResult('failed');
+    }
+  };
+  return (
+    <div className="reply-code" ref={block}>
+      <div className="reply-code-tools">
+        <span>{language || tr('代码', 'Code')}</span>
+        {lines > 16 && <button type="button" aria-expanded={expanded} onClick={toggleCode}>
+          {expanded ? tr('收起', 'Collapse') : tr('展开 ' + lines + ' 行', 'Show ' + lines + ' lines')}
+        </button>}
+        <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
+          <WrapText size={14} />{tr('换行', 'Wrap')}
+        </button>
+        <button type="button" aria-live="polite" onClick={copy}>
+          {result === 'copied' ? <Check size={14} /> : <Copy size={14} />}
+          {result === 'failed' ? tr('复制失败', 'Failed') : result === 'copied' ? tr('已复制', 'Copied') : tr('复制代码', 'Copy code')}
+        </button>
+      </div>
+      <pre style={lines > 16 && !expanded ? { maxHeight: 'min(36vh, 320px)' } : undefined} tabIndex={0} className={wrap ? 'wrap-code' : ''}><code>{code}</code></pre>
+    </div>
+  );
+}
 
 function renderInline(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
@@ -26,7 +91,48 @@ function renderInline(text: string): React.ReactNode[] {
   return parts;
 }
 
+function ReplyTable({ children, columns }: { children: React.ReactNode; columns: number }) {
+  const { tr } = useI18n();
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = React.useState(0);
+  const measure = React.useCallback(() => {
+    const el = ref.current;
+    if (el) setEdges((el.scrollLeft > 1 ? 1 : 0) | (el.scrollWidth - el.clientWidth - el.scrollLeft > 1 ? 2 : 0));
+  }, []);
+  React.useLayoutEffect(() => {
+    const el = ref.current!;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(el.querySelector('table')!);
+    measure();
+    return () => observer.disconnect();
+  }, [measure]);
+  const scroll = (dir: number) => {
+    const el = ref.current!;
+    const headers = Array.from(el.querySelectorAll('th'));
+    const pinned = headers.length && getComputedStyle(headers[0]).position === 'sticky' ? headers[0].offsetWidth : 0;
+    const step = Math.max(60, el.clientWidth - pinned);
+    const limit = el.scrollWidth - el.clientWidth;
+    const target = Math.max(0, Math.min(limit, el.scrollLeft + dir * step));
+    // Align the next page to complete columns unless one column exceeds the viewport.
+    const stops = [0, ...headers.slice(1).map(h => h.offsetLeft - pinned), limit]
+      .filter(x => x >= 0 && x <= limit && dir * (x - el.scrollLeft) > 1 && Math.abs(x - el.scrollLeft) <= step + 1);
+    const left = stops.length ? (dir > 0 ? Math.max(...stops) : Math.min(...stops)) : target;
+    el.scrollTo({ left,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  };
+  return <div className="reply-table-frame">
+    {edges !== 0 && <div className="reply-table-nav">
+      <span>{tr('共 ' + columns + ' 列', columns + ' columns')}</span>
+      <button type="button" disabled={!(edges & 1)} aria-label={tr('向左查看表格', 'Scroll table left')} onClick={() => scroll(-1)}><ChevronLeft size={16} /></button>
+      <button type="button" disabled={!(edges & 2)} aria-label={tr('向右查看表格', 'Scroll table right')} onClick={() => scroll(1)}><ChevronRight size={16} /></button>
+    </div>}
+    <div ref={ref} className="reply-table" onScroll={measure} tabIndex={0} role="region" aria-label={tr('表格', 'Table')}>{children}</div>
+  </div>;
+}
+
 export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
+  const { tr } = useI18n();
   if (!content.trim()) {
     return <p style={{ color: '#94a3b8', fontSize: 13 }}>暂无产出内容。</p>;
   }
@@ -49,9 +155,7 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
       }
       i++;
       blocks.push(
-        <pre key={key++}>
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
+        <CodeBlock key={key++} language={line.trim().slice(3).trim().split(/\s+/)[0]} code={codeLines.join('\n')} />,
       );
       continue;
     }
@@ -78,11 +182,12 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
         i++;
       }
       blocks.push(
-        <table key={key++}>
+        <ReplyTable key={key++} columns={headers.length}>
+        <table>
           <thead>
             <tr>
               {headers.map((h, idx) => (
-                <th key={idx}>{renderInline(h)}</th>
+                <th scope="col" key={idx}>{renderInline(h)}</th>
               ))}
             </tr>
           </thead>
@@ -95,12 +200,18 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
               </tr>
             ))}
           </tbody>
-        </table>,
+        </table>
+        </ReplyTable>,
       );
       continue;
     }
 
     // Headings
+    if (line.startsWith('#### ')) {
+      blocks.push(<h4 key={key++}>{renderInline(line.slice(5))}</h4>);
+      i++;
+      continue;
+    }
     if (line.startsWith('### ')) {
       blocks.push(<h3 key={key++}>{renderInline(line.slice(4))}</h3>);
       i++;
@@ -168,7 +279,7 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
         i++;
       }
       blocks.push(
-        <ol key={key++}>
+        <ol key={key++} start={parseInt(line, 10)}>
           {items.map((item, idx) => (
             <li key={idx}>{renderInline(item)}</li>
           ))}

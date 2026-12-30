@@ -45,6 +45,7 @@ interface TaskWorkspaceDrawerProps {
   workflowTemplates: WorkflowPresetTemplate[];
   providers: ProviderConfig[];
   run: WorkflowRun | null;
+  progressTarget?: { nodeId: string } | null;
   activeTab: WorkspaceTab;
   onChangeTab: (tab: WorkspaceTab) => void;
   onClose: () => void;
@@ -130,6 +131,7 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   workflowTemplates,
   providers,
   run,
+  progressTarget,
   activeTab,
   onChangeTab,
   onClose,
@@ -268,6 +270,12 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
   );
 
   // Progress calculation
+  const targetItem = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (!progressTarget || activeTab !== 'progress') return;
+    targetItem.current?.focus({ preventScroll: true });
+    targetItem.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  }, [progressTarget, activeTab]);
   const progressNodes = (run?.workflow ?? workflow).nodes;
   const progressStats = useMemo(() => {
     const activeNodes = progressNodes.filter((node) => node.enabled !== false && node.kind !== 'human_input');
@@ -490,10 +498,13 @@ export const TaskWorkspaceDrawer: React.FC<TaskWorkspaceDrawerProps> = ({
                 })();
 
                 return (
-                  <div key={node.id} className={`tl-item status-${status}`}>
+                  <div key={node.id}
+                    ref={progressTarget?.nodeId === node.id ? targetItem : undefined}
+                    tabIndex={-1}
+                    className={`tl-item status-${status}`}>
                     <div className="tl-rail">
                       <div className="tl-icon">{icon}</div>
-                      {idx < workflow.nodes.length - 1 && <div className="tl-line" />}
+                      {idx < progressNodes.length - 1 && <div className="tl-line" />}
                     </div>
 
                     <div className="tl-content">

@@ -6,6 +6,7 @@ import { readAgentProgressReport } from '../shared/workflowActivity.js';
 import { engine } from './engine.js';
 import { listRuns, loadProviders, updateMemberQuota } from './store.js';
 import { BROWSER_TOOLS, browserAvailable, callBrowserTool } from './sharedBrowser.js';
+import { DESKTOP_TOOLS, callDesktopTool, desktopAvailable, getDesktopMode } from './desktopPilot.js';
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -370,19 +371,23 @@ export async function handleMcpJsonRpc(
   }
 
   if (method === 'tools/list') {
-    // the shared browser comes along while the desktop app runs; agentId says who is acting
-    const tools = browserAvailable()
-      ? [
-          ...MCP_TOOLS,
-          ...BROWSER_TOOLS.map((t) => ({
-            ...t,
-            inputSchema: {
-              ...t.inputSchema,
-              properties: { ...t.inputSchema.properties, agentId: { type: 'string', description: 'Your chatroom agentId, so the user sees who is acting.' } },
-            },
-          })),
-        ]
-      : MCP_TOOLS;
+    // the shared browser & Skydive desktop pilot come along while available; agentId says who is acting
+    const withAgentId = <T extends { inputSchema: { properties: Record<string, unknown> } }>(list: T[]) =>
+      list.map((t) => ({
+        ...t,
+        inputSchema: {
+          ...t.inputSchema,
+          properties: {
+            ...t.inputSchema.properties,
+            agentId: { type: 'string', description: 'Your chatroom agentId, so the user sees who is acting.' },
+          },
+        },
+      }));
+    const tools = [
+      ...MCP_TOOLS,
+      ...(browserAvailable() ? withAgentId(BROWSER_TOOLS) : []),
+      ...(desktopAvailable() && getDesktopMode() !== 'off' ? withAgentId(DESKTOP_TOOLS) : []),
+    ];
     return {
       jsonrpc: '2.0',
       id,
@@ -400,6 +405,11 @@ export async function handleMcpJsonRpc(
       const agentId = typeof toolArgs.agentId === 'string' ? toolArgs.agentId : '';
       const actor = agentHub.listAgents().find((a) => a.id === agentId)?.name || agentId || '外接成员';
       return { jsonrpc: '2.0', id, result: await callBrowserTool(toolName, toolArgs, actor) };
+    }
+    if (toolName.startsWith('desktop_')) {
+      const agentId = typeof toolArgs.agentId === 'string' ? toolArgs.agentId : '';
+      const actor = agentHub.listAgents().find((a) => a.id === agentId)?.name || agentId || '外接成员';
+      return { jsonrpc: '2.0', id, result: await callDesktopTool(toolName, toolArgs, actor) };
     }
     const toolResult = await executeMcpTool(toolName, toolArgs, signal);
     return {

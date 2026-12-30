@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ArrowRight, ChevronRight, FolderOpen, Layers, Sparkles } from 'lucide-react';
+import { ChevronRight, FolderOpen, Layers, Sparkles } from 'lucide-react';
 import type { WorkflowRun } from '../../shared/types';
 import { BRAND } from '../brand';
 import { useI18n } from '../i18n';
@@ -24,6 +24,7 @@ export interface CoverStep {
 }
 
 interface QuickAction {
+  hint?: string;
   label: string;
   onPick: () => void;
 }
@@ -32,6 +33,7 @@ interface JournalCoverProps {
   appMode?: 'simple' | 'pro';
   showRinne: boolean;
   issue: CoverIssue;
+  memberCount: number;
   workflowName: string;
   steps: CoverStep[];
   quickActions: QuickAction[];
@@ -175,7 +177,7 @@ const ApGlyphBrandLoop: React.FC = () => (
 export const JournalCover: React.FC<JournalCoverProps> = ({
   appMode = 'pro',
   showRinne,
-  issue,
+  issue, memberCount,
   workflowName,
   steps,
   quickActions,
@@ -208,23 +210,22 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
 
         <h1 className="ap-welcome-title">
           {isDefaultTitle
-            ? tr('多模型本地协作工作台', 'Multi-Agent Local Studio')
+            ? tr('今天想一起做什么？', 'What shall we work on?')
             : issue.title}
         </h1>
 
         <p className="ap-welcome-sub">
           {brief
             ? brief
-            : tr(
-                '将 Claude、DeepSeek、Gemini、Codex 与本地模型汇于一处，随时并行讨论、协作改码或运行可视化工作流。',
-                'Bring Claude, DeepSeek, Gemini, Codex, and local models into one calm, private workspace.',
-              )}
+            : memberCount
+              ? tr('在下方写下任务，用 @ 选择成员。也可以从示例开始。', 'Describe a task below and @ a member, or start with an example.')
+              : tr('先邀请一位成员，再输入任务。你也可以先试填示例。', 'Invite a member to start chatting, or try an example first.')}
         </p>
 
         <div className="ap-welcome-pills">
           <span className="ap-meta-pill">
             <span className="ap-meta-pill-dot" />
-            {tr('纯本地运行 · 零上传', 'Localhost Only')}
+            {tr(memberCount + ' 位成员', memberCount === 1 ? '1 member' : memberCount + ' members')}
           </span>
           {appMode === 'pro' && (
             <span className="ap-meta-pill">
@@ -267,7 +268,7 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
                 <div className="ap-quick-hint">
                   {idx === 0
                     ? tr('连接本机 CLI、IDE 或桌面 AI', 'Connect CLI, IDE, or desktop AI')
-                    : tr('填入提示词并立即开始协作', 'Prefill prompt and start collaborating')}
+                    : action.hint}
                 </div>
               </div>
               <ChevronRight size={15} className="ap-quick-arrow" />
@@ -294,8 +295,16 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
 
       {/* Active Workflow Grouped Card (macOS Settings style — Pro mode) */}
       {appMode === 'pro' && (
-      <div className="ap-pipeline-card">
-        <div className="ap-pipeline-head">
+      <details className="ap-pipeline-card" onToggle={e => {
+        const panel = e.currentTarget;
+        if (!panel.open) return;
+        const feed = panel.closest('.studio-feed');
+        if (feed) {
+          const offset = panel.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+          feed.scrollBy({ top: offset - 12, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+        }
+      }}>
+        <summary className="ap-pipeline-head">
           <div className="ap-pipeline-title-wrap">
             <Layers size={14} style={{ color: 'var(--ap-accent)', flexShrink: 0 }} />
             <span className="ap-pipeline-title">{workflowName}</span>
@@ -303,15 +312,15 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
               {isEn ? `${steps.length} stages` : `${steps.length} 步`}
             </span>
           </div>
-          <button type="button" className="ap-pipeline-link" onClick={onOpenSteps}>
-            <span>{tr('编排画布', 'Edit Canvas')}</span>
-            <ArrowRight size={13} />
-          </button>
-        </div>
+          <span className="ap-pipeline-link">
+            <span>{tr('步骤预览', 'Preview steps')}</span>
+            <ChevronRight size={14} />
+          </span>
+        </summary>
 
         {steps.length === 0 ? (
           <div className="ap-pipeline-foot">
-            <span>{tr('尚未配置工作流步骤，点击右上角「编排画布」开始创建。', 'No stages yet. Click Edit Canvas to build one.')}</span>
+            <span>{tr('打开可视化画布，添加第一个步骤。', 'Open the canvas to add the first step.')}</span>
           </div>
         ) : (
           <div className="ap-pipeline-list">
@@ -342,7 +351,7 @@ export const JournalCover: React.FC<JournalCoverProps> = ({
             ))}
           </div>
         </div>
-      </div>
+      </details>
       )}
     </section>
   );

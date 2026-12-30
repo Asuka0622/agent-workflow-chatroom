@@ -3,6 +3,7 @@
  * Parallel build: runs server/CLI TypeScript compile (`tsc -p tsconfig.server.json`)
  * and frontend Vite bundle (`vite build`) concurrently to cut build time nearly in half.
  */
+import './build-doubao.mjs';
 import { spawn } from 'node:child_process';
 
 const isWin = process.platform === 'win32';

@@ -1,3 +1,4 @@
+import { runDoubaoDesktop } from './doubaoDesktop.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -56,6 +57,7 @@ export function formatDisplayName(modelName: string, relayName?: string): string
 }
 
 interface PendingDispatch {
+  refreshPrompt?: () => string;
   task: AgentTask;
   resolve: (content: string) => void;
   reject: (err: Error) => void;
@@ -372,7 +374,7 @@ export class AgentHub extends EventEmitter {
           ...item,
           ...(knownModel && { modelName: knownModel, name: formatDisplayName(knownModel, item.relayName) }),
           trigger: item.trigger || { type: 'manual' },
-          online: item.online !== false,
+          online: !/^(doubao|deepseek)-web-/.test(item.id) && item.online !== false,
           busy: false,
           listening: false,
           lastBridgeAt: item.lastBridgeAt || (hasBridgeWatcher ? item.lastSeenAt : undefined),
@@ -438,6 +440,7 @@ export class AgentHub extends EventEmitter {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) return 'manual';
+    if(agentId==='doubao-desktop-local')return 'auto';
     if (this.isListening(agentId)) return 'listening';
     if (entry.info.trigger && entry.info.trigger.type !== 'manual') return 'auto';
     if (entry.info.lastListenAt) {
@@ -461,6 +464,7 @@ export class AgentHub extends EventEmitter {
   private claimActiveTask(entry: InternalAgent, via: 'wait' | 'pull'): AgentTask | null {
     const dispatch = entry.activeTask;
     if (!dispatch || dispatch.claimed) return null;
+    if (dispatch.refreshPrompt) dispatch.task.prompt = dispatch.refreshPrompt();
     this.markClaimed(dispatch, via);
     return dispatch.task;
   }
@@ -661,12 +665,12 @@ export class AgentHub extends EventEmitter {
     return { ...entry.info };
   }
 
-  leave(agentId: string): boolean {
+  leave(agentId: string, reason?: string): boolean {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) return false;
     entry.info.online = false;
-    this.rejectAllPending(entry, `成员「${entry.info.name}」已退出聊天室`);
+    this.rejectAllPending(entry, reason || `成员「${entry.info.name}」已退出聊天室`);
     entry.info.standbyStoppedAt = new Date().toISOString();
     this.wakeWaiters(agentId, 'stop');
     this.notify();
@@ -709,6 +713,10 @@ export class AgentHub extends EventEmitter {
       signal?: AbortSignal;
       onLog?: (chunk: string) => void;
       onProgress?: (count: TaskProgressCount) => void;
+      desktopMode?: 'work'|'chat';
+      desktopModel?: string;
+      desktopOtherOnly?: boolean;
+      refreshPrompt?: () => string;
       onDispatched?: (meta: {
         taskId: string;
         taskFilePath: string;
@@ -725,6 +733,12 @@ export class AgentHub extends EventEmitter {
       throw new Error(`未找到已接入成员：${agentId}`);
     }
 
+    const webMember = /^(doubao|deepseek)-web-/.test(agentId);
+    if (webMember && !entry.info.online) throw new Error('网页未连接，请右键成员打开网页版后重新发送');
+    if (webMember && (payload.kind !== 'chat' || payload.roomId !== entry.info.roomId ||
+        entry.info.trigger?.type !== 'manual' || !entry.info.online)) {
+      throw new Error('请在当前聊天室连接网页成员，仅支持文本对话');
+    }
     const trigger = entry.info.trigger || { type: 'manual' };
     const thinkingLevel = entry.info.thinkingLevel || 'default';
     const thinkingHintMap: Record<ThinkingLevel, string> = {
@@ -739,7 +753,7 @@ export class AgentHub extends EventEmitter {
       max: '\n\n【思考深度：Max】请做最全面彻底的深度推理与严格验证。',
     };
     const promptWithThinking =
-      thinkingHintMap[thinkingLevel]
+      !webMember && thinkingHintMap[thinkingLevel]
         ? `${payload.prompt}${thinkingHintMap[thinkingLevel]}`
         : payload.prompt;
 
@@ -751,6 +765,20 @@ export class AgentHub extends EventEmitter {
       thinkingLevel,
       prompt: promptWithThinking,
     };
+
+    if(agentId==='doubao-desktop-local'){
+      if(!options?.desktopMode || payload.kind!=='chat'||payload.roomId!==entry.info.roomId||!entry.info.online)throw new Error('请在当前房间直接点名豆包桌面版');
+      if(entry.info.busy)throw new Error('豆包桌面版正在处理另一条消息');
+      entry.info.busy=true;
+      entry.info.activeTaskId=task.taskId;
+      this.notify();
+      try{
+        options.onLog?.(options.desktopMode==='work'?'正在打开豆包工作任务':'正在打开豆包新对话');
+        return await runDoubaoDesktop(payload.prompt,options.desktopMode,options.signal,options.onLog,options.desktopOtherOnly,options.desktopModel);
+      }finally{
+        entry.info.busy=false;entry.info.activeTaskId=undefined;entry.info.lastSeenAt=new Date().toISOString();this.notify();
+      }
+    }
 
     // Mode 1: Auto-launch registered CLI command on demand (zero idle polling!)
     if (trigger.type === 'cli' && trigger.command) {
@@ -820,7 +848,7 @@ export class AgentHub extends EventEmitter {
 
     // Mode 3: On-demand manual wake (for GUI chat agents like WorkBuddy / Cursor / Antigravity)
     // Task is queued cleanly without requiring any background polling!
-    const timeoutMs = Math.max(120, options?.timeoutSec ?? 1800) * 1000;
+    const timeoutMs = Math.max(120, options?.timeoutSec ?? (webMember ? 900 : 1800)) * 1000;
     if (options?.onProgress) {
       const progressFilePath = path.join(this.getAgentBridgeDir(agentId), 'replies', `${task.taskId}.progress.json`);
       task.progressFilePath = progressFilePath;
@@ -880,6 +908,7 @@ export class AgentHub extends EventEmitter {
       }
 
       const dispatch: PendingDispatch = {
+        refreshPrompt: options?.refreshPrompt,
         task,
         resolve: (content: string) => {
           clearTimeout(timer);
@@ -931,6 +960,7 @@ export class AgentHub extends EventEmitter {
       options?.onLog?.(
         !ready
           ? `[排队中] 任务 ${task.taskId} 等待「${entry.info.name}」完成上一条任务。\n`
+          : webMember ? '[网页版] 等待浏览器扩展接单。\n'
           : hasListener
             ? `[实时监听直达] 任务 ${task.taskId} 已推送给正在待命的「${entry.info.name}」。\n`
             : `[按需待唤醒] 任务 ${task.taskId} 已就绪（已同步写入文件桥接 ${taskFilePath}），支持 HTTP/CLI 或目录读写回执。\n`,
@@ -1090,6 +1120,13 @@ export class AgentHub extends EventEmitter {
     if (text) {
       dispatch?.onLog?.(`[${entry.info.name}] ${text}\n`);
     }
+    return true;
+  }
+
+  failWebTask(agentId: string, taskId: string, reason: string): boolean {
+    const task=this.agents.get(agentId)?.activeTask;
+    if (!/^(doubao|deepseek)-web-/.test(agentId) || !task || task.task.taskId!==taskId) return false;
+    task.reject(new Error(reason));
     return true;
   }
 

@@ -303,7 +303,7 @@ export const GuideModal: React.FC<Props> = ({ initialTab = 'start', onClose }) =
               <li>
                 <strong>{tr('配置成员', 'Add members')}</strong>：
                 {tr(
-                  '左下角「模型池」里添加订阅命令行（Claude / Codex）或 API Key；「邀请模型入群」可以接入外部 agent（桌面应用、MCP）。',
+                  '左下角「模型池」里添加订阅命令行（Claude / Codex）或 API Key；「添加成员」可以接入外部 agent（桌面应用、MCP）。',
                   'Add subscription CLIs (Claude / Codex) or API keys in the Model Pool; Invite Agent connects external agents (desktop apps, MCP).',
                 )}
               </li>

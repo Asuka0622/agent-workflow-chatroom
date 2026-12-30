@@ -11,6 +11,7 @@ export interface EditableMember {
   name: string;
   kind: 'agent' | 'provider';
   presence?: MemberPresence;
+  needsWake?: boolean;
   subtitle?: string;
   avatar?: string;
   color: string;
@@ -124,6 +125,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   const [avatar, setAvatar] = useState(member.avatar || '');
   const [color, setColor] = useState(member.color || '#18181b');
   const [presence, setPresence] = useState<MemberPresence>(member.presence || 'idle');
+  const standby = presence === 'idle' && member.needsWake;
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const inferredDefaultMode: QuotaTrackMode =
@@ -454,13 +456,20 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="modal"
+        className="modal member-profile"
+        role="dialog" aria-modal="true" aria-labelledby="member-profile-title"
+        onKeyDown={e => {
+          if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.defaultPrevented) return;
+          e.stopPropagation();
+          if (confirmDelete) setConfirmDelete(false);
+          else onClose();
+        }}
         style={{ maxWidth: 488 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2>{tr('成员详情与用量', 'Member Profile & Usage')}</h2>
-          <button type="button" className="mini-icon-btn" onClick={onClose} title={tr('关闭', 'Close')}>
+          <h2 id="member-profile-title">{tr('成员详情与用量', 'Member Profile & Usage')}</h2>
+          <button autoFocus type="button" className="mini-icon-btn" onClick={onClose} title={tr('关闭', 'Close')}>
             <X size={16} />
           </button>
         </div>
@@ -475,26 +484,27 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 color={color}
                 size={54}
                 radius={14}
-                status={presence === 'working' ? 'busy' : presence === 'idle' ? 'on' : 'off'}
+                status={standby ? 'standby' : presence === 'working' ? 'busy' : presence === 'idle' ? 'on' : 'off'}
               />
               <div className="member-edit-preview-info">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                   <div className="member-edit-preview-name">
                     {name.trim() || member.name}
                   </div>
-                  <span className={`presence-pill is-${presence}`}>
-                    <span className={`presence-dot ${presence}`} />
+                  <span className={`presence-pill is-${standby ? 'standby' : presence}`}>
+                    <span className={`presence-dot ${standby ? 'standby' : presence}`} />
                     {presence === 'working'
                       ? tr('工作中', 'Working')
                       : presence === 'idle'
-                        ? tr('在线 · 空闲', 'Online · Idle')
+                        ? standby ? tr('需唤醒', 'Wake required') : tr('就绪', 'Ready')
                         : tr('离线', 'Offline')}
                   </span>
                 </div>
                 <div className="member-edit-preview-meta">
                   {member.subtitle || (member.kind === 'agent' ? tr('已接入外部模型', 'Connected External Agent') : tr('本地订阅 / API 模型', 'Local CLI / API Model'))}
                 </div>
-                <div className="member-edit-upload-row">
+              </div>
+              <div className="member-edit-upload-row">
                   <input
                     ref={fileRef}
                     type="file"
@@ -533,7 +543,6 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       {presence === 'offline' ? tr('恢复在线', 'Set Online') : tr('设为离线', 'Set Offline')}
                     </button>
                   )}
-                </div>
               </div>
             </div>
 
@@ -743,6 +752,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 </div>
               )}
 
+              <details className="member-calibration">
+                <summary>{onSaveQuota ? tr('校准用量与配额', 'Adjust usage and quota') : tr('用量说明', 'Usage details')}</summary>
               {onSaveQuota && (
                 <div className="member-quota-editor">
                   <div className="member-quota-tabs">
@@ -756,6 +767,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                         key={tab.id}
                         type="button"
                         className={`member-quota-tab ${quotaMode === tab.id ? 'active' : ''}`}
+                        aria-pressed={quotaMode === tab.id}
                         onClick={() => setQuotaMode(tab.id)}
                       >
                         {tab.label}
@@ -1034,15 +1046,16 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     ? '说明：WorkBuddy 等客户端未向本地第三方应用公开积分查询接口（本工具不抓取私密登录态）；填一次当前官方剩余积分与每次扣减量后，聊天室会随每次回复自动递减，也可随时校准或由对方通过 --credits-remaining 上报。'
                     : '说明：订阅制桌面端（AWS Quick / Gemini 等）未向第三方公开账户用量接口；可在此按官方窗口 % 校准，或由对方回复时附带 --used-pct / --credits-remaining 自动更新。'}
               </div>
+              </details>
               {quotaMsg && <div className="member-usage-feedback">{quotaMsg}</div>}
             </div>
 
             {/* Quick Rename */}
             <div className="field">
-              <label>{tr('显示名称（支持 @点名）', 'Display Name (used for @mentions)')}</label>
+              <label htmlFor="member-display-name">{tr('显示名称（支持 @点名）', 'Display Name (used for @mentions)')}</label>
               <input
                 className="input"
-                autoFocus
+                id="member-display-name"
                 maxLength={48}
                 placeholder={tr('输入聊天室中的显示名称，如 Claude / 主架构师', 'Display name in chatroom, e.g. Claude / Lead Architect')}
                 value={name}

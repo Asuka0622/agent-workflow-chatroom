@@ -5,6 +5,13 @@ export interface DesktopApi {
   getInfo: () => Promise<{ isDesktop: boolean; version: string; dataDir: string }>;
   /** the shared browser panel (desktop only) */
   browser?: SharedBrowserApi;
+  /** Skydive floating voice command bar (desktop only) */
+  skydive?: {
+    openVoiceBar: () => Promise<boolean>;
+    hideVoiceBar: () => Promise<boolean>;
+    resizeVoiceBar?: (height: number) => Promise<boolean>;
+    onSummon: (cb: () => void) => () => void;
+  };
 }
 
 export interface SharedBrowserState {

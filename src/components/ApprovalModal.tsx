@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { CheckCircle2, RotateCcw, X } from 'lucide-react';
 import type {
   ApprovalPayload,
@@ -13,6 +13,10 @@ interface ApprovalModalProps {
   run: WorkflowRun;
   workflow: WorkflowDefinition;
   providers: ProviderConfig[];
+  feedback: string;
+  onFeedback: (value: string) => void;
+  submitting: boolean;
+  gateTitle?: string;
   onClose: () => void;
   onSubmit: (payload: ApprovalPayload) => Promise<void>;
 }
@@ -22,11 +26,20 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
   workflow,
   providers,
   onClose,
-  onSubmit,
+  onSubmit, feedback, onFeedback, submitting, gateTitle,
 }) => {
   const { tr } = useI18n();
-  const [feedback, setFeedback] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [showPlans, setShowPlans] = useState(Boolean(run.nodes.proposal_a?.output || run.nodes.proposal_b?.output));
+  const dialog = useRef<HTMLDialogElement>(null);
+  React.useLayoutEffect(() => {
+    const el = dialog.current!;
+    const previous = document.activeElement;
+    el.showModal();
+    return () => {
+      el.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
   const [error, setError] = useState('');
 
   const providerMap = new Map(providers.map((p) => [p.id, p.shortName]));
@@ -56,37 +69,36 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
       );
       return;
     }
-    setSubmitting(true);
+
     try {
       await onSubmit({ decision, feedback: feedback.trim() });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal modal-xl" onClick={(e) => e.stopPropagation()}>
+    <dialog ref={dialog} className="modal-backdrop review-layer" aria-labelledby="review-title"
+      onCancel={e => { e.preventDefault(); if (!submitting) onClose(); }}
+      onClick={e => { if (e.target === e.currentTarget && !submitting) onClose(); }}>
+      <div className="modal modal-xl approval-review">
         <div className="modal-header">
-          <div>
-            <h2>{tr('人工拍板：双方案对比与合成定稿', 'Human Approval: Side-by-Side Comparison')}</h2>
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 3 }}>
-              {tr(
-                `方案 A（${labelA}）与方案 B（${labelB}）已完成对比合成，确认后继续推进后续板块。`,
-                `Proposal A (${labelA}) and Proposal B (${labelB}) are synthesized. Approve to continue downstream stages.`,
-              )}
-            </div>
+          <h2 id="review-title">{gateTitle || tr('人工拍板', 'Review')}</h2>
+          <div className="review-switch" role="group" aria-label={tr('查看方案', 'Review view')}>
+            <button type="button" aria-pressed={showPlans} onClick={() => setShowPlans(true)}>
+              {tr('对比 A / B', 'Compare A / B')}
+            </button>
+            <button type="button" aria-pressed={!showPlans} onClick={() => setShowPlans(false)}>
+              {tr('合成定稿', 'Final draft')}
+            </button>
           </div>
-          <button className="btn btn-sm" onClick={onClose}>
+          <button className="btn btn-sm" disabled={submitting} aria-label={tr('关闭', 'Close')} onClick={onClose}>
             <X size={15} />
           </button>
         </div>
-
         <div className="modal-body">
-          <div className="compare-grid">
+          <div className={`compare-grid ${showPlans ? 'show-plans' : 'show-final'}`}>
             <div className="compare-col">
               <div className="compare-col-head">{tr('方案 A', 'Proposal A')} · {labelA}</div>
               <div className="compare-col-body">
@@ -101,8 +113,8 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
               </div>
             </div>
 
-            <div className="compare-col" style={{ borderColor: '#93c5fd', background: '#fff' }}>
-              <div className="compare-col-head" style={{ background: '#eff6ff' }}>
+            <div className="compare-col review-final" style={{ borderColor: 'var(--ef-blue)', background: 'var(--bg-elevated)' }}>
+              <div className="compare-col-head" style={{ background: 'color-mix(in srgb, var(--ef-blue) 10%, transparent)' }}>
                 {tr('合成定稿', 'Synthesized Final')} · {labelSynth}
               </div>
               <div className="compare-col-body">
@@ -111,46 +123,25 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
             </div>
           </div>
 
-          <div className="field" style={{ marginBottom: 6 }}>
-            <label>{tr('补充说明 / 打回修改意见（打回时必填，通过时可选）', 'Notes / Revision Feedback (required to reject, optional to approve)')}</label>
-            <textarea
-              className="textarea"
-              rows={3}
-              placeholder={tr(
-                '例如：按合成方案执行；或打回重议，改用更轻量的本地存储方案...',
-                'e.g. Proceed with synthesis; or reject and switch to lightweight local storage...',
-              )}
-              value={feedback}
-              onChange={(e) => setFeedback(e.target.value)}
-            />
-          </div>
-
-          {error && (
-            <div style={{ color: '#dc2626', fontSize: 12.5, fontWeight: 600 }}>
-              {error}
-            </div>
-          )}
         </div>
-
+        {error && <div role="alert" className="review-error">{error}</div>}
         <div className="modal-footer">
-          <button
-            className="btn btn-danger"
-            disabled={submitting}
-            onClick={() => handleAction('rejected')}
-          >
+          <textarea className="textarea" rows={2} disabled={submitting}
+            aria-label={tr('审批意见', 'Review notes')}
+            placeholder={tr('填写审批意见（打回时必填）', 'Review notes (required to reject)')}
+            value={feedback}
+            onChange={e => { onFeedback(e.target.value); setError(''); }}
+          />
+          <button className="btn" disabled={submitting || !feedback.trim()} onClick={() => handleAction('rejected')}>
             <RotateCcw size={14} />
             {tr('打回重议', 'Reject & Redo')}
           </button>
-          <button
-            className="btn btn-success"
-            disabled={submitting}
-            onClick={() => handleAction('approved')}
-          >
+          <button className="btn btn-ink" disabled={submitting} onClick={() => handleAction('approved')}>
             <CheckCircle2 size={14} />
-            {tr('拍板通过，继续推进', 'Approve & Continue')}
+            {tr('通过并继续', 'Approve & Continue')}
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

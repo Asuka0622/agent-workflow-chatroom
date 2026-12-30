@@ -1,3 +1,21 @@
+import { desktopBadge, desktopBlock, readDesktopStatus } from './desktopCheck';
+import { directOnlyId, chatTargets } from './chatTargets';
+import { DesktopRecovery, DoubaoDesktopSettings } from './components/DoubaoDesktopSettings';
+import { WebMemberSettings } from './components/DoubaoPanel';
+import { useWebFeedback } from './components/useWebFeedback';
+import { Reply as ReplyIcon } from 'lucide-react';
+import { SelectionQuote } from './components/SelectionQuote';
+import { isQuote, makeQuote, quoteSource, replaceQuote, quoteDraft, type QuoteDraft } from './messageQuote';
+import { BookmarkButton, MessageSearch } from './components/MessageSearch';
+import { FeedNavigation } from './components/FeedNavigation';
+import { composerAction } from './composerAction';
+import { ComposerEnhance } from './components/ComposerEnhance';
+import { newHistory, editHistory, moveHistory, type HistoryAction } from './workflowHistory';
+import { RunProgress } from './components/RunProgress';
+import { replyPhase } from './replyPhase';
+import { ThinkingOrb } from './components/RunMotion';
+import { changeAppearance } from './skins/changeAppearance';
+import './skins/appearance.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -5,10 +23,11 @@ import {
   AtSign,
   Blocks,
   BookOpen,
+  MoreHorizontal,
   Brain,
   Check,
   CheckCircle2,
-  ChevronDown,
+  ChevronDown, Maximize2, Minimize2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -23,6 +42,9 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  Mic,
+  MicOff,
+  Monitor,
   Moon,
   Palette,
   PanelLeft,
@@ -69,13 +91,13 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types';
-import { configuredModelPickerSources, isCodexSetupName, isCodexSetupProvider, isLoopbackApi, providerModelId } from '../shared/providerModels';
+import { isCodexSetupName, isCodexSetupProvider, isLoopbackApi, providerModelId } from '../shared/providerModels';
 import {
   getNativeThinkingOptions,
   getThinkingFullLabel,
   getThinkingLabel,
 } from '../shared/thinkingOptions';
-import { api, subscribeAgents, subscribeAssistant, subscribeRun, WorkbenchConflictError } from './api';
+import { api, subscribeEventStream, subscribeAgents, subscribeAssistant, subscribeRun, WorkbenchConflictError } from './api';
 import { isSameWorkflowCanvas, useWorkflowPreflight, type WorkflowPreflightScope } from './useWorkflowPreflight';
 import { ApprovalModal } from './components/ApprovalModal';
 import { InviteAgentModal } from './components/InviteAgentModal';
@@ -100,7 +122,7 @@ import {
 } from './components/WorkbenchModal';
 import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
 import { CollabBar } from './components/CollabBar';
-import { hasMention, mentionTokens, removeMention } from '../shared/mentions';
+import { hasMention, mentionPositions, mentionTokens, removeMention } from '../shared/mentions';
 import { WorkspacePane } from './components/WorkspacePane';
 import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
@@ -111,13 +133,15 @@ import { LiveProgress, StepsReview } from './components/LiveSteps';
 import {
   AppleSkeletonList,
   AppleSpinner,
-  AppleTypingDots,
   LiquidGlassFilters,
   useAppleTapPulse,
   useLiquidGlassLight,
 } from './components/AppleMotion';
 import { GlassRange, LiquidGlassDefinitions } from './components/LiquidGlass';
 import { SharedBrowserPanel } from './components/SharedBrowserPanel';
+import { type DesktopPilotStatus } from './components/DesktopPilotPanel';
+import { SkydiveVoiceBar } from './components/SkydiveVoiceBar';
+import { useSkydiveVoice } from './hooks/useSkydiveVoice';
 import type { AssistantView } from './api';
 import { LOCALE_OPTIONS, useI18n } from './i18n';
 import { JournalCover, type CoverIssue, type CoverStep } from './components/JournalCover';
@@ -128,15 +152,29 @@ import {
   diagnoseMessageError,
 } from './components/TroubleshootModal';
 
+const draftPrefix = 'ag:room-text:';
+const resumeKey = 'ag:resume-draft';
+function readDraft(key: string) {
+  try { return sessionStorage.getItem(draftPrefix + key) ?? ''; }
+  catch { return ''; }
+}
+function writeDraft(key: string, text: string) {
+  try {
+    if (text) sessionStorage.setItem(draftPrefix + key, text);
+    else sessionStorage.removeItem(draftPrefix + key);
+    return true;
+  } catch { return false; }
+}
+
 const CHAT_TEXT_SIZES = ['compact', 'standard', 'comfortable'] as const;
 
 const QUICK_PROMPTS = [
   {
-    title: '双模型方案评审',
+    title: '评审设计方案', en: 'Review a design', promptEn: 'How should we design one-click Markdown report export for this project?',
     text: '帮我评估：给当前本地项目新增「一键导出 Markdown 报告」功能，方案该怎么设计？',
   },
   {
-    title: '全流程协同研发',
+    title: '规划功能开发', en: 'Plan a feature', promptEn: 'Plan multi-filter search, pagination and CSV export for an order list, including frontend and backend changes.',
     text: '给订单列表增加多条件筛选、后端分页与 CSV 导出，帮我走一遍完整方案和前后端开发。',
   },
 ];
@@ -197,6 +235,7 @@ function formatTokenTooltip(u: TokenUsage): string {
 }
 
 const SKINS = [
+  { id: 'graphite', label: '石墨' },
   { id: 'apple', label: 'Apple Sequoia' },
   { id: 'terminal', label: '复古终端' },
 ] as const;
@@ -210,6 +249,7 @@ interface PaidAck {
 }
 
 interface PaidGuard {
+  interrupt: boolean;
   mode: 'chat' | 'workflow';
   overrideContent?: string;
   dryRun: boolean;
@@ -225,6 +265,93 @@ interface WorkflowRunRequest extends WorkflowPreflightScope {
   attachments: ChatAttachment[];
 }
 
+function ReplyHeader({msg, children, quote, copied, onCopy, onArchive, onRerun}: {
+  msg: ChatMessage;
+  children: React.ReactNode;
+  quote: React.ReactNode;
+  copied: boolean;
+  onCopy: () => void;
+  onArchive: () => void;
+  onRerun?: () => void;
+}) {
+  const {tr, tl} = useI18n();
+  const [panel, setPanel] = useState<'details' | 'actions' | null>(null);
+  const id = React.useId();
+  const infoButton = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const usage = msg.usage && msg.usage.totalTokens > 0 ? msg.usage : null;
+  const copyLabel = copied ? tr('已复制','Copied') : tr('复制','Copy');
+  const failed = msg.status === 'error' && !msg.content.startsWith('已取消等待');
+  const hasLogs = !!(msg.logs.length || msg.commandPreview);
+  const infoLabel = tr('消息详情','Message details') + (hasLogs ? tr('与执行日志',' and execution log') : '');
+  const moreLabel = tr('更多消息操作','More message actions');
+  const time = formatTime(msg.createdAt);
+  return (
+    <div className="reply-header"
+      onBlur={e => {
+        if (panel === 'actions' && !e.currentTarget.contains(e.relatedTarget)) setPanel(null);
+      }}
+      onKeyDown={e => {
+        if (panel && e.key === 'Escape') {
+          e.stopPropagation();
+          (panel === 'details' ? infoButton : moreButton).current?.focus();
+          setPanel(null);
+        }
+      }}>
+      <div className="studio-ai-head">
+        {children}
+        <div className="reply-tools">
+          <button type="button" ref={infoButton} className="reply-info" title={infoLabel}
+            aria-label={time + ' · ' + infoLabel} aria-expanded={panel === 'details'} aria-controls={id}
+            onClick={() => setPanel(panel === 'details' ? null : 'details')}>
+            <time dateTime={msg.createdAt}>{time}</time>
+            {failed && hasLogs && <span>{tr('日志','Log')}</span>}
+            <ChevronDown size={13} />
+          </button>
+          {quote}
+          {!msg.retracted && <BookmarkButton id={msg.id} />}
+          {msg.content.trim() && <button type="button" className="reply-copy" title={copyLabel}
+            aria-label={copyLabel} onClick={onCopy}>
+            {copied ? <Check size={15} /> : <Copy size={14} />}
+          </button>}
+          {!msg.retracted && <button type="button" ref={moreButton} title={moreLabel}
+            aria-label={moreLabel} aria-expanded={panel === 'actions'} aria-controls={id}
+            onClick={() => setPanel(panel === 'actions' ? null : 'actions')}>
+            <MoreHorizontal size={16} />
+          </button>}
+        </div>
+      </div>
+      <div id={id} hidden={!panel} className="reply-drawer">
+        {panel === 'actions' && <div className="reply-extra">
+          <button type="button" className="turn-action-btn"
+            title={tr('保存到全局资料库，供其他会话和模型参考','Share in the global knowledge base')}
+            onClick={() => { setPanel(null); moreButton.current?.focus(); onArchive(); }}>
+            <BookOpen size={13} />{tr('存为资料','Save to KB')}
+          </button>
+          {onRerun && <button type="button" className="turn-action-btn"
+            onClick={() => { setPanel(null); moreButton.current?.focus(); onRerun(); }}>
+            <RotateCcw size={13} />{tr('从此重跑','Rerun here')}
+          </button>}
+        </div>}
+        {panel === 'details' && <div className="reply-inspector">
+          <div className="reply-stats">
+            <span>{new Date(msg.createdAt).toLocaleString()}</span>
+            {msg.stageTitle && <span>{tl(msg.stageTitle)}</span>}
+            {!!msg.durationMs && <span>{tr('耗时 ', 'Duration ')}{(msg.durationMs / 1000).toFixed(1)} s</span>}
+          </div>
+          {usage ? <div className="reply-usage">{formatTokenTooltip(usage)}</div>
+            : msg.status === 'done' && !!msg.content.trim() && <div>
+              {tr('仅估算回复正文','Estimated reply only')} · ~{formatCompactTokens(estimateInlineTokens(msg.content))} tokens
+            </div>}
+          {hasLogs && <strong><Terminal size={13} /> {tr('执行日志','Execution log')} · {msg.logs.length}</strong>}
+          {msg.commandPreview && <div className="cmd-preview">{msg.commandPreview}</div>}
+          {!!msg.logs.length && <div className="log-box" tabIndex={0}>{msg.logs.join('\n')}</div>}
+        </div>}
+      </div>
+    </div>
+  );
+}
+
 export const App: React.FC = () => {
   const { locale, isEn, setLocale, tr, tl } = useI18n();
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -232,16 +359,17 @@ export const App: React.FC = () => {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  // Visual skin: Apple macOS Sequoia is the new default; terminal remains available
+  // Keep the user's saved style when switching builds.
   const [skin, setSkin] = useState<SkinId>(() => {
     const saved = localStorage.getItem('ag_chat_skin');
     return SKINS.some((s) => s.id === saved) ? (saved as SkinId) : 'apple';
   });
 
   // Global pointer-origin Apple Liquid Glass tap wave & cursor-tracking specular sheen
-  useAppleTapPulse(skin !== 'terminal');
-  useLiquidGlassLight(skin !== 'terminal');
+  useAppleTapPulse(skin === 'apple');
+  useLiquidGlassLight(skin === 'apple');
   const [sendLaunching, setSendLaunching] = useState(false);
+  const chatSubmitting = useRef(false);
   const [composerPulse, setComposerPulse] = useState(false);
   const focusMainComposer = useCallback(() => {
     setComposerPulse(true);
@@ -328,7 +456,18 @@ export const App: React.FC = () => {
   const [rinneTyping, setRinneTyping] = useState(false);
   const [rinneBriefing, setRinneBriefing] = useState<BriefingItem[]>([]);
 
-  const [workflow, setWorkflow] = useState<WorkflowDefinition | null>(null);
+  const [history, renderHistory] = useState(() => newHistory(null));
+  const workflow = history.present;
+  const historyRef = useRef(history);
+  const confirmedHistory = useRef(history);
+  const workflowEpoch = useRef(0);
+  const workflowWrites = useRef(Promise.resolve());
+  const setWorkflow = useCallback((value: WorkflowDefinition | null) => {
+    // Loads, template switches and imports start a separate undo timeline.
+    workflowEpoch.current++;
+    historyRef.current = confirmedHistory.current = newHistory(value);
+    renderHistory(historyRef.current);
+  }, []);
   const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowPresetTemplate[]>([]);
   const [workbenchSnapshot, setWorkbenchSnapshot] = useState<WorkbenchSnapshot>({
     workbench: { skills: [], plugins: [], knowledge: [], templates: [], schedules: [] },
@@ -347,6 +486,18 @@ export const App: React.FC = () => {
   // Paid-call confirmation waiting for the user's answer
   const [paidGuard, setPaidGuard] = useState<PaidGuard | null>(null);
   // Inline room rename in the sidebar (double-click a room title)
+  const [draftsReady, setDraftsReady] = useState(false);
+  const [draftFailed, setDraftFailed] = useState(false);
+  const [removeRoomId, setRemoveRoomId] = useState<string | null>(null);
+  const [deletingRoom, setDeletingRoom] = useState(false);
+  const [memberFilter, setMemberFilter] = useState<string | null>(null);
+  const memberSearchTrigger = useRef<HTMLButtonElement>(null);
+  const closeMemberSearch = () => {
+    setMemberFilter(null);
+    memberSearchTrigger.current?.focus();
+  };
+  const [threadFilter, setThreadFilter] = useState<string | null>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const [renamingRoomId, setRenamingRoomId] = useState<string | null>(null);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
@@ -363,11 +514,10 @@ export const App: React.FC = () => {
   const [pendingWorkflowRun, setPendingWorkflowRun] = useState<WorkflowRunRequest | null>(null);
   const runPendingOnCanvas = isSameWorkflowCanvas(pendingWorkflowRun, workflowCanvas);
   const activeRoomId = useRef(activeRun?.id);
-  // the next chat send stops the replies still running first ("interrupt and change direction")
-  const interruptNextSend = useRef(false);
   activeRoomId.current = activeRun?.id;
   const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [inlineFeedback, setInlineFeedback] = useState('');
+  const [approvalDrafts, setApprovalDrafts] = useState<Record<string, string>>({});
+  const [approvalBusy, setApprovalBusy] = useState(false);
   const [pickedGateId, setPickedGateId] = useState<string | null>(null);
   // user guide (getting started, connecting models, platform rules); holds the tab to open
   const [guideTab, setGuideTab] = useState<GuideTab | null>(null);
@@ -388,16 +538,69 @@ export const App: React.FC = () => {
   const [showWorkspace, setShowWorkspace] = useState(initialRightPane === 'drawer');
   // the shared browser panel (desktop): opens by itself when a member starts using it
   const [showSharedBrowser, setShowSharedBrowser] = useState(false);
+  const [showDesktopPilot, setShowDesktopPilot] = useState(false);
+  const [desktopPilotBadge, setDesktopPilotBadge] = useState<{ mode: string; paused: boolean; pendingCount: number }>({
+    mode: 'off',
+    paused: false,
+    pendingCount: 0,
+  });
+  const composerVoice = useSkydiveVoice({
+    lang: 'zh-CN',
+    autoSilenceStop: true,
+    onTranscript: (text) => {
+      setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+      focusTextareaAtEnd();
+    },
+  });
   useEffect(() => window.desktopApi?.browser?.onReveal(() => setShowSharedBrowser(true)), []);
+  useEffect(() => {
+    void fetch('/api/desktop/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s: DesktopPilotStatus | null) => {
+        if (s) setDesktopPilotBadge({ mode: s.mode, paused: s.paused, pendingCount: s.pending?.length || 0 });
+      })
+      .catch(() => undefined);
+    return subscribeEventStream('/api/desktop/stream', data => {
+      try {
+        const msg = JSON.parse(data) as { status?: DesktopPilotStatus };
+        if (msg.status) {
+          const pendingCount = msg.status.pending?.length || 0;
+          setDesktopPilotBadge({ mode: msg.status.mode, paused: msg.status.paused, pendingCount });
+          if (pendingCount > 0) setShowDesktopPilot(true);
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }, []);
+  const [progressTarget, setProgressTarget] = useState<{ runId: string; nodeId: string } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('progress');
   const [showCanvas, setShowCanvas] = useState(initialRightPane === 'canvas');
   const [showProjectWorkspace, setShowProjectWorkspace] = useState(initialRightPane === 'workspace');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+  const [compactLayout, setCompactLayout] = useState(() => window.matchMedia('(max-width: 840px)').matches);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [desktopCollapsed, setSidebarCollapsed] = useState(
     () =>
       typeof window !== 'undefined' &&
       window.innerWidth < 1180 &&
       (initialRightPane === 'workspace' || initialRightPane === 'canvas'),
   );
+  const sidebarCollapsed = compactLayout ? !mobileNavOpen : desktopCollapsed;
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 840px)');
+    const syncLayout = () => {
+      setCompactLayout(query.matches);
+      setMobileNavOpen(false);
+    };
+    query.addEventListener('change', syncLayout);
+    setCompactLayout(query.matches);
+    return () => query.removeEventListener('change', syncLayout);
+  }, []);
+  const dismissMobileNav = () => {
+    setMobileNavOpen(false);
+    requestAnimationFrame(() => menuTrigger.current?.focus({ preventScroll: true }));
+  };
   const [sidebarWidthPx, setSidebarWidthPx] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('ag_sidebar_w'));
@@ -435,8 +638,11 @@ export const App: React.FC = () => {
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
   const [modelPickerSource, setModelPickerSource] = useState<ModelPickerSource | null>(null);
-  const [showApproval, setShowApproval] = useState(false);
+  const [notesKey, setNotesKey] = useState<string | null>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const [reviewKey, setReviewKey] = useState<string | null>(null);
   const [showThinkingMenu, setShowThinkingMenu] = useState(false);
+  const [composerPanel, setComposerPanel] = useState<'members' | 'options' | null>(null);
   const [showQuickExtMenu, setShowQuickExtMenu] = useState(false);
   const [showComposerWfMenu, setShowComposerWfMenu] = useState(false);
   const [composerWfQuery, setComposerWfQuery] = useState('');
@@ -459,6 +665,15 @@ export const App: React.FC = () => {
   const [snippetTitle, setSnippetTitle] = useState('');
   const [snippetText, setSnippetText] = useState('');
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment | null>(null);
+  const previewClose = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!previewAttachment) return;
+    const previous = document.activeElement;
+    previewClose.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [previewAttachment]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [runningQuickPluginId, setRunningQuickPluginId] = useState('');
   const [editingMember, setEditingMember] = useState<EditableMember | null>(null);
@@ -476,6 +691,7 @@ export const App: React.FC = () => {
       color: string;
       listening: boolean;
     };
+    site?: 'doubao' | 'deepseek';
     confirmDelete?: boolean;
   } | null>(null);
   const [copiedId, setCopiedId] = useState('');
@@ -492,6 +708,23 @@ export const App: React.FC = () => {
     if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 999) return Math.floor(parsed);
     return 4;
   });
+  const [desktopModels,setDesktopModels]=useState(()=>({
+    work:localStorage.getItem('doubao.desktop.model.work')||'',
+    chat:localStorage.getItem('doubao.desktop.model.chat')||''
+  }));
+  const [desktopOtherOnly,setDesktopOtherOnly]=useState(()=>localStorage.getItem('doubao.desktop.otherOnly')!=='false');
+  const [desktopMode,setDesktopMode]=useState<'work'|'chat'|'group'>(()=>{const v=localStorage.getItem('doubao.desktop.mode');return v==='chat'||v==='group'?v:'work'});
+  const [publicFollowUp,setPublicFollowUp] = useState(false);
+  const [conversationMode,setConversationMode] = useState<'auto'|'ordered'|'free'>(() => {
+    const mode=localStorage.getItem('ag_conversation_mode');
+    return mode==='ordered' || mode==='free' ? mode : 'auto';
+  });
+  const conversationOptions = [
+    {id:'auto',label:tr('自动','Auto'),hint:tr('按消息内容选择发言方式。接龙、轮流讨论会依次进行。','Follow the message. Take turns for chain games or ordered discussions.')},
+    {id:'ordered',label:tr('轮流发言','Take turns'),hint:tr('按点名顺序，每人接一句。首轮结束后按接力设置继续。','One sentence at a time in mention order. Relay limits apply after the first pass.')},
+    {id:'free',label:tr('自由聊天','Free chat'),hint:tr('同时回复，先说完先显示，不限一句。同步公共消息。开启接力后可互相 @，双人聊天也能用“你觉得呢？”接话。','Start together and reply as ready. Mention participants to continue.')},
+  ] as const;
+  const conversationChoice=conversationOptions.find(opt=>opt.id===conversationMode)!;
   const [showRelayMenu, setShowRelayMenu] = useState(false);
   // Edit mode: members may change files (CLI members in their own worktree per reply). Not remembered
   // across restarts on purpose, so it is never left on by accident.
@@ -499,7 +732,8 @@ export const App: React.FC = () => {
   const [customRelayInput, setCustomRelayInput] = useState('8');
   const [toast, setToast] = useState('');
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<{ open(): void } | null>(null);
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingCursorEndRef = useRef(false);
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -522,21 +756,26 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') setMemberContextMenu(null);
     };
     window.addEventListener('click', close);
-    window.addEventListener('scroll', close, true);
+    const closeOutside = (event: Event) => {
+      if (!(event.target instanceof Element && event.target.closest('.member-context-menu'))) close();
+    };
+    window.addEventListener('scroll', closeOutside, true);
+    window.addEventListener('resize', close);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('click', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', closeOutside, true);
+      window.removeEventListener('resize', close);
       window.removeEventListener('keydown', onKey);
     };
   }, [memberContextMenu]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('ag_chat_theme', theme);
   }, [theme]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     document.documentElement.setAttribute('data-skin', skin);
     localStorage.setItem('ag_chat_skin', skin);
   }, [skin]);
@@ -568,6 +807,7 @@ export const App: React.FC = () => {
         setShowProjectWorkspace(false);
         setShowWorkspace(false);
         setShowSharedBrowser(false);
+        setShowDesktopPilot(false);
         setWorkbenchTab(null);
         setShowQuickExtMenu(false);
         setShowThinkingMenu(false);
@@ -586,6 +826,7 @@ export const App: React.FC = () => {
 
   // Unified Escape & click-outside dismissal for composer popovers and topbar Control Center
   const closeAllComposerPopovers = useCallback(() => {
+    setComposerPanel(null);
     setAttachMenuMode('closed');
     setShowQuickExtMenu(false);
     setShowThinkingMenu(false);
@@ -595,7 +836,10 @@ export const App: React.FC = () => {
   }, []);
 
   const toggleComposerPopover = useCallback(
-    (target: 'attach' | 'ext' | 'thinking' | 'relay' | 'workflow') => {
+    (target: 'attach' | 'ext' | 'thinking' | 'relay' | 'workflow' | 'members' | 'options') => {
+      setMentionQuery(null);
+      setSlashQuery(null);
+      setComposerPanel((cur) => (target === 'members' || target === 'options') && cur !== target ? target : null);
       setShowAppearanceMenu(false);
       setAttachMenuMode((cur) => (target === 'attach' ? (cur === 'closed' ? 'menu' : 'closed') : 'closed'));
       setShowQuickExtMenu((cur) => (target === 'ext' ? !cur : false));
@@ -609,6 +853,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const anyComposerPopover =
+      composerPanel !== null ||
       attachMenuMode !== 'closed' ||
       showQuickExtMenu ||
       showThinkingMenu ||
@@ -644,6 +889,7 @@ export const App: React.FC = () => {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [
+    composerPanel,
     attachMenuMode,
     showQuickExtMenu,
     showThinkingMenu,
@@ -732,6 +978,8 @@ export const App: React.FC = () => {
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2600);
   }, []);
 
+  const webFeedback = useWebFeedback(connectedAgents, activeRun?.id || '', flash);
+
   const ensureInitialRoom = useCallback(async (cwd: string) => {
     const { run } = await api.createRun({
       title: '新协作会话',
@@ -806,13 +1054,20 @@ export const App: React.FC = () => {
 
     if (runsRes.runs.length > 0) {
       setRuns(runsRes.runs);
-      const first = runsRes.runs[0];
-      setActiveRun(first);
-      if (first.repoPath) setRepoPath(first.repoPath);
+      let resume = '';
+      try { resume = sessionStorage.getItem(resumeKey) || ''; } catch { /* tab storage unavailable */ }
+      const first = runsRes.runs.find(r => r.id === resume) ?? runsRes.runs[0];
+      const path = first.repoPath || defaultCwd;
+      const fresh = resume.startsWith('draft:') && readDraft(resume) &&
+        (resume === 'draft:' + defaultCwd || runsRes.runs.some(r => 'draft:' + r.repoPath === resume));
+      setActiveRun(fresh ? null : first);
+      setRepoPath(fresh ? resume.slice(6) : path);
+      setInput(prev => prev || readDraft(fresh ? resume : first.id));
     } else {
       await ensureInitialRoom(defaultCwd);
     }
 
+    setDraftsReady(true);
     void refreshProviderHealth();
   }, [ensureInitialRoom, refreshProviderHealth]);
 
@@ -841,6 +1096,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!activeRun?.id) return;
     const unsub = subscribeRun(activeRun.id, (updated) => {
+      if (activeRoomId.current !== updated.id) return;
       const prevStatus = lastRoomStatusRef.current[updated.id];
       lastRoomStatusRef.current[updated.id] = updated.status;
       if (prevStatus && prevStatus !== 'completed' && updated.status === 'completed') {
@@ -880,10 +1136,6 @@ export const App: React.FC = () => {
       void refreshMemberUsage();
     }
   }, [editingMember?.id, expandedMemberId, refreshMemberUsage]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeRun?.messages?.length, activeRun?.status]);
 
   // Real-time busy/working detection across active chat messages, workflow nodes, and agents
   const busyMemberIds = useMemo(() => {
@@ -961,8 +1213,8 @@ export const App: React.FC = () => {
         presence: (busyMemberIds.has(a.id) ? 'working' : 'idle') as MemberPresence,
         listening: Boolean(a.listening),
         bridgeActive: Boolean(a.lastBridgeAt),
-        needsWake: (!a.trigger || a.trigger.type === 'manual') && !a.listening && !a.lastBridgeAt,
-        subtitle: a.listening
+        needsWake: a.id!=='doubao-desktop-local' && !/^(doubao|deepseek)-web-/.test(a.id) && (!a.trigger || a.trigger.type === 'manual') && !a.listening && !a.lastBridgeAt,
+        subtitle: a.id==='doubao-desktop-local'?'桌面自动收发':a.listening
           ? '零耗长连接监听待命中（@后秒回）'
           : a.lastBridgeAt
             ? '文件夹桥接模式已连通（自动回执）'
@@ -1146,6 +1398,8 @@ export const App: React.FC = () => {
     [activeMembers],
   );
 
+  const broadcastIds = activeMemberIds.filter(id => id !== directOnlyId);
+  const hasDirectOnly = broadcastIds.length !== activeMemberIds.length;
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.trim().toLowerCase();
@@ -1236,7 +1490,38 @@ export const App: React.FC = () => {
     return list;
   }, [slashQuery, workbench]);
 
+  const [expandedDraft, setExpandedDraft] = useState(false);
+  const longDraft = input.length >= 160 || input.split('\n', 5).length >= 5;
+  const choices = slashQuery !== null ? slashSkillCandidates : mentionCandidates;
+  const selectedChoice = slashQuery !== null ? slashIndex : mentionIndex;
+  const menuOpen = choices.length > 0;
+  const pluginChoice = slashSkillCandidates[slashIndex]?.kind === 'plugin';
+  const suggestionRef = useRef<HTMLDivElement>(null);
+  const toggleDraft = () => {
+    setExpandedDraft(v => !v);
+    textareaRef.current?.focus({ preventScroll: true });
+  };
+  React.useLayoutEffect(() => {
+    const list = suggestionRef.current;
+    const card = composerCardRef.current;
+    if (!menuOpen || !list || !card) return;
+    const fit = () => {
+      list.style.maxHeight = Math.max(60, Math.min(330, card.getBoundingClientRect().top - 24)) + 'px';
+      const row = list.querySelector<HTMLElement>('[aria-selected=true]');
+      if (!row) return;
+      const bottom = row.offsetTop + row.offsetHeight + 5;
+      if (row.offsetTop - 5 < list.scrollTop) list.scrollTop = row.offsetTop - 5;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(card);
+    window.addEventListener('resize', fit);
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
+  }, [menuOpen, selectedChoice, mentionQuery, slashQuery, choices.length]);
+
   const handleRunPluginIntoComposer = async (pluginId: string, pluginName: string) => {
+    if (runningQuickPluginId) return;
     setRunningQuickPluginId(pluginId);
     try {
       const res = await api.testWorkbenchPlugin(pluginId, repoPath);
@@ -1263,7 +1548,7 @@ export const App: React.FC = () => {
     const pos = el?.selectionStart ?? input.length;
     const before = input.slice(0, pos);
     const after = input.slice(pos);
-    const replacedBefore = before.replace(/\/([^\s/]*)$/, item.prompt);
+    const replacedBefore = before.replace(/\/([^\s/]*)$/, () => item.prompt);
     setInput(`${replacedBefore}${after}`);
     setSlashQuery(null);
     requestAnimationFrame(() => {
@@ -1323,6 +1608,10 @@ export const App: React.FC = () => {
 
   const handleAttachFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
+    if (uploadingFiles) {
+      flash(tr('正在上传附件，请稍后再添加', 'Wait for the current upload to finish'));
+      return;
+    }
     const list = Array.from(files).slice(0, 8);
     setUploadingFiles(true);
     try {
@@ -1359,7 +1648,10 @@ export const App: React.FC = () => {
 
       if (uploaded.length > 0) {
         setPendingAttachments((prev) => [...prev, ...uploaded]);
-        flash(`已添加 ${uploaded.length} 个附件`);
+        const extra = files.length - list.length;
+        flash(extra > 0
+          ? tr(`已添加 ${uploaded.length} 个附件，超出单次上限的 ${extra} 个请另行添加`, `Added ${uploaded.length} files. Add the remaining ${extra} separately.`)
+          : tr(`已添加 ${uploaded.length} 个附件`, `Added ${uploaded.length} files`));
         requestAnimationFrame(() => textareaRef.current?.focus());
       }
     } catch (err) {
@@ -1511,7 +1803,7 @@ export const App: React.FC = () => {
     setMentionQuery(null);
 
     if (item.isAll) {
-      setSelectedTargets(activeMemberIds);
+      setSelectedTargets(mentionedRecipients(nextText));
     } else {
       setSelectedTargets((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
     }
@@ -1530,6 +1822,7 @@ export const App: React.FC = () => {
       const el = textareaRef.current;
       if (!el) return;
       el.focus();
+      pendingCursorEndRef.current = false;
       const pos = el.value.length;
       el.setSelectionRange(pos, pos);
     });
@@ -1574,27 +1867,76 @@ export const App: React.FC = () => {
     return [...agentAsProviders, ...readyProviders, ...providers.filter((p) => !readyProviders.some((r) => r.id === p.id))];
   }, [onlineAgents, readyProviders, providers]);
 
-  const handleNewRoom = async () => {
-    const { run } = await api.createRun({
-      title: '新协作会话',
-      repoPath,
-      executionMode: 'real',
-      startWorkflow: false,
+  // An unsent room is local to this workspace. Normal dispatch creates the run on first send.
+  const roomDrafts = useRef(new Map<string, { text: string; targets: string[]; files: ChatAttachment[] }>());
+  const draftKey = activeRun?.id ?? 'draft:' + repoPath;
+  React.useLayoutEffect(() => { setExpandedDraft(false); }, [draftKey]);
+  // Keep only text in this tab; attachments and recipient choices stay in memory.
+  useEffect(() => {
+    if (!draftsReady) return;
+    const ok = writeDraft(draftKey, input);
+    setDraftFailed(!ok);
+    try {
+      if (input && ok) sessionStorage.setItem(resumeKey, draftKey);
+      else sessionStorage.removeItem(resumeKey);
+    } catch { /* No persistence in restricted browser contexts. */ }
+  }, [draftKey, input, draftsReady]);
+
+  const switchRoom = (next: WorkflowRun | null, discarded = false) => {
+    if (next?.id === activeRun?.id) return;
+    if (!discarded && (uploadingFiles || chatSubmitting.current || runningQuickPluginId || deletingRoom)) {
+      flash(tr('请等当前操作完成后再切换会话', 'Wait for the current operation to finish.'));
+      return;
+    }
+    const drafts = roomDrafts.current;
+    const from = activeRun?.id ?? 'draft:' + repoPath;
+    const to = next?.id ?? 'draft:' + repoPath;
+    if (!discarded && (input || pendingAttachments.length || selectedTargets.length)) {
+      drafts.set(from, { text: input, targets: selectedTargets, files: pendingAttachments });
+    } else drafts.delete(from);
+    const saved = drafts.get(to);
+    drafts.delete(to);
+    setInput(saved?.text ?? readDraft(to));
+    setSelectedTargets(saved?.targets.filter(id => activeMemberIds.includes(id)) ?? []);
+    setPendingAttachments(saved?.files ?? []);
+    setRemoveRoomId(null);
+    setRenamingRoomId(null);
+    setPaidGuard(null);
+    setMentionQuery(null);
+    setSlashQuery(null);
+    closeAllComposerPopovers();
+    setActiveRun(next);
+    if (next?.repoPath) setRepoPath(next.repoPath);
+  };
+
+  const handleNewRoom = () => {
+    switchRoom(null);
+    setThreadFilter(null);
+    focusMainComposer();
+  };
+
+  const insertExample = (text: string) => {
+    setInput(previous => {
+      if (!previous.trim()) return text;
+      return previous.trimEnd().endsWith(text) ? previous : previous.trimEnd() + '\n\n' + text;
     });
-    setRuns((prev) => [run, ...prev]);
-    setActiveRun(run);
+    focusTextareaAtEnd();
   };
 
   const handleDeleteRoom = async (roomId: string) => {
-    await api.deleteRun(roomId);
-    const remaining = runs.filter((r) => r.id !== roomId);
-    setRuns(remaining);
-    if (activeRun?.id === roomId) {
-      if (remaining.length > 0) {
-        setActiveRun(remaining[0]);
-      } else {
-        await ensureInitialRoom(repoPath);
-      }
+    if (deletingRoom || runs.length < 2 || removeRoomId !== roomId) return;
+    setDeletingRoom(true);
+    try {
+      await api.deleteRun(roomId);
+      roomDrafts.current.delete(roomId);
+      writeDraft(roomId, '');
+      setRuns(prev => prev.filter(r => r.id !== roomId));
+      if (activeRoomId.current === roomId) switchRoom(runs.find(r => r.id !== roomId)!, true);
+      setRemoveRoomId(null);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingRoom(false);
     }
   };
 
@@ -1647,14 +1989,6 @@ export const App: React.FC = () => {
     flash(`已从模型池移除「${target.name}」`);
   };
 
-  const stripMentionTag = (text: string, name: string): string => {
-    const escaped = `@${name}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return text
-      .replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'gi'), '$1')
-      .replace(/\s{2,}/g, ' ')
-      .trimStart();
-  };
-
   const hasMentionTag = (text: string, name: string): boolean => {
     const escaped = `@${name}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'i').test(text);
@@ -1667,67 +2001,171 @@ export const App: React.FC = () => {
     return `${text.trimEnd()} @${name} `;
   };
 
-  const handlePillClick = (id: string, name: string) => {
-    const isSelected = selectedTargets.includes(id);
-    if (isSelected) {
-      const remaining = selectedTargets.filter((x) => x !== id);
-      setSelectedTargets(remaining);
-      setInput((prev) => {
-        // If @全员 was used to select everyone, replace @全员 with the remaining selected members
-        if (hasMentionTag(prev, '全员')) {
-          const withoutAll = stripMentionTag(prev, '全员').trim();
-          const remainingTags = remaining
-            .map((rid) => activeMembers.find((m) => m.id === rid)?.name)
-            .filter((n): n is string => Boolean(n))
-            .map((n) => `@${n}`)
-            .join(' ');
-          if (!remainingTags) return withoutAll;
-          return withoutAll ? `${remainingTags} ${withoutAll}` : `${remainingTags} `;
+  const mentionedRecipients = (text: string) => {
+    const matchedIds: string[] = [];
+    const positions=new Map<string,number>();
+    const locate=(id:string,name:string)=>{
+      const position=mentionPositions(text,name)[0];
+      if(position!==undefined) positions.set(id,Math.min(positions.get(id) ?? Infinity,position));
+    };
+    const lowerText = text.toLowerCase();
+    if (/(?:^|\s)@(?:全员|all)(?=\s|$)/i.test(text)) {
+      matchedIds.push(...activeMemberIds);
+    }
+
+    // 1. Exact full-name match (longest name first so "Gemini 4 Hydrogen" doesn't collide with "Gemini 4 Neon");
+    //    an "@" inside an email address or domain (help@codex.example) is not a mention
+    let remainingText = lowerText;
+    const sortedByLen = [...activeMembers].sort((a, b) => b.name.length - a.name.length);
+    for (const m of sortedByLen) {
+      if (hasMention(remainingText, m.name)) {
+        matchedIds.push(m.id);
+        locate(m.id,m.name);
+        remainingText = removeMention(remainingText, m.name);
+      }
+    }
+
+    // 2. Fallback short-token @word match for remaining unmatched @tokens
+    const explicitTokens = mentionTokens(remainingText);
+    for (const token of explicitTokens) {
+      if (isCodexSetupName(token)) continue;
+      if (token === '全员' || token === 'all') {
+        matchedIds.push(...activeMemberIds);
+        continue;
+      }
+      for (const m of activeMembers) {
+        const lowerName = m.name.toLowerCase();
+        if (lowerName.includes(token) || m.id.toLowerCase().includes(token)) {
+          matchedIds.push(m.id);
+          locate(m.id,token);
         }
-        return stripMentionTag(prev, name);
-      });
+      }
+    }
+    const desktop = activeMembers.find(m=>m.id==='doubao-desktop-local');
+    return Array.from(new Set(matchedIds)).filter(id=>id!=='doubao-desktop-local'||(desktop && hasMention(text,desktop.name))).sort((a,b)=>(positions.get(a)??Infinity)-(positions.get(b)??Infinity));
+  };
+
+  const typedRecipients = useMemo(() => mentionedRecipients(input.trim()), [input, activeMembers, activeMemberIds]);
+  const explicitRecipients = chatTargets(typedRecipients, selectedTargets);
+
+  const targetsDesktop = explicitRecipients.includes(directOnlyId);
+  const [desktopCheck, setDesktopCheck] = useState<Awaited<ReturnType<typeof readDesktopStatus>>>();
+  const desktopRevision = useRef(0);
+  const checkDesktop = useCallback(async () => {
+    const revision = ++desktopRevision.current;
+    const result = await readDesktopStatus(isEn);
+    if (revision === desktopRevision.current) setDesktopCheck(result);
+    return result;
+  }, [isEn]);
+  const desktopOnline = activeMemberIds.includes(directOnlyId);
+  const desktopMenuOpen = memberContextMenu?.member.id === directOnlyId;
+  const acceptDesktopStatus = useCallback((next: Awaited<ReturnType<typeof readDesktopStatus>>) => {
+    ++desktopRevision.current;
+    setDesktopCheck(next);
+  }, []);
+  useEffect(() => {
+    if (!desktopOnline && !targetsDesktop && !desktopMenuOpen) {
+      setDesktopCheck(undefined);
+      return;
+    }
+    let stopped = false;
+    let reading = false;
+    let timer: number | undefined;
+    const check = async () => {
+      window.clearTimeout(timer);
+      if (stopped || document.hidden || reading) return;
+      reading = true;
+      if (!chatSubmitting.current) await checkDesktop();
+      reading = false;
+      if (!stopped && !document.hidden)
+        timer = window.setTimeout(check, targetsDesktop || desktopMenuOpen ? 3000 : 12000);
+    };
+    void check();
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      desktopRevision.current++;
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [desktopOnline, targetsDesktop, desktopMenuOpen, checkDesktop]);
+  useEffect(() => {
+    const sync = (e: StorageEvent) => {
+      if (e.storageArea !== localStorage || (e.key && !e.key.startsWith('doubao.desktop.'))) return;
+      const mode = localStorage.getItem('doubao.desktop.mode');
+      setDesktopMode(mode==='chat'||mode==='group'?mode:'work');
+      setDesktopOtherOnly(localStorage.getItem('doubao.desktop.otherOnly')!=='false');
+      setDesktopModels({work:localStorage.getItem('doubao.desktop.model.work')||'',chat:localStorage.getItem('doubao.desktop.model.chat')||''});
+    };
+    window.addEventListener('storage',sync);
+    return () => window.removeEventListener('storage',sync);
+  }, []);
+  const desktopWarning = desktopCheck && desktopBlock(desktopCheck, desktopOtherOnly, isEn);
+  const directDesktop = targetsDesktop && explicitRecipients.length === 1;
+  const desktopRecipient = activeMembers.find(m=>m.id===directOnlyId);
+  const emptyDesktop = directDesktop && desktopRecipient && !removeMention(input,desktopRecipient.name).trim();
+  const allowHere = directDesktop && desktopOtherOnly && desktopCheck?.desktop==='current' &&
+    !desktopBlock(desktopCheck,false,isEn) && !editMode && !pendingAttachments.length && desktopMode!=='group' &&
+    desktopRecipient && desktopRecipient.presence!=='working';
+  const latestDraft = useRef({input, pendingAttachments, desktopMode, desktopOtherOnly, desktopModels, editMode, selectedTargets});
+  const currentDraft = {input, pendingAttachments, desktopMode, desktopOtherOnly, desktopModels, editMode, selectedTargets};
+  latestDraft.current = currentDraft;
+
+  // A typed abbreviation can match several members. Keep the other recipients
+  // when deselecting one, without normalizing whitespace in the user's message.
+  const removeRecipientTags = (text: string, removed: string[], keep: string[]) => {
+    let body = text;
+    for (const m of [...activeMembers].sort((a,b) => b.name.length - a.name.length)) {
+      if (removed.includes(m.id)) body = removeMention(body, m.name);
+    }
+    for (const token of new Set(mentionTokens(body))) {
+      if (token === 'all' || token === '全员' || activeMembers.some(m => removed.includes(m.id) && (m.name.toLowerCase().includes(token) || m.id.toLowerCase().includes(token)))) {
+        body = removeMention(body, token);
+      }
+    }
+    if (!body.trim()) body = '';
+    const remaining = mentionedRecipients(body);
+    for (const id of keep) {
+      const member = activeMembers.find(m => m.id === id);
+      if (member && !remaining.includes(id)) body = appendMentionTag(body, member.name);
+    }
+    return body;
+  };
+
+  const handlePillClick = (id: string, name: string) => {
+    if (explicitRecipients.includes(id)) {
+      const remaining = explicitRecipients.filter(x => x !== id);
+      setSelectedTargets(remaining);
+      setInput(removeRecipientTags(input, [id], remaining));
     } else {
-      const next = selectedTargets.includes(id) ? selectedTargets : [...selectedTargets, id];
-      setSelectedTargets(next);
-      setInput((prev) => appendMentionTag(prev, name));
+      setSelectedTargets([...explicitRecipients, id]);
+      setInput(appendMentionTag(input, name));
     }
     setMentionQuery(null);
-    focusTextareaAtEnd();
+    if (composerPanel !== 'members') focusTextareaAtEnd();
   };
 
   const allTargetsSelected =
-    activeMemberIds.length > 0 &&
-    activeMemberIds.every((id) => selectedTargets.includes(id));
+    broadcastIds.length > 0 && broadcastIds.every(id => explicitRecipients.includes(id));
 
   const toggleAllTargets = () => {
-    if (activeMemberIds.length === 0) return;
-    if (allTargetsSelected) {
-      setSelectedTargets([]);
-      setInput((prev) => {
-        let next = stripMentionTag(prev, '全员');
-        for (const m of activeMembers) {
-          next = stripMentionTag(next, m.name);
-        }
-        return next;
-      });
-    } else {
-      setSelectedTargets(activeMemberIds);
-      setInput((prev) => {
-        let cleaned = stripMentionTag(prev, '全员');
-        for (const m of activeMembers) {
-          cleaned = stripMentionTag(cleaned, m.name);
-        }
-        cleaned = cleaned.trim();
-        return cleaned ? `@全员 ${cleaned}` : '@全员 ';
-      });
-    }
+    const keep = explicitRecipients.filter(id => id === directOnlyId);
+    const body = removeRecipientTags(input, broadcastIds, keep);
+    setSelectedTargets(allTargetsSelected ? keep : [...broadcastIds, ...keep]);
+    setInput(allTargetsSelected ? body : '@全员 ' + body);
     setMentionQuery(null);
-    focusTextareaAtEnd();
+    if (composerPanel !== 'members') focusTextareaAtEnd();
   };
 
   const syncTargetsFromInputText = (prevText: string, nextText: string) => {
-    if (hasMentionTag(prevText, '全员') && !hasMentionTag(nextText, '全员')) {
+    if ((hasMentionTag(prevText, '全员') || hasMentionTag(prevText, 'all')) && !hasMentionTag(nextText, '全员') && !hasMentionTag(nextText, 'all')) {
       setSelectedTargets([]);
+      return;
+    }
+    if (hasMentionTag(nextText, '全员') || hasMentionTag(nextText, 'all')) {
+      setSelectedTargets(mentionedRecipients(nextText));
       return;
     }
     const removedIds: string[] = [];
@@ -1736,8 +2174,9 @@ export const App: React.FC = () => {
         removedIds.push(m.id);
       }
     }
-    if (removedIds.length > 0) {
-      setSelectedTargets((prev) => prev.filter((id) => !removedIds.includes(id)));
+    const added = activeMembers.filter(m => hasMentionTag(nextText, m.name) && !hasMentionTag(prevText, m.name));
+    if (removedIds.length || added.length) {
+      setSelectedTargets(prev => Array.from(new Set([...prev.filter(id => !removedIds.includes(id)), ...added.map(m => m.id)])));
     }
   };
 
@@ -1782,77 +2221,103 @@ export const App: React.FC = () => {
 
   const relayLevel = (rounds: number) => (rounds === -1 ? Number.POSITIVE_INFINITY : Math.max(0, rounds));
 
-  const handleSend = async (
+  const quoteDrafts = useRef(new WeakMap<ChatAttachment, QuoteDraft>());
+  const beginQuote = (msg: ChatMessage, sender: string, selection?: string, instruction?: string) => {
+    const label = selection ? tr('选段 · ', 'Excerpt · ') : tr('引用 · ', 'Quote · ');
+    const clipped = (selection ?? msg.content).trim().length > 12000;
+    const file = makeQuote(msg, label + sender + (clipped ? tr('（已截取）', ' (excerpt)') : ''), selection);
+    const oldQuote = pendingAttachments.find(isQuote);
+    const draft = quoteDraft(input, oldQuote && quoteDrafts.current.get(oldQuote), instruction);
+    if (instruction) quoteDrafts.current.set(file, draft);
+    if (draft.after !== input) setInput(draft.after);
+    setPendingAttachments(prev => replaceQuote(prev, file));
+    setComposerPanel(null);
+    setAttachMenuMode('closed');
+    focusMainComposer();
+  };
+
+  const quoteAction = (msg: ChatMessage, sender: string) => {
+    if (msg.retracted || msg.status === 'streaming' || !msg.content.trim()) return null;
+    const label = tr('引用回复', 'Quote reply');
+    return <button type="button" className="chat-quote-action" title={label} aria-label={label}
+      onClick={() => beginQuote(msg, sender)}><ReplyIcon size={15} /></button>;
+  };
+
+  const dispatchMessage = async (
     mode: 'chat' | 'workflow',
     overrideContent?: string,
     dryRun = false,
     paidConfirmed = false,
     workflowRequest?: WorkflowRunRequest,
+    interrupt = false,
+    currentDesktopOnce = false,
   ) => {
     if (workflowRequest && workflowRequest.roomId !== activeRoomId.current) return;
     const text = workflowRequest?.text ?? (overrideContent !== undefined ? overrideContent : input).trim();
     const attachmentsToSend = workflowRequest?.attachments ?? (overrideContent !== undefined ? [] : pendingAttachments);
     if (!text && attachmentsToSend.length === 0) return;
+    const quote = attachmentsToSend.find(isQuote);
+    if (quote && !quoteSource(quote, activeRun?.messages ?? [])) {
+      flash(tr('原消息已不可用，请先移除引用', 'Remove the unavailable quote before sending'));
+      return;
+    }
+    if (quote && !text && attachmentsToSend.length === 1) {
+      focusMainComposer();
+      flash(tr('请写下你想追问的内容', 'Write your follow-up first'));
+      return;
+    }
     const workflowToRun = workflowRequest?.workflow ?? workflow;
     const workspace = workflowRequest?.repoPath ?? repoPath;
 
-    // Parse explicit @mentions typed directly in the message text (match full multi-word names first!)
-    let resolvedTargets = [...selectedTargets];
-    if (mode === 'chat') {
-      const matchedIds: string[] = [];
-      const lowerText = text.toLowerCase();
-      if (/(?:^|\s)@(?:全员|all)(?=\s|$)/i.test(text)) {
-        matchedIds.push(...activeMemberIds);
-      }
-
-      // 1. Exact full-name match (longest name first so "Gemini 4 Hydrogen" doesn't collide with "Gemini 4 Neon");
-      //    an "@" inside an email address or domain (help@codex.example) is not a mention
-      let remainingText = lowerText;
-      const sortedByLen = [...activeMembers].sort((a, b) => b.name.length - a.name.length);
-      for (const m of sortedByLen) {
-        if (hasMention(remainingText, m.name)) {
-          matchedIds.push(m.id);
-          remainingText = removeMention(remainingText, m.name);
-        }
-      }
-
-      // 2. Fallback short-token @word match for remaining unmatched @tokens
-      const explicitTokens = mentionTokens(remainingText);
-      for (const token of explicitTokens) {
-        if (isCodexSetupName(token)) continue;
-        if (token === '全员' || token === 'all') {
-          matchedIds.push(...activeMemberIds);
-          continue;
-        }
-        for (const m of activeMembers) {
-          const lowerName = m.name.toLowerCase();
-          if (lowerName.includes(token) || m.id.toLowerCase().includes(token)) {
-            matchedIds.push(m.id);
-          }
-        }
-      }
-
-      if (matchedIds.length > 0) {
-        resolvedTargets = Array.from(new Set(matchedIds));
-        setSelectedTargets(resolvedTargets);
-      }
-    }
-
-    // Nobody picked or mentioned: fall back to the implied targets shown under the composer
-    if (mode === 'chat' && resolvedTargets.length === 0 && impliedTargets) {
-      resolvedTargets = [...impliedTargets.ids];
-    }
+    const mentioned = mode === 'chat' ? mentionedRecipients(text) : [];
+    const resolvedTargets = mode === 'chat'
+      ? chatTargets(mentioned, selectedTargets, impliedTargets?.ids)
+      : [...selectedTargets];
 
     if (mode === 'chat' && resolvedTargets.length === 0) {
       if (activeMemberIds.length === 0) {
-        flash('当前还没有已接入的成员，请先邀请模型入群或在模型池配置订阅 / API');
+        flash('当前还没有已接入的成员，请先添加成员或在模型池配置订阅 / API');
         setShowInvite(true);
       } else {
-        flash('有多位成员在线：请点选下方的成员，或在消息里 @ 点名');
+        closeAllComposerPopovers();
+        setComposerPanel('members');
+        flash(tr('请选择接收人，消息尚未发送', 'Choose recipients. Message not sent.'));
       }
       return;
     }
 
+    if (currentDesktopOnce && (!allowHere || mode!=='chat' || overrideContent!==undefined || dryRun ||
+        resolvedTargets.length!==1 || resolvedTargets[0]!==directOnlyId)) return;
+    if (mode === 'chat' && !dryRun && resolvedTargets.includes(directOnlyId)) {
+      if (desktopRecipient && !removeMention(text,desktopRecipient.name).trim()) {
+        flash(tr('请在 @ 后输入消息','Enter a message after the mention'));
+        focusMainComposer();
+        return;
+      }
+      const status = await checkDesktop();
+      if (activeRoomId.current !== activeRun?.id) return;
+      if (currentDesktopOnce && status.desktop!=='current') {
+        flash(tr('桌面位置已变化，请重新确认','Desktop changed. Review before sending.'));
+        return;
+      }
+      const reason = desktopBlock(status, desktopOtherOnly && !currentDesktopOnce, isEn);
+      if (reason) {
+        flash(overrideContent === undefined
+          ? tr('豆包暂不可用，消息未发送，已保留输入内容', 'Doubao unavailable. Message not sent. Draft kept.')
+          : reason);
+        return;
+      }
+      const latest = latestDraft.current;
+      if (overrideContent === undefined && (latest.input !== input || latest.pendingAttachments !== pendingAttachments ||
+          latest.desktopMode !== desktopMode || latest.desktopOtherOnly !== desktopOtherOnly ||
+          latest.desktopModels !== desktopModels || latest.editMode !== editMode ||
+          latest.selectedTargets.join() !== selectedTargets.join())) {
+        flash(tr('检查期间内容或设置发生变化，请确认后重新发送', 'Draft or settings changed. Check before sending again.'));
+        return;
+      }
+    }
+
+    if (mentioned.length) setSelectedTargets(mentioned);
     const runExecMode = dryRun ? 'mock' : 'real';
 
     // Which paid members would this call wake?
@@ -1877,6 +2342,7 @@ export const App: React.FC = () => {
         (mode === 'chat' && relayLevel(relayRounds) > relayLevel(ack.relay));
       if (needs) {
         setPaidGuard({
+          interrupt,
           mode,
           overrideContent,
           dryRun,
@@ -1894,6 +2360,7 @@ export const App: React.FC = () => {
     if (!roomId) {
       try {
         const { run } = await api.createRun({
+          title: tr('新协作会话', 'New Session'),
           repoPath: workspace,
           executionMode: runExecMode,
           startWorkflow: false,
@@ -1901,6 +2368,7 @@ export const App: React.FC = () => {
         setRuns((prev) => [run, ...prev]);
         setActiveRun(run);
         roomId = run.id;
+        writeDraft(draftKey, '');
         activeRoomId.current = roomId;
       } catch (err) {
         flash(err instanceof Error ? err.message : tr('创建协作会话失败', 'Failed to create room'));
@@ -1910,24 +2378,28 @@ export const App: React.FC = () => {
 
     // what to put back if sending fails (only what came from the composer)
     const draft = overrideContent === undefined ? { input, attachments: pendingAttachments, targets: selectedTargets } : null;
+    setComposerPanel(null);
+    setExpandedDraft(false);
     setInput('');
     setSelectedTargets([]);
     setPendingAttachments([]);
     setMentionQuery(null);
     setSlashQuery(null);
-    const interrupt = mode === 'chat' && interruptNextSend.current;
-    interruptNextSend.current = false;
     try {
       const { run } = await api.sendChat(roomId, {
         interrupt: interrupt || undefined,
         content: text,
         attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+        desktopMode, desktopOtherOnly: currentDesktopOnce ? false : desktopOtherOnly,
+        desktopModel:desktopModels[desktopMode==='work'?'work':'chat'],
         targetProviderIds: resolvedTargets,
         mode,
         executionMode: runExecMode,
         repoPath: workspace,
         workflow: workflowRequest?.workflow,
         autoRelayMaxRounds: mode === 'chat' ? autoRelayRounds : 0,
+        publicFollowUp: mode === 'chat' && conversationMode === 'free' && publicFollowUp,
+        conversationMode: mode === 'chat' ? conversationMode : undefined,
         editMode: mode === 'chat' ? editMode : undefined,
       });
       // the user may have switched rooms while this was on its way: update the list, not the view
@@ -1955,10 +2427,30 @@ export const App: React.FC = () => {
       flash(err instanceof Error ? err.message : String(err));
       // give the message back, unless the user has already started typing something else
       if (draft && activeRoomId.current === roomId) {
+        if (expandedDraft && !textareaRef.current?.value) setExpandedDraft(true);
         setInput((cur) => (cur.trim() ? cur : draft.input));
         setPendingAttachments((cur) => (cur.length ? cur : draft.attachments));
         setSelectedTargets((cur) => (cur.length ? cur : draft.targets));
       }
+    }
+  };
+
+  const handleSend = async (...args: Parameters<typeof dispatchMessage>) => {
+    const [mode, override] = args;
+    const fromComposer = override === undefined && !args[4];
+    if (fromComposer && uploadingFiles) {
+      flash(tr('附件上传完成后再发送', 'Wait for attachments to finish uploading'));
+      return;
+    }
+    if (mode !== 'chat' || !fromComposer) return dispatchMessage(...args);
+    if (chatSubmitting.current || (!input.trim() && !pendingAttachments.length)) return;
+    chatSubmitting.current = true;
+    setSendLaunching(true);
+    try {
+      await dispatchMessage(...args);
+    } finally {
+      chatSubmitting.current = false;
+      setSendLaunching(false);
     }
   };
 
@@ -2031,14 +2523,19 @@ export const App: React.FC = () => {
   };
 
   const handleApproval = async (payload: ApprovalPayload) => {
-    if (!activeRun) return;
+    if (!activeRun || approvalBusy) return;
+    setApprovalBusy(true);
     try {
-      // several gates can wait at once (parallel branches): decide for the one on screen
-      const { run } = await api.submitApproval(activeRun.id, { ...payload, nodeId: payload.nodeId ?? approvalGateId ?? undefined });
-      setActiveRun(run);
+      const { run } = await api.submitApproval(activeRun.id, {
+        ...payload, feedback: payload.feedback?.trim() ?? '', nodeId: payload.nodeId ?? approvalGateId ?? undefined,
+      });
+      setActiveRun(current => current?.id === run.id ? run : current);
       setInlineFeedback('');
     } catch (err) {
+      if (reviewKey === approvalKey) throw err;
       flash(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApprovalBusy(false);
     }
   };
 
@@ -2084,28 +2581,41 @@ export const App: React.FC = () => {
     setActiveRun(run);
   };
 
-  // Canvas edits show up immediately; the server save follows. Only the latest save's answer is
-  // applied, and a failed save rolls the canvas back.
-  const workflowSaveSeqRef = useRef(0);
-  const saveWorkflowOptimistic = async (nextWf: WorkflowDefinition, okMsg?: string) => {
-    const seq = ++workflowSaveSeqRef.current;
-    let before: WorkflowDefinition | null = null;
-    setWorkflow((prev) => {
-      before = prev;
-      return nextWf;
+  // Paint immediately, but serialize writes so a fast undo cannot be overwritten by a slow save.
+  const persistHistory = async (next: typeof history, message?: string) => {
+    const value = next.present;
+    if (!value || next === historyRef.current) return value ?? undefined;
+    const epoch = workflowEpoch.current;
+    historyRef.current = next;
+    renderHistory(next);
+    const write = workflowWrites.current.then(async () => {
+      if (epoch !== workflowEpoch.current) return;
+      try {
+        const res = await api.saveWorkflow(value);
+        if (epoch !== workflowEpoch.current) return;
+        confirmedHistory.current = { ...next, present: res.workflow };
+        if (res.templates) setWorkflowTemplates(res.templates);
+        if (historyRef.current !== next) return;
+        historyRef.current = confirmedHistory.current;
+        renderHistory(historyRef.current);
+        if (message) flash(message);
+        return res.workflow;
+      } catch (err) {
+        if (epoch !== workflowEpoch.current || historyRef.current !== next) return;
+        historyRef.current = confirmedHistory.current;
+        renderHistory(historyRef.current);
+        flash(tr('保存失败，已恢复上次保存的画布', 'Save failed. Restored the last saved canvas.') +
+          ' · ' + (err instanceof Error ? err.message : String(err)));
+      }
     });
-    try {
-      const res = await api.saveWorkflow(nextWf);
-      if (seq !== workflowSaveSeqRef.current) return;
-      setWorkflow(res.workflow);
-      if (res.templates) setWorkflowTemplates(res.templates);
-      if (okMsg) flash(okMsg);
-      return res.workflow;
-    } catch (err) {
-      if (seq !== workflowSaveSeqRef.current) return;
-      setWorkflow(before);
-      flash(`保存失败，已撤回：${err instanceof Error ? err.message : String(err)}`);
-    }
+    workflowWrites.current = write.then(() => undefined, () => undefined);
+    return write;
+  };
+  const saveWorkflowOptimistic = (value: WorkflowDefinition, message?: string) =>
+    persistHistory(editHistory(historyRef.current, value), message);
+  const onCanvasHistory = (action: HistoryAction) => {
+    void persistHistory(moveHistory(historyRef.current, action),
+      action === 'undo' ? tr('已撤销', 'Undone') : tr('已重做', 'Redone'));
   };
 
   const saveWorkflowNode = (updatedNode: WorkflowNodeConfig) => {
@@ -2165,6 +2675,17 @@ export const App: React.FC = () => {
   };
 
   const persistRepoPath = async (clean: string) => {
+    if (!activeRun && clean !== repoPath) {
+      const nextKey = 'draft:' + clean;
+      if (input || pendingAttachments.length || selectedTargets.length) {
+        roomDrafts.current.set(draftKey, { text: input, targets: selectedTargets, files: pendingAttachments });
+      }
+      const saved = roomDrafts.current.get(nextKey);
+      roomDrafts.current.delete(nextKey);
+      setInput(saved?.text ?? readDraft(nextKey));
+      setSelectedTargets(saved?.targets.filter(id => activeMemberIds.includes(id)) ?? []);
+      setPendingAttachments(saved?.files ?? []);
+    }
     setRepoPath(clean);
     setPendingWorkflowRun((prev) => (prev ? { ...prev, repoPath: clean } : prev));
     const roomId = activeRoomId.current;
@@ -2446,9 +2967,13 @@ export const App: React.FC = () => {
   };
 
   const handleCopyMsg = async (msg: ChatMessage) => {
-    await navigator.clipboard.writeText(msg.content);
-    setCopiedId(msg.id);
-    setTimeout(() => setCopiedId(''), 1400);
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId(prev => prev === msg.id ? '' : prev), 1400);
+    } catch {
+      flash(tr('复制失败，请选中文字手动复制', 'Copy failed. Select and copy the text manually.'));
+    }
   };
 
   const handleAddMaterial = async (payload: {
@@ -2472,9 +2997,11 @@ export const App: React.FC = () => {
     setShowWorkspace(false);
     setShowProjectWorkspace(false);
     setShowSharedBrowser(false);
+    setShowDesktopPilot(false);
     setShowCanvas(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1180) {
-      setSidebarCollapsed(true);
+      setMobileNavOpen(false);
+      if (window.innerWidth > 840) setSidebarCollapsed(true);
       setCanvasWidthPx(Math.min(540, Math.max(380, Math.round(window.innerWidth * 0.52))));
     }
   }, []);
@@ -2483,9 +3010,11 @@ export const App: React.FC = () => {
     setShowWorkspace(false);
     setShowCanvas(false);
     setShowSharedBrowser(false);
+    setShowDesktopPilot(false);
     setShowProjectWorkspace(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1180) {
-      setSidebarCollapsed(true);
+      setMobileNavOpen(false);
+      if (window.innerWidth > 840) setSidebarCollapsed(true);
       setCanvasWidthPx(Math.min(560, Math.max(390, Math.round(window.innerWidth * 0.54))));
     }
   }, []);
@@ -2497,18 +3026,29 @@ export const App: React.FC = () => {
         setShowWorkspace(false);
         setShowCanvas(false);
         setShowProjectWorkspace(false);
+        setShowDesktopPilot(false);
         setCanvasFullscreen(false);
       }
       return next;
     });
   }, []);
 
+  const toggleDesktopPilot = useCallback(() => {
+    if (window.desktopApi?.skydive) {
+      void window.desktopApi.skydive.openVoiceBar();
+      return;
+    }
+    setShowDesktopPilot((v) => !v);
+  }, []);
+
   const closeRightSplitPane = useCallback(() => {
     setShowCanvas(false);
     setShowProjectWorkspace(false);
     setShowSharedBrowser(false);
+    setShowDesktopPilot(false);
     setCanvasFullscreen(false);
-    setSidebarCollapsed(false);
+    setMobileNavOpen(false);
+    if (window.innerWidth > 840) setSidebarCollapsed(false);
   }, []);
 
   const toggleSidebarSection = useCallback((key: 'workbench' | 'threads' | 'members') => {
@@ -2621,31 +3161,45 @@ export const App: React.FC = () => {
     if (activeMemberIds.length === 1) return { ids: [...activeMemberIds], reason: 'only' };
     return null;
   })();
-  const impliedTargetNames = impliedTargets
-    ? impliedTargets.ids.map((id) => activeMembers.find((m) => m.id === id)?.name || id).join('、')
-    : '';
+  const recipients = chatTargets(typedRecipients, selectedTargets, impliedTargets?.ids);
+  const defaultRecipient = !explicitRecipients.length && recipients.length > 0;
+  const recipientNames = recipients.map(id => activeMembers.find(m => m.id === id)?.name || id);
+  const recipientLabel = !recipients.length
+    ? tr('选择接收人', 'Choose recipients')
+    : recipientNames.join(isEn ? ', ' : '、');
+  const recipientTitle = recipientLabel;
   const systemNotices = messages.filter(
     (m) => m.role === 'system' && !m.content.startsWith('欢迎来到'),
   );
   const isFreshRoom = realMessages.length === 0 && systemNotices.length === 0;
 
-  // a gate can wait while other branches keep running, so look at the nodes too
-  const isWaitingApproval =
-    activeRun?.status === 'waiting_approval' ||
-    Object.values(activeRun?.nodes || {}).some((n) => n.status === 'waiting_approval');
   const runWorkflow = activeRun?.workflow ?? workflow;
   // Keep approval in the order of the workflow that started this run.
   const waitingGates = (runWorkflow?.nodes || []).filter((n) => activeRun?.nodes[n.id]?.status === 'waiting_approval');
+  // Legacy rooms may contain orphaned waiting nodes from a different canvas.
+  const isWaitingApproval = waitingGates.length > 0;
   const approvalGateId =
     waitingGates.find((g) => g.id === pickedGateId)?.id ?? waitingGates[0]?.id ?? null;
+  const approvalKey = JSON.stringify([activeRun?.id, approvalGateId]);
+  const notesOpen = notesKey === approvalKey;
+  const inlineFeedback = approvalDrafts[approvalKey] ?? '';
+  const setInlineFeedback = (value: string) => {
+    setApprovalDrafts(prev => {
+      const next = { ...prev };
+      if (value) next[approvalKey] = value;
+      else delete next[approvalKey];
+      return next;
+    });
+  };
   const isRunning = activeRun?.status === 'running';
   const hasWorkflowActivity = Boolean(activeRun?.requirement);
   const totalConnectedCount = onlineAgents.length + readyProviders.length;
   const workingCount = activeMembers.filter((m) => m.presence === 'working').length;
-  const readyIdleCount = activeMembers.filter((m) => m.presence === 'idle' && !m.needsWake).length;
-  const unmonitoredCount = activeMembers.filter((m) => m.presence === 'idle' && m.needsWake).length;
-  const readyLiveCount = workingCount + readyIdleCount;
-  const offlineCount = sidebarMembers.filter((m) => m.presence === 'offline').length;
+  const memberQuery = memberFilter?.trim().toLowerCase();
+  const visibleMembers = memberQuery ? sidebarMembers.filter(m =>
+    [m.name, m.subtitle, m.kind === 'agent' ? connectedAgents.find(a => a.id === m.id)?.modelName : providers.find(p => p.id === m.id)?.model]
+      .some(value => value?.toLowerCase().includes(memberQuery))
+  ) : sidebarMembers;
 
   // Mascot mood follows the room: approval > error > working > nobody online > listening > done > idle
   const lastRealMessage = realMessages[realMessages.length - 1];
@@ -2687,6 +3241,36 @@ export const App: React.FC = () => {
     [...runs].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((r, i) => [r.id, i + 1] as const),
   );
   const issueLabel = (id?: string) => `No.${String((id && issueNoById.get(id)) || runs.length + 1).padStart(2, '0')}`;
+
+  const messageCounts = useMemo(() => new Map(runs.map(r => [
+    r.id, (r.messages ?? []).reduce((count, m) => count + Number(m.role !== 'system'), 0),
+  ])), [runs]);
+  const threadQuery = threadFilter?.trim().toLowerCase();
+  const messageMatches = useMemo(() => {
+    const hits = new Map<string, { before: string; term: string; after: string }>();
+    if (!threadQuery) return hits;
+    for (const room of runs) {
+      const messages = room.messages ?? [];
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.retracted || m.role === 'system' || m.status === 'streaming') continue;
+        const at = m.content.toLowerCase().indexOf(threadQuery);
+        if (at < 0) continue;
+        const end = at + threadQuery.length;
+        const excerpt = (part: string) => part.replace(/\|[\s:|\-]+\|/g, ' ').replace(/[|*#]/g, ' ').replace(/\s+/g, ' ');
+        hits.set(room.id, {
+          before: (at > 8 ? '…' : '') + excerpt(m.content.slice(Math.max(0, at - 8), at)),
+          term: m.content.slice(at, end),
+          after: excerpt(m.content.slice(end, end + 40)),
+        });
+        break;
+      }
+    }
+    return hits;
+  }, [runs, threadQuery]);
+  const visibleRuns = threadQuery
+    ? runs.filter(r => messageMatches.has(r.id) || [r.title, issueLabel(r.id), r.repoPath].some(value => value?.toLowerCase().includes(threadQuery)))
+    : runs;
 
   // Journal cover: each room is one issue, the active workflow's steps are its contents
   const coverIssue: CoverIssue = (() => {
@@ -2732,19 +3316,72 @@ export const App: React.FC = () => {
       return { id: n.id, title: n.title.replace(/（.*?）/g, ''), owner };
     });
 
+  const languageSwitch = (
+    <div
+      className="studio-lang-switch"
+      style={{ '--seg-idx': locale === 'en' ? 1 : 0 } as React.CSSProperties}
+      role="group"
+      aria-label={tr('语言切换', 'Language Switch')}
+      title={tr('切换界面语言（简体中文 / English）', 'Switch UI Language (简体中文 / English)')}
+    >
+      <span className="ap-seg-slider" aria-hidden="true" />
+      {LOCALE_OPTIONS.map((opt) => (
+        <button
+          key={opt.code}
+          type="button"
+          className={`studio-lang-btn ${locale === opt.code ? 'active' : ''}`}
+          aria-pressed={locale === opt.code}
+          onClick={() => {
+            if (locale !== opt.code) {
+              setLocale(opt.code);
+              flash(opt.code === 'en' ? 'Switched to English' : '已切换为简体中文');
+            }
+          }}
+        >
+          {opt.short}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <div className="studio-app">
-      {skin !== 'terminal' && <LiquidGlassFilters enabled />}
-      {skin !== 'terminal' && (showAppearanceMenu || workbenchTab) && <LiquidGlassDefinitions />}
+      {skin === 'apple' && <LiquidGlassFilters enabled />}
+      {skin === 'apple' && (showAppearanceMenu || workbenchTab) && <LiquidGlassDefinitions />}
+      {mobileNavOpen && <div className="mobile-nav-shade" aria-hidden="true" onClick={dismissMobileNav} />}
       {/* ===== Left Collapsible, Resizable, Unified-Scroll Sidebar ===== */}
       <div
+        onKeyDown={e => {
+          if (mobileNavOpen && e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing &&
+              !(e.target instanceof HTMLInputElement)) {
+            e.stopPropagation();
+            dismissMobileNav();
+          }
+        }}
         className={`studio-sidebar-shell ${sidebarCollapsed ? 'is-collapsed' : ''} ${isResizingSidebar ? 'is-resizing' : ''}`}
-        style={{ width: sidebarCollapsed ? 0 : sidebarWidthPx }}
+        style={{ width: sidebarCollapsed && !compactLayout ? 0 : sidebarWidthPx }}
       >
-      <aside className="studio-sidebar" style={{ width: sidebarWidthPx }}>
+      <aside inert={sidebarCollapsed} className="studio-sidebar" style={{ width: sidebarWidthPx }}>
+        {mobileNavOpen && <button type="button" autoFocus className="mobile-nav-close"
+          aria-label={tr('收起左侧边栏', 'Close sidebar')} onClick={dismissMobileNav}><X size={16} /></button>}
         {/* Sticky Header */}
         <div className="studio-sidebar-sticky-top">
           <div className="ef-brand-strip">
+            {skin === 'graphite' && (
+              <svg className="ridge-art" viewBox="0 0 240 90" preserveAspectRatio="none" aria-hidden="true">
+                <circle cx="188" cy="39" r="13" fill="#ffd6a2" />
+                <path fill="var(--g-far)" d="M0 62 24 52 39 55 58 47 89 62 123 49 134 51 156 36 173 49 193 53 222 33 240 38V90H0Z"/>
+                <path fill="#fff1de" opacity=".72" d="m138 49 18-13 17 13-13-6-3 3-4-4zm65-3 19-13 18 5-15-1-2 4-5-2z"/>
+                <path fill="var(--g-near)" d="M0 48 20 54 40 53 67 66 97 70 130 59 153 65 182 58 199 60 220 49 240 42V90H0Z"/>
+                <path fill="var(--g-sky)" opacity=".7" d="M40 69h143l-33 5 13 3-30 7H75Z"/>
+                <path fill="var(--g-horizon)" opacity=".6" d="M113 71h53l-18 1h-35zm-10 4h34l-4 1h-30z"/>
+                <path fill="var(--g-trees)" d="M0 58Q46 66 89 79T191 71L240 58V90H0Z"/>
+                {[0,8,14,23,31,35,47,53,59,66,173,181,190,202,210,215,223,232,238].map((x,i) => (
+                  <path key={x} fill="var(--g-trees)" transform={`translate(${x} ${62+Math.min(x,240-x)*.25}) scale(${.46 + (i*7%5)*.14})`}
+                    d="M0-26 4-16 2-17 6-9 3-10 8 0H-8l5-10-3 1 4-8-2 1Z"/>
+                ))}
+              </svg>
+            )}
             <div className="ef-brand-left">
               <span className="ef-infinity-mark">∞</span>
               <div className="ef-brand-text">
@@ -2764,9 +3401,11 @@ export const App: React.FC = () => {
           </div>
 
           <div className="studio-sidebar-top">
-            <button className="studio-new-thread" onClick={handleNewRoom}>
+            <button className="studio-new-thread" onClick={() => { setMobileNavOpen(false); void handleNewRoom(); }}>
               <Plus size={15} />
-              <span>{tr('新建协作会话', 'New Session')}</span>
+              <span>{activeRun && (roomDrafts.current.has('draft:' + repoPath) || readDraft('draft:' + repoPath))
+                ? tr('继续新会话草稿', 'Resume draft')
+                : tr('新建协作会话', 'New Session')}</span>
             </button>
           </div>
         </div>
@@ -2804,6 +3443,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="sb-section-toggle"
+                aria-expanded={sidebarSections.workbench}
                 onClick={() => toggleSidebarSection('workbench')}
                 title={
                   sidebarSections.workbench
@@ -2833,9 +3473,9 @@ export const App: React.FC = () => {
                   )}
                 >
                   <span className="wb-nav-idx">01</span>
-                  <FolderOpen size={13} />
+                  {skin === 'graphite' ? <span className="graphite-folder" aria-hidden="true"><i /><i /></span> : <FolderOpen size={13} />}
                   <span className="wb-nav-label">{tr('工作区', 'Workspace')}</span>
-                  <span className="wb-nav-count">
+                  <span className="wb-nav-count workspace-name" title={repoPath}>
                     {repoPath.split(/[/\\]/).filter(Boolean).pop() || tr('目录', 'Dir')}
                   </span>
                 </button>
@@ -2968,83 +3608,130 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="sb-section-toggle"
+                aria-expanded={sidebarSections.threads}
                 onClick={() => toggleSidebarSection('threads')}
               >
                 <span className={`sb-section-chev ${sidebarSections.threads ? 'is-open' : ''}`}>
                   <ChevronRight size={12} />
                 </span>
                 <span>{tr('会话', 'Sessions')}</span>
-                <span className="sb-section-count">{runs.length}</span>
+                <span className="sb-section-count">{threadQuery ? `${visibleRuns.length}/${runs.length}` : runs.length}</span>
               </button>
-              <button
-                type="button"
-                className="mini-icon-btn"
-                title={tr('新建协作会话', 'New Session')}
-                onClick={handleNewRoom}
-              >
-                <Plus size={12} />
+              <button type="button" className="mini-icon-btn" ref={searchTrigger}
+                aria-expanded={sidebarSections.threads && threadFilter !== null}
+                title={tr('搜索会话', 'Search sessions')}
+                onClick={() => {
+                  if (!sidebarSections.threads) toggleSidebarSection('threads');
+                  setThreadFilter(sidebarSections.threads && threadFilter !== null ? null : threadFilter ?? '');
+                }}>
+                <Search size={14} />
               </button>
             </div>
 
             {sidebarSections.threads && (
               <div className="studio-thread-list">
-                {runs.map((r) => (
-                  <div
-                    key={r.id}
-                    className={`studio-thread-item ${activeRun?.id === r.id ? 'active' : ''}`}
-                    onClick={() => {
-                      setActiveRun(r);
-                      if (r.repoPath) setRepoPath(r.repoPath);
-                    }}
-                  >
-                    <span className="studio-thread-no">{issueLabel(r.id)}</span>
-                    {renamingRoomId === r.id ? (
-                      <input
-                        className="studio-thread-rename"
-                        value={roomTitleDraft}
-                        autoFocus
-                        maxLength={40}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setRoomTitleDraft(e.target.value)}
-                        onBlur={() => void commitRoomRename()}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void commitRoomRename();
-                          } else if (e.key === 'Escape') {
-                            setRenamingRoomId(null);
-                          }
-                        }}
-                      />
-                    ) : (
-                      <span
-                        className="studio-thread-title"
-                        title="双击改名"
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          setRenamingRoomId(r.id);
-                          setRoomTitleDraft(r.title);
-                        }}
-                      >
-                        {r.title}
-                      </span>
-                    )}
-                    {runs.length > 1 && (
-                      <button
-                        type="button"
-                        className="thread-del-btn"
-                        title="删除会话"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteRoom(r.id);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
+                {threadFilter !== null && (
+                  <div className="thread-search">
+                    <input autoFocus value={threadFilter} aria-label={tr('搜索会话', 'Search sessions')}
+                      placeholder={tr('标题、正文、编号或路径', 'Title, message, ID or path')}
+                      onChange={e => { setRemoveRoomId(null); setThreadFilter(e.target.value); }}
+                      onKeyDown={e => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Escape') {
+                          setThreadFilter(null);
+                          searchTrigger.current?.focus();
+                        }
+                      }} />
+                    <button type="button" className="mini-icon-btn" title={tr('关闭搜索', 'Close search')}
+                      onClick={() => { setThreadFilter(null); searchTrigger.current?.focus(); }}><X size={13} /></button>
                   </div>
-                ))}
+                )}
+                {threadQuery && !visibleRuns.length && <div className="thread-empty" role="status">
+                  {tr('没有匹配的会话', 'No matching sessions')}
+                </div>}
+                {visibleRuns.map((room) => {
+                  const hit = messageMatches.get(room.id);
+                  const current = activeRun?.id === room.id;
+                  const r = current && activeRun ? activeRun : room;
+                  const beginRename = () => {
+                    setRemoveRoomId(null);
+                    setRenamingRoomId(r.id);
+                    setRoomTitleDraft(r.title);
+                  };
+                  const count = current ? realMessages.length : messageCounts.get(r.id) ?? 0;
+                  const status = {
+                    idle: tr('待命', 'Idle'), running: tr('运行中', 'Running'),
+                    waiting_approval: tr('待拍板', 'Approval'), completed: tr('已完成', 'Done'),
+                    failed: tr('失败', 'Failed'), aborted: tr('已停止', 'Stopped'),
+                  }[r.status];
+                  return (
+                    <div key={r.id} className={`studio-thread-item ${current ? 'active' : ''}`}>
+                      {removeRoomId === r.id ? (
+                        <div className="thread-confirm" role="group" aria-label={tr('确认删除会话', 'Confirm deletion')}
+                          onKeyDown={e => {
+                            if (e.key === 'Escape' && !deletingRoom) { e.stopPropagation(); setRemoveRoomId(null); }
+                          }}>
+                          <strong>{tr('删除「' + r.title + '」？', 'Delete “' + r.title + '”?')}</strong>
+                          <span>{tr(count + ' 条消息及草稿将被删除，无法撤销。', count + ' messages and the draft will be permanently deleted.')}</span>
+                          <div>
+                            <button className="btn btn-sm" type="button" disabled={deletingRoom} autoFocus onClick={() => setRemoveRoomId(null)}>{tr('取消', 'Cancel')}</button>
+                            <button className="btn btn-sm btn-danger" type="button" disabled={deletingRoom || uploadingFiles || sendLaunching || !!runningQuickPluginId}
+                              onClick={() => void handleDeleteRoom(r.id)}>{tr('确认删除', 'Delete')}</button>
+                          </div>
+                        </div>
+                      ) : renamingRoomId === r.id ? (
+                        <div className="thread-editor">
+                          <input className="studio-thread-rename" aria-label={tr('会话名称', 'Session title')}
+                            value={roomTitleDraft} autoFocus maxLength={40}
+                            onFocus={e => e.currentTarget.select()}
+                            onChange={e => setRoomTitleDraft(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                              if (e.key !== 'Enter' && e.key !== 'Escape') return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (e.key === 'Enter' && !roomTitleDraft.trim()) return;
+                              const row = e.currentTarget.closest('.studio-thread-item');
+                              if (e.key === 'Escape') setRenamingRoomId(null);
+                              else void commitRoomRename();
+                              requestAnimationFrame(() => row?.querySelector<HTMLButtonElement>('.thread-open')?.focus());
+                            }} />
+                          <button type="button" className="mini-icon-btn" title={tr('保存名称', 'Save title')}
+                            disabled={!roomTitleDraft.trim()} onClick={() => void commitRoomRename()}><Check size={15}/></button>
+                          <button type="button" className="mini-icon-btn" title={tr('取消重命名', 'Cancel rename')}
+                            onClick={() => setRenamingRoomId(null)}><X size={15}/></button>
+                        </div>
+                      ) : <>
+                        <button type="button" className="thread-open" aria-current={current ? 'true' : undefined}
+                          title={r.title} onDoubleClick={beginRename}
+                          onKeyDown={e => { if (e.key === 'F2') { e.preventDefault(); beginRename(); } }}
+                          onClick={() => {
+                            setMobileNavOpen(false);
+                            if (!current) {
+                              switchRoom(r);
+                            }
+                          }}>
+                          <span className="studio-thread-title">{r.title}</span>
+                          {hit && <span className="thread-hit">{hit.before}<mark>{hit.term}</mark>{hit.after}</span>}
+                          <span className="thread-info">
+                            <span className="studio-thread-no">{issueLabel(r.id)}</span>
+                            <span className={`thread-status is-${r.status}`}>{status}</span>
+                            <span>{tr(`${count} 条消息`, `${count} msgs`)}</span>
+                          </span>
+                        </button>
+                        <div className="thread-tools">
+                          <button type="button" className="mini-icon-btn" title={tr('重命名会话 (F2)', 'Rename session (F2)')}
+                            onClick={beginRename}><Pencil size={13} /></button>
+                          {runs.length > 1 && <button type="button" className="mini-icon-btn thread-remove"
+                            title={tr('删除会话', 'Delete session')} onClick={() => {
+                              setRenamingRoomId(null);
+                              setRemoveRoomId(r.id);
+                            }}><Trash2 size={13} /></button>}
+                        </div>
+                      </>}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -3055,17 +3742,14 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="sb-section-toggle"
-                onClick={() => toggleSidebarSection('members')}
+                aria-expanded={sidebarSections.members}
+                onClick={() => { setMemberFilter(null); toggleSidebarSection('members'); }}
               >
                 <span className={`sb-section-chev ${sidebarSections.members ? 'is-open' : ''}`}>
                   <ChevronRight size={12} />
                 </span>
                 <span>{tr('成员', 'Members')}</span>
-                {totalConnectedCount > 0 && (
-                  <span className="sb-section-count">
-                    {isEn ? `${readyLiveCount} ready` : `${readyLiveCount}就绪`}
-                  </span>
-                )}
+                <span className="sb-section-count">{memberQuery ? visibleMembers.length + "/" + sidebarMembers.length : sidebarMembers.length}</span>
               </button>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                 {!isSimpleMode && (
@@ -3084,10 +3768,15 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="mini-icon-btn"
-                  title={tr('邀请外部 Agent 入群', 'Invite External Agent')}
-                  onClick={() => setShowInvite(true)}
+                  ref={memberSearchTrigger}
+                  aria-expanded={memberFilter !== null}
+                  title={tr('搜索成员', 'Search members')}
+                  onClick={() => {
+                    if (!sidebarSections.members) toggleSidebarSection('members');
+                    setMemberFilter(memberFilter === null ? '' : null);
+                  }}
                 >
-                  <UserPlus size={13} />
+                  <Search size={14} />
                 </button>
               </div>
             </div>
@@ -3099,10 +3788,11 @@ export const App: React.FC = () => {
                     <button
                       key={m.id}
                       type="button"
-                      className={`member-compact-btn ${selectedTargets.includes(m.id) ? 'active' : ''}`}
+                      className={`member-compact-btn ${explicitRecipients.includes(m.id) ? 'active' : ''}`}
                       title={`${m.name} (${m.listening ? tr('⚡ 监听待命', '⚡ Listening') : m.bridgeActive ? tr('📁 文件桥接', '📁 File-Bridge') : m.presence === 'working' ? tr('工作中', 'Working') : m.presence === 'offline' ? tr('离线', 'Offline') : m.needsWake ? tr('未监听 · 需唤醒', 'Not listening · Wake') : tr('就绪 · 可直连', 'Ready')})`}
                       onClick={() => {
                         if (m.presence !== 'offline') mentionMemberQuick(m.id, m.name);
+                        else { toggleSidebarSection('members'); setExpandedMemberId(m.id); }
                       }}
                     >
                       <MemberAvatar
@@ -3111,7 +3801,7 @@ export const App: React.FC = () => {
                         color={m.color}
                         size={24}
                         radius={4}
-                        status={m.presence === 'working' ? 'busy' : m.presence === 'offline' ? 'off' : 'on'}
+                        status={m.presence === 'working' ? 'busy' : m.presence === 'offline' ? 'off' : m.needsWake ? 'standby' : 'on'}
                       />
                     </button>
                   ))}
@@ -3119,66 +3809,57 @@ export const App: React.FC = () => {
               )
             ) : (
               <>
-                {sidebarMembers.length > 0 && (
-                  <div className="member-status-summary">
-                    {workingCount > 0 && (
-                      <span className="status-sum-chip is-working">
-                        <span className="presence-dot working" />
-                        {isEn ? `${workingCount} working` : `${workingCount} 工作中`}
-                      </span>
-                    )}
-                    {readyIdleCount > 0 && (
-                      <span className="status-sum-chip is-idle">
-                        <span className="presence-dot idle" />
-                        {isEn ? `${readyIdleCount} ready` : `${readyIdleCount} 就绪`}
-                      </span>
-                    )}
-                    {unmonitoredCount > 0 && (
-                      <span className="status-sum-chip is-standby">
-                        <span className="presence-dot standby" />
-                        {isEn ? `${unmonitoredCount} unmonitored` : `${unmonitoredCount} 未监听`}
-                      </span>
-                    )}
-                    {offlineCount > 0 && (
-                      <span className="status-sum-chip is-offline">
-                        <span className="presence-dot offline" />
-                        {isEn ? `${offlineCount} offline` : `${offlineCount} 离线`}
-                      </span>
-                    )}
+                {memberFilter !== null && (
+                  <div className="thread-search">
+                    <input autoFocus value={memberFilter} aria-label={tr('搜索成员', 'Search members')}
+                      placeholder={tr('成员名或模型', 'Member or model')}
+                      onChange={e => setMemberFilter(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Escape') { e.stopPropagation(); closeMemberSearch(); }
+                      }} />
+                    <button type="button" className="mini-icon-btn" title={tr('关闭成员搜索', 'Close member search')}
+                      onClick={closeMemberSearch}><X size={13} /></button>
                   </div>
                 )}
-
                 <div className="studio-member-list">
-                  {sidebarMembers.length === 0 ? (
-                    <div className="studio-member-empty">
-                      <span>{tr('暂无已接入成员', 'No connected members yet')}</span>
-                      <button
-                        type="button"
-                        className="empty-invite-link"
-                        onClick={() => setShowInvite(true)}
-                      >
-                        {tr('+ 邀请模型入群', '+ Invite Agent')}
-                      </button>
+                  {!visibleMembers.length ? (
+                    <div className="studio-member-empty" role="status">
+                      {memberQuery ? tr('没有匹配的成员', 'No matching members') : tr('点击下方“添加成员”开始', 'Choose Add member below')}
                     </div>
                   ) : (
-                    sidebarMembers.map((m) => {
+                    visibleMembers.map((m) => {
                       const isOffline = m.presence === 'offline';
                       const isWorking = m.presence === 'working';
-                      const active = !isOffline && selectedTargets.includes(m.id);
+                      const active = !isOffline && explicitRecipients.includes(m.id);
                       const lvl = m.thinkingLevel || 'default';
-                      const openProfile = (e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        setEditingMember({
-                          id: m.id,
-                          name: m.name,
-                          avatar: m.avatar,
-                          color: m.color,
-                          presence: m.presence,
-                          kind: m.kind,
-                          subtitle: m.subtitle,
+                      const site = m.kind !== 'agent' ? undefined
+                        : m.id.startsWith('doubao-web-') ? 'doubao'
+                        : m.id.startsWith('deepseek-web-') ? 'deepseek' : undefined;
+                      const openMemberMenu = (clientX: number, clientY: number) => {
+                        const menuW = 208;
+                        const menuH = (m.listening ? 272 : 240) + (m.id==='doubao-desktop-local' ? 360 : site ? 150 : 0);
+                        const x = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
+                        const y = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
+                        setMemberContextMenu({
+                          site,
+                          x,
+                          y,
+                          member: {
+                            id: m.id,
+                            name: m.name,
+                            kind: m.kind,
+                            presence: m.presence,
+                            subtitle: m.subtitle,
+                            avatar: m.avatar,
+                            color: m.color,
+                            listening: m.listening,
+                          },
                         });
                       };
-                      const statusLabel = isWorking
+                      const web = m.kind === 'agent' ? webFeedback.states[m.id] : undefined;
+                      const desktop = m.id===directOnlyId && !isWorking && !isOffline ? desktopBadge(desktopCheck,desktopOtherOnly,isEn) : undefined;
+                      const statusLabel = desktop ? desktop.label : web ? web.label : isWorking
                         ? tr('工作中', 'Working')
                         : isOffline
                           ? tr('离线', 'Offline')
@@ -3187,9 +3868,9 @@ export const App: React.FC = () => {
                             : m.bridgeActive
                               ? tr('文件桥接', 'File-Bridge')
                               : m.needsWake
-                                ? tr('未监听 · 需唤醒', 'Not listening')
-                                : tr('就绪 · 可直连', 'Ready');
-                      const dotClass = isWorking
+                                ? tr('需唤醒', 'Wake required')
+                                : tr('就绪', 'Ready');
+                      const dotClass = desktop ? desktop.dot : web ? web.dot : isWorking
                         ? 'working'
                         : isOffline
                           ? 'offline'
@@ -3197,6 +3878,13 @@ export const App: React.FC = () => {
                             ? 'standby'
                             : 'idle';
                       const isExpanded = expandedMemberId === m.id;
+                      const activateMember = () => {
+                        if (isOffline) {
+                          setExpandedMemberId(isExpanded ? null : m.id);
+                          return;
+                        }
+                        mentionMemberQuick(m.id, m.name);
+                      };
                       const usageRec = memberUsage[m.id];
                       const q = usageRec?.quota;
                       const quotaSummary = (() => {
@@ -3272,39 +3960,22 @@ export const App: React.FC = () => {
                           <div
                             role="button"
                             tabIndex={0}
+                            aria-expanded={isOffline ? isExpanded : undefined}
                             className={`studio-member ${active ? 'selected' : ''} ${isExpanded ? 'is-expanded' : ''} ${isOffline ? 'is-offline' : ''} ${isWorking ? 'is-working' : ''}`}
-                            onClick={() => {
-                              setExpandedMemberId((prev) => (prev === m.id ? null : m.id));
-                            }}
+                            onClick={activateMember}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
-                              const menuW = 208;
-                              const menuH = m.listening ? 236 : 204;
-                              const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
-                              const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
-                              setMemberContextMenu({
-                                x,
-                                y,
-                                member: {
-                                  id: m.id,
-                                  name: m.name,
-                                  kind: m.kind,
-                                  presence: m.presence,
-                                  subtitle: m.subtitle,
-                                  avatar: m.avatar,
-                                  color: m.color,
-                                  listening: m.listening,
-                                },
-                              });
+                              openMemberMenu(e.clientX, e.clientY);
                             }}
                             onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
-                                setExpandedMemberId((prev) => (prev === m.id ? null : m.id));
+                                activateMember();
                               }
                             }}
-                            title={`${m.name}（${statusLabel}）· 单击预览 · 右键快捷操作 · 点右侧铅笔编辑详情`}
+                            title={`${m.name}（${desktop?.detail || web?.detail || statusLabel}）· ${isOffline ? '单击预览' : '单击 @ 点名'} · 右键快捷操作 · 点右侧更多查看设置`}
                           >
                             <MemberAvatar
                               name={m.name}
@@ -3316,26 +3987,11 @@ export const App: React.FC = () => {
                             <div className="studio-member-body">
                               <span className="studio-member-name">{m.name}</span>
                               <div className="studio-member-sub">
-                                <span className={`presence-text is-${dotClass}`}>
+                                <span aria-live={web ? "polite" : undefined} className={`presence-text is-${dotClass}`}>
                                   <span className={`presence-dot ${dotClass}`} />
-                                  {statusLabel}
+                                  {statusLabel}{active && <span className="studio-at"> @</span>}
+                                  {isOffline && <ChevronDown size={12} style={{transform: isExpanded ? "rotate(180deg)" : undefined}} />}
                                 </span>
-                                {m.listening && !isWorking && (
-                                  <button
-                                    type="button"
-                                    className="member-effort-tag"
-                                    style={{ cursor: 'pointer' }}
-                                    title="点击远程结束该成员的待命监听"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void api.stopAgentStandby(m.id).then(() => {
-                                        flash(`已通知「${m.name}」退出待命监听`);
-                                      });
-                                    }}
-                                  >
-                                    {tr('停等', 'Stop')}
-                                  </button>
-                                )}
                                 {lvl !== 'default' && !isOffline && (
                                   <span className="member-effort-tag">{getThinkingLabel(lvl)}</span>
                                 )}
@@ -3343,18 +3999,27 @@ export const App: React.FC = () => {
                             </div>
                             <button
                               type="button"
-                              className="member-edit-btn"
-                              title={tr('编辑名称、头像与配额设置', 'Edit profile, avatar & quota')}
-                              onClick={openProfile}
+                              className="mini-icon-btn"
+                              style={{ flexShrink: 0, width: 26, height: 26 }}
+                              title={tr('成员菜单与设置', 'Member options')}
+                              aria-label={tr(m.name + ' 的更多操作', 'Options for ' + m.name)}
+                              aria-haspopup="menu"
+                              aria-expanded={memberContextMenu?.member.id === m.id}
+                              onClick={e => {
+                                e.stopPropagation();
+                                if (memberContextMenu?.member.id === m.id) return setMemberContextMenu(null);
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                openMemberMenu(rect.right + 6, rect.top);
+                              }}
                             >
-                              <Pencil size={11} />
+                              <MoreHorizontal size={15} />
                             </button>
-                            {active && <span className="studio-at">@</span>}
+
                           </div>
 
                           {isExpanded && (
-                            <div className="member-quick-card">
-                              <div className="mqc-meta">{m.subtitle}</div>
+                            <div ref={el => { if (el && el.dataset.revealed !== "1") { el.dataset.revealed = "1"; el.parentElement?.scrollIntoView({ block: "nearest" }); } }} className="member-quick-card">
+                              <div className="mqc-meta">{web?.detail || m.subtitle}</div>
                               <div className="mqc-stats">
                                 <div className="mqc-stat-row">
                                   <span className="mqc-label">
@@ -3509,33 +4174,25 @@ export const App: React.FC = () => {
         </div>
 
         {/* Sticky Footer */}
-        <div className="studio-sidebar-footer">
-          <button
-            type="button"
-            className="sidebar-ghost-btn"
-            onClick={() => setShowInvite(true)}
-          >
-            <UserPlus size={14} />
-            <span>{tr('邀请模型入群', 'Invite Agent')}</span>
+        <div className="studio-sidebar-footer member-tools">
+          <button type="button" className="sidebar-ghost-btn" aria-haspopup="dialog" aria-expanded={showInvite}
+            onClick={() => setShowInvite(true)}>
+            <UserPlus size={15} /><span>{tr('添加成员', 'Add member')}</span>
           </button>
           {!isSimpleMode && (
-            <button
-              type="button"
-              className="sidebar-ghost-btn"
-              onClick={() => setShowProviders(true)}
-            >
-              <Settings2 size={14} />
-              <span>{tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')}</span>
+            <button type="button" className="sidebar-ghost-btn"
+              title={tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')} onClick={() => setShowProviders(true)}>
+              <Settings2 size={15} />
             </button>
           )}
-          <button type="button" className="sidebar-ghost-btn" onClick={() => setGuideTab('start')}>
-            <BookOpen size={14} />
-            <span>{tr('使用说明与平台规则', 'Guide & Platform Rules')}</span>
+          <button type="button" className="sidebar-ghost-btn"
+            title={tr('使用说明与平台规则', 'Guide & Platform Rules')} onClick={() => setGuideTab('start')}>
+            <BookOpen size={15} />
           </button>
         </div>
       </aside>
       </div>
-      {!sidebarCollapsed && (
+      {!sidebarCollapsed && !compactLayout && (
         <div
           className={`sidebar-split-resizer ${isResizingSidebar ? 'is-dragging' : ''}`}
           onMouseDown={handleStartSidebarResize}
@@ -3545,6 +4202,7 @@ export const App: React.FC = () => {
 
       {/* ===== Center Editorial Chat Workspace ===== */}
       <div
+        inert={mobileNavOpen}
         className={`studio-main ${isDraggingFile ? 'is-dragover-window' : ''}`}
         onDragOver={(e) => {
           if (e.dataTransfer?.types?.includes('Files')) {
@@ -3603,13 +4261,18 @@ export const App: React.FC = () => {
               type="button"
               className={`studio-icon-btn ${!sidebarCollapsed ? '' : 'active'}`}
               title={sidebarCollapsed ? '展开左侧边栏' : '收起左侧边栏'}
-              onClick={() => setSidebarCollapsed((v) => !v)}
+              ref={menuTrigger} disabled={mobileNavOpen}
+              aria-expanded={!sidebarCollapsed}
+              onClick={() => compactLayout ? setMobileNavOpen(true) : setSidebarCollapsed(v => !v)}
             >
               <PanelLeft size={15} />
             </button>
-            <span className="studio-thread-heading">
-              {activeRun?.title || '新协作会话'}
+            <span className="studio-thread-heading" title={activeRun?.title}>
+              {activeRun?.title || tr('新会话草稿', 'New draft')}
             </span>
+            {!isFreshRoom && <button type="button" className="studio-icon-btn" aria-keyshortcuts="Control+f Meta+f"
+              aria-label={tr('查找消息', 'Find messages')} title={tr('查找消息与收藏 (Ctrl+F)', 'Find messages and bookmarks (Ctrl+F)')}
+              onClick={() => searchRef.current?.open()}><Search size={15} /></button>}
             {!isSimpleMode && (
               <button
                 type="button"
@@ -3664,6 +4327,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className={`studio-canvas-toggle ${showProjectWorkspace ? 'active' : ''}`}
+                aria-label={tr('工作区', 'Workspace')}
                 title={`${tr('打开 / 收起本地项目工作区', 'Toggle Local Workspace')}: ${repoPath}`}
                 onClick={() => {
                   if (showProjectWorkspace) {
@@ -3681,6 +4345,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`studio-canvas-toggle ${showCanvas ? 'active' : ''}`}
+              aria-label={isSimpleMode ? tr('步骤流', 'Steps') : tr('画布', 'Canvas')}
               title={
                 isSimpleMode
                   ? tr('打开 / 收起步骤式工作流面板', 'Toggle Step Workflow Pane')
@@ -3716,6 +4381,7 @@ export const App: React.FC = () => {
                 className={`studio-icon-btn ${showWorkspace ? 'active' : ''}`}
                 title={tr('任务进度、资料库与列表编排', 'Task Progress, Materials & List View')}
                 onClick={() => {
+                  setProgressTarget(null);
                   setShowWorkspace((v) => {
                     const next = !v;
                     if (next) {
@@ -3734,7 +4400,25 @@ export const App: React.FC = () => {
 
             <span className="ap-tb-sep" aria-hidden="true" />
 
-            {/* Group 2: Discreet Rinne Assistant */}
+            {/* Group 2: Skydive Desktop Pilot & Discreet Rinne Assistant */}
+            <button
+              type="button"
+              className={`studio-icon-btn ${showDesktopPilot ? 'active' : ''}`}
+              style={{ position: 'relative' }}
+              title={tr('桌面领航 (Skydive)：看屏高亮指引、安全确认操控与一键急停', 'Desktop Pilot (Skydive): screen vision, visual guides & guarded control')}
+              aria-pressed={showDesktopPilot}
+              onClick={toggleDesktopPilot}
+            >
+              <Monitor size={14} />
+              {desktopPilotBadge.pendingCount > 0 ? (
+                <span className="ap-dp-dot is-pending" />
+              ) : desktopPilotBadge.paused ? (
+                <span className="ap-dp-dot is-paused" />
+              ) : desktopPilotBadge.mode !== 'off' ? (
+                <span className="ap-dp-dot is-active" />
+              ) : null}
+            </button>
+
             <button
               type="button"
               className={`studio-icon-btn ${rinneOpen ? 'active' : ''}`}
@@ -3750,41 +4434,17 @@ export const App: React.FC = () => {
             <span className="ap-tb-sep" aria-hidden="true" />
 
             {/* Group 3: Sliding Language Segmented Control, Theme Morph & Appearance Control Center */}
-            <div
-              className="studio-lang-switch"
-              style={{ '--seg-idx': locale === 'en' ? 1 : 0 } as React.CSSProperties}
-              role="group"
-              aria-label={tr('语言切换', 'Language Switch')}
-              title={tr('切换界面语言（简体中文 / English）', 'Switch UI Language (简体中文 / English)')}
-            >
-              <span className="ap-seg-slider" aria-hidden="true" />
-              {LOCALE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.code}
-                  type="button"
-                  className={`studio-lang-btn ${locale === opt.code ? 'active' : ''}`}
-                  aria-pressed={locale === opt.code}
-                  onClick={() => {
-                    if (locale !== opt.code) {
-                      setLocale(opt.code);
-                      flash(opt.code === 'en' ? 'Switched to English' : '已切换为简体中文');
-                    }
-                  }}
-                >
-                  {opt.short}
-                </button>
-              ))}
-            </div>
+            {languageSwitch}
 
             <button
               type="button"
-              className="studio-icon-btn"
+              className="studio-icon-btn theme-quick"
               title={
                 theme === 'dark'
                   ? tr('切换为浅色模式', 'Switch to Light Mode')
                   : tr('切换为深色模式', 'Switch to Dark Mode')
               }
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              onClick={e => changeAppearance(e, 'theme', () => setTheme(t => t === 'dark' ? 'light' : 'dark'))}
             >
               <span key={theme} className="ap-icon-morph">
                 {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
@@ -3814,6 +4474,10 @@ export const App: React.FC = () => {
               aria-label={tr('外观设置', 'Appearance Settings')}
             >
               <div className="ap-ctrl-title">{tr('外观与显示', 'Appearance')}</div>
+              <div className="ap-ctrl-row compact-language">
+                <span className="ap-ctrl-label">{tr('界面语言', 'Language')}</span>
+                {languageSwitch}
+              </div>
 
               <div className="ap-ctrl-row">
                 <span className="ap-ctrl-label">{tr('工作模式', 'Mode')}</span>
@@ -3849,14 +4513,14 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className={theme === 'light' ? 'active' : ''}
-                    onClick={() => setTheme('light')}
+                    onClick={e => theme !== 'light' && changeAppearance(e, 'theme', () => setTheme('light'))}
                   >
                     {tr('浅色', 'Light')}
                   </button>
                   <button
                     type="button"
                     className={theme === 'dark' ? 'active' : ''}
-                    onClick={() => setTheme('dark')}
+                    onClick={e => theme !== 'dark' && changeAppearance(e, 'theme', () => setTheme('dark'))}
                   >
                     {tr('深色', 'Dark')}
                   </button>
@@ -3866,23 +4530,19 @@ export const App: React.FC = () => {
               <div className="ap-ctrl-row">
                 <span className="ap-ctrl-label">{tr('界面风格', 'Style')}</span>
                 <div
-                  className="ap-ctrl-seg"
-                  style={{ '--seg-idx': skin === 'terminal' ? 1 : 0 } as React.CSSProperties}
+                  className="ap-ctrl-seg is-3way"
+                  style={{ '--seg-idx': SKINS.findIndex(s => s.id === skin) } as React.CSSProperties}
                 >
                   <span className="ap-seg-slider" aria-hidden="true" />
                   {SKINS.map((s) => (
                     <button
                       key={s.id}
                       type="button"
+                      aria-pressed={skin === s.id}
                       className={skin === s.id ? 'active' : ''}
-                      onClick={() => {
-                        if (skin !== s.id) {
-                          setSkin(s.id);
-                          flash(tr(`界面风格：${s.label}`, `Style: ${s.label}`));
-                        }
-                      }}
+                      onClick={e => skin !== s.id && changeAppearance(e, 'skin', () => setSkin(s.id))}
                     >
-                      {s.id === 'apple' ? 'Apple' : tr('终端', 'CRT')}
+                      {s.id === 'graphite' ? tr('石墨', 'Slate') : s.id === 'apple' ? 'Apple' : tr('终端', 'CRT')}
                     </button>
                   ))}
                 </div>
@@ -3983,32 +4643,20 @@ export const App: React.FC = () => {
         </header>
 
         {hasWorkflowActivity && workflow && activeRun && (
-          <div className="studio-progress-strip">
-            <div className="studio-progress-inner">
-              {workflow.nodes.map((n) => {
-                const st = activeRun.nodes[n.id]?.status || 'idle';
-                const disabled = n.enabled === false;
-                return (
-                  <button
-                    key={n.id}
-                    type="button"
-                    className={`stage-chip status-${disabled ? 'skipped' : st}`}
-                    onClick={() => {
-                      setWorkspaceTab('progress');
-                      setShowWorkspace(true);
-                    }}
-                  >
-                    <span className="stage-chip-dot" />
-                    <span>{n.title.replace(/（.*）/, '')}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <RunProgress key={"progress:" + activeRun.id} run={activeRun} workflow={workflow} onInspect={nodeId => {
+            setProgressTarget({ runId: activeRun.id, nodeId });
+            setShowCanvas(false);
+            setShowProjectWorkspace(false);
+            setShowSharedBrowser(false);
+            setCanvasFullscreen(false);
+            setWorkspaceTab('progress');
+            setShowWorkspace(true);
+          }} />
         )}
 
         {/* Editorial Centered Conversation Feed */}
-        <div className="studio-feed">
+        <MessageSearch roomId={activeRun?.id || "fresh"} key={activeRun?.id || "fresh"} api={searchRef} feed={feedRef} messages={messages} enabled={!isFreshRoom && !canvasFullscreen}>
+        <div id="conversation-feed" ref={feedRef} className="studio-feed">
           <div key={activeRun?.id || 'fresh'} className="studio-feed-inner ap-room-enter">
             {!isFreshRoom && (
               <header className="jr-running-head" aria-label={tr('当前会话', 'Current Session')}>
@@ -4048,12 +4696,17 @@ export const App: React.FC = () => {
                 rinneBadge={rinneMissed > 0 && !rinneOpen}
                 runs={runs}
                 issue={coverIssue}
+                memberCount={activeMembers.length}
                 workflowName={workflow?.name || tr('多模型协作工作流', 'Multi-Agent Workflow')}
                 steps={coverSteps}
                 onOpenSteps={openWorkflowCanvas}
                 quickActions={[
                   { label: tr('邀请 Agent 接入', 'Invite Agent'), onPick: () => setShowInvite(true) },
-                  ...QUICK_PROMPTS.map((q) => ({ label: q.title, onPick: () => setInput(q.text) })),
+                  ...QUICK_PROMPTS.map(q => ({
+                    label: tr(q.title, q.en),
+                    hint: input.trim() ? tr('追加到草稿', 'Append to draft') : tr('填入示例，发送前可修改', 'Insert an editable example'),
+                    onPick: () => insertExample(tr(q.text, q.promptEn)),
+                  })),
                 ]}
               />
             ) : (
@@ -4062,7 +4715,7 @@ export const App: React.FC = () => {
                   const renderMsg = (msg: ChatMessage) => {
                   if (msg.role === 'system') {
                     return (
-                      <div key={msg.id} className="studio-sys-event">
+                      <div key={msg.id} data-chat-id={msg.id} className="studio-sys-event">
                         <MarkdownView content={msg.content} />
                       </div>
                     );
@@ -4070,9 +4723,11 @@ export const App: React.FC = () => {
 
                   if (msg.role === 'user') {
                     return (
-                      <div key={msg.id} className={`studio-user-turn ${msg.retracted ? 'is-retracted' : ''}`}>
+                      <div key={msg.id} data-chat-id={msg.id} className={`studio-user-turn ${msg.retracted ? 'is-retracted' : ''}`}>
                         {!msg.retracted && activeRun && (
                           <div className="user-msg-actions">
+                            {quoteAction(msg, tr('我', 'Me'))}
+                            <BookmarkButton id={msg.id} />
                             <button
                               type="button"
                               title={tr('撤回：停掉这条消息引出的回复，后面的成员不会再看到它；它们改过的文件也从协作分支撤回', 'Retract: stop the replies it started and hide it from later prompts; their file changes leave the collaboration branch')}
@@ -4093,12 +4748,22 @@ export const App: React.FC = () => {
                         )}
                         <div className="studio-user-bubble">
                           {msg.retracted && <div className="studio-user-tag">{tr('已撤回', 'Retracted')}</div>}
-                          {msg.stageTitle && (
+                          {msg.stageTitle && !(msg.stageTitle.startsWith("@") && msg.stageTitle.split(/\s+(?=@)/).every(tag => hasMentionTag(msg.content, tag.slice(1)))) && (
                             <div className="studio-user-tag">{msg.stageTitle}</div>
                           )}
                           {msg.attachments && msg.attachments.length > 0 && (
                             <div className="msg-attachments">
                               {msg.attachments.map((att) =>
+                                isQuote(att) ? (() => {
+                                  const source = quoteSource(att, messages);
+                                  const preview = source && (att.id.startsWith('excerpt:')
+                                    ? (att.textContent ? att : undefined) : makeQuote(source, att.name));
+                                  return <button type="button" className="chat-quote-source" key={att.id}
+                                    disabled={!preview} onClick={() => preview && setPreviewAttachment(preview)}>
+                                    <ReplyIcon size={14}/><strong>{att.name}</strong>
+                                    <span>{preview ? preview.textContent?.slice(0, 160) : tr('原消息已不可用', 'Original unavailable')}</span>
+                                  </button>;
+                                })() :
                                 att.mimeType?.startsWith('image/') && att.url ? (
                                   <button
                                     key={att.id}
@@ -4134,10 +4799,15 @@ export const App: React.FC = () => {
                   return (
                     <article
                       key={msg.id}
+                      data-chat-id={msg.id}
                       className={`studio-ai-turn ${msg.retracted ? 'is-retracted' : ''}`}
                       title={msg.retracted ? tr('这条回复已随你的消息一起撤回，后面的成员看不到它', 'Retracted with your message; later members do not see it') : undefined}
                     >
-                      <div className="studio-ai-head">
+                      <ReplyHeader msg={msg} quote={quoteAction(msg, displaySenderName)}
+                        copied={copiedId === msg.id} onCopy={() => void handleCopyMsg(msg)}
+                        onArchive={() => void handleArchiveMessageToKnowledge(msg)}
+                        onRerun={msg.stageId && msg.stageId !== 'user_requirement' && runWorkflow?.nodes.some(node => node.id === msg.stageId)
+                          ? () => void handleRerunFromNode(msg.stageId!) : undefined}>
                         <MemberAvatar
                           name={displaySenderName}
                           avatar={displayAvatar}
@@ -4146,75 +4816,17 @@ export const App: React.FC = () => {
                           radius={6}
                         />
                         <span className="studio-ai-name">{displaySenderName}</span>
-                        {msg.stageTitle && (
+                        {msg.stageTitle && msg.stageTitle !== '自由聊天' && (
                           <span className="studio-ai-role">{tl(msg.stageTitle)}</span>
                         )}
-                        <span className="studio-ai-time">
-                          {formatTime(msg.createdAt)}
-                          {msg.durationMs !== undefined && msg.durationMs > 0
-                            ? ` · ${(msg.durationMs / 1000).toFixed(1)}s`
-                            : ''}
-                        </span>
-                        {msg.status === 'done' && (() => {
-                          const displayUsage: TokenUsage | null = msg.usage && msg.usage.totalTokens > 0
-                            ? msg.usage
-                            : msg.content?.trim()
-                              ? (() => {
-                                  const outTok = estimateInlineTokens(msg.content);
-                                  return {
-                                    inputTokens: 0,
-                                    outputTokens: outTok,
-                                    totalTokens: outTok,
-                                    estimated: true,
-                                    source: 'estimated',
-                                  };
-                                })()
-                              : null;
-                          if (!displayUsage) return null;
-                          const isLegacyOutOnly = !msg.usage;
-                          return (
-                            <span
-                              className={`studio-ai-token-pill ${displayUsage.estimated ? '' : 'is-exact'}`}
-                              title={
-                                isLegacyOutOnly
-                                  ? `历史回复正文估算：~${displayUsage.outputTokens.toLocaleString('en-US')} tokens（新发送的消息会记录完整输入+输出）`
-                                  : formatTokenTooltip(displayUsage)
-                              }
-                            >
-                              {displayUsage.estimated ? '~' : ''}
-                              {formatCompactTokens(displayUsage.totalTokens)} tok
-                              {!displayUsage.estimated && typeof displayUsage.costUsd === 'number' && displayUsage.costUsd > 0
-                                ? ` · $${displayUsage.costUsd.toFixed(3)}`
-                                : ''}
-                            </span>
-                          );
-                        })()}
-                      </div>
+                      </ReplyHeader>
 
                       <div
-                        className={`studio-ai-content ${msg.status === 'error' ? 'is-error' : ''}`}
+                        className={`studio-ai-content ${msg.status === 'error' && !msg.content.startsWith('已取消等待') ? 'is-error' : ''}`}
                       >
                         {msg.steps && msg.steps.length > 0 && <StepsReview steps={msg.steps} />}
-                        {msg.logs.length > 0 && (
-                          <details className="studio-thought-toggle">
-                            <summary>
-                              <Terminal size={12} />
-                              <span>
-                                {isEn
-                                  ? `Execution Log (${msg.logs.length} entries${msg.durationMs ? ` · ${(msg.durationMs / 1000).toFixed(1)}s` : ''})`
-                                  : `执行过程（${msg.logs.length} 条日志${msg.durationMs ? ` · ${(msg.durationMs / 1000).toFixed(1)}s` : ''}）`}
-                              </span>
-                            </summary>
-                            <div className="studio-thought-body">
-                              {msg.commandPreview && (
-                                <div className="cmd-preview">$ {msg.commandPreview}</div>
-                              )}
-                              <div className="log-box">{msg.logs.join('\n')}</div>
-                            </div>
-                          </details>
-                        )}
-
                         <FoldableContent
+                          messageId={msg.id}
                           content={msg.content}
                           compact={chatReplyCompact}
                           streaming={msg.status === 'streaming'}
@@ -4222,6 +4834,14 @@ export const App: React.FC = () => {
                         >
                           <MarkdownView content={msg.content} />
                         </FoldableContent>
+                        {msg.relayEnd && (
+                          <div style={{fontSize:12,opacity:0.72,marginTop:10}}>
+                            {msg.relayEnd === 'limit' ? tr('已达到本轮接力上限','Relay limit reached')
+                              : msg.relayEnd === 'off' ? tr('单轮回复已结束，自动接力已关闭','Automatic relay is off')
+                              : msg.relayEnd === 'failed' ? tr('有成员未完成回复，接力已结束','A reply did not finish')
+                              : tr('未检测到新的接话邀请，可 @ 成员继续','No new invitation. Mention someone to continue.')}
+                          </div>
+                        )}
 
                         {activeRun && msg.worktree && msg.worktree.status !== 'empty' && msg.status !== 'streaming' && (
                           <div className="chat-wt-wrap">
@@ -4269,6 +4889,15 @@ export const App: React.FC = () => {
                         )}
 
                         {msg.status === 'error' && (() => {
+                          if (msg.content.startsWith('已取消等待')) return null;
+                          if (/^(doubao|deepseek)-web-/.test(msg.senderId)) return (
+                            <div className="error-diag-ops">
+                              <button type="button" className="btn btn-ink btn-sm" onClick={()=>void webFeedback.openMember(msg.senderId)}>
+                                <Globe size={13} /> {tr('打开网页检查','Check web chat')}
+                              </button>
+                            </div>
+                          );
+                          if(msg.senderId==='doubao-desktop-local') return null;
                           const diag = diagnoseMessageError(msg.content);
                           const isExternalAgent = connectedAgents.some((a) => a.id === msg.senderId);
                           return (
@@ -4332,44 +4961,6 @@ export const App: React.FC = () => {
                           );
                         })()}
 
-                        <div className="studio-turn-actions">
-                          <button
-                            type="button"
-                            className={`turn-action-btn ${copiedId === msg.id ? 'is-copied' : ''}`}
-                            onClick={() => void handleCopyMsg(msg)}
-                          >
-                            {copiedId === msg.id ? (
-                              <span className="ap-copy-check">
-                                <Check size={12} />
-                              </span>
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                            {copiedId === msg.id ? tr('已复制', 'Copied') : tr('复制', 'Copy')}
-                          </button>
-                          <button
-                            type="button"
-                            className="turn-action-btn"
-                            title={tr(
-                              '一键存入全局资料库，后续所有会话和模型都能自动参考',
-                              'Save to Global Knowledge Base for future sessions',
-                            )}
-                            onClick={() => void handleArchiveMessageToKnowledge(msg)}
-                          >
-                            <BookOpen size={12} />
-                            {tr('存为资料', 'Save to KB')}
-                          </button>
-                          {msg.stageId && msg.stageId !== 'user_requirement' && (
-                            <button
-                              type="button"
-                              className="turn-action-btn"
-                              onClick={() => void handleRerunFromNode(msg.stageId!)}
-                            >
-                              <RotateCcw size={12} />
-                              {tr('从此重跑', 'Rerun Here')}
-                            </button>
-                          )}
-                        </div>
                       </div>
                     </article>
                   );
@@ -4404,7 +4995,7 @@ export const App: React.FC = () => {
                 {/* Dedicated Live Waiting / Processing Tray (strictly separate from formal reply cards!) */}
                 {(() => {
                   const pendingList = messages.filter(
-                    (m) => m.role === 'assistant' && m.status === 'streaming',
+                    (m) => m.role === 'assistant' && !m.retracted && m.status === 'streaming',
                   );
                   if (pendingList.length === 0) return null;
                   return (
@@ -4433,6 +5024,7 @@ export const App: React.FC = () => {
                           const displayAvatar = liveProfile?.avatar ?? msg.avatar;
                           const displayColor = liveProfile?.color || msg.accentColor || '#18181b';
                           const liveAgent = connectedAgents.find((a) => a.id === msg.senderId);
+                          const webTask = /^(doubao|deepseek)-web-/.test(msg.senderId);
                           const isNowListening = Boolean(liveAgent?.listening);
                           const isBridgeAgent =
                             Boolean(liveAgent?.lastBridgeAt) ||
@@ -4468,18 +5060,24 @@ export const App: React.FC = () => {
                                 !l.startsWith('[按需待唤醒]') &&
                                 !l.startsWith('[实时监听直达]'),
                             );
+                          const verifying = webTask && (latestProgressLog?.includes('人机验证') ||
+                            (webFeedback.states[msg.senderId]?.verify && liveAgent?.activeTaskId===msg.bridgeTaskId));
                           const inReconnectGrace =
                             !isBridgeAgent && !isClaimed && lastListenAgeSec < 30 && elapsedSec < 8;
                           const showWakeHelper =
-                            Boolean(msg.wakePrompt) && !isNowListening && !inReconnectGrace;
+                            !webTask && Boolean(msg.wakePrompt) && !isNowListening && !inReconnectGrace;
                           const isStalledClaimed =
-                            isClaimed && !isBridgeAgent && !latestProgressLog && elapsedSec >= 45;
-                          const isStalledWaiting =
-                            (!isClaimed && !isBridgeAgent && elapsedSec >= 25) || isStalledClaimed;
+                            isClaimed && elapsedSec >= 45 && (!isBridgeAgent && !latestProgressLog || /^(doubao|deepseek)-web-/.test(msg.senderId));
+                          const isStalledWaiting = !webTask && (
+                            (Boolean(msg.wakePrompt) && !isClaimed && !isBridgeAgent && elapsedSec >= 25) || isStalledClaimed);
+                          const generating = !webTask && !isStalledWaiting && !msg.wakePrompt && (!isBridgeAgent || isClaimed);
                           const canManualPaste = Boolean(liveAgent);
                           const wakeExpanded = Boolean(expandedWakeIds[msg.id]);
 
-                          const statusText = latestProgressLog
+                          const phase = generating ? replyPhase(msg) : null;
+                          const statusText = webTask
+                            ? verifying ? tr('等待真人验证','Verification required') : latestProgressLog || tr('等待网页扩展接单','Waiting for browser extension')
+                            : latestProgressLog
                             ? latestProgressLog
                             : isStalledClaimed
                               ? tr(
@@ -4507,13 +5105,20 @@ export const App: React.FC = () => {
                                               '任务已入队，对方当前未监听（可点右侧复制指令）',
                                               'Queued — member not listening (copy prompt on right)',
                                             )
-                                      : tr('模型生成中…', 'Generating reply…');
+                                      : tr('等待回复', 'Waiting for reply');
 
                           return (
                             <div
                               key={msg.id}
                               className={`lpt-card ${isStalledWaiting ? 'is-wake' : showWakeHelper ? (isBridgeAgent ? 'is-bridge' : 'is-wake') : 'is-active'}`}
                             >
+                              {verifying && <div role="alert" style={{display:'flex',alignItems:'center',gap:10,marginBottom:8,color:'#d99a31'}}>
+                                <strong>{displaySenderName} · {tr('请在网页完成人机验证，无需重发','Verify in the browser. No need to resend.')}</strong>
+                                <button type="button" className="btn btn-ink btn-sm" onClick={()=>void webFeedback.openMember(msg.senderId)}>
+                                  <Globe size={13}/>{tr('去验证','Verify')}
+                                </button>
+                              </div>}
+                              {msg.waitingMember && <div style={{ fontSize: 12, marginBottom: 6 }}>{tr("下一位", "Next")} · {msg.waitingMember} {tr("等待本条回复回传后接话", "will respond after this reply arrives")}</div>}
                               <div className="lpt-row">
                                 <div className="lpt-who">
                                   <MemberAvatar
@@ -4525,21 +5130,24 @@ export const App: React.FC = () => {
                                     status="busy"
                                   />
                                   <span className="lpt-name">{displaySenderName}</span>
-                                  {msg.stageTitle && (
+                                  {msg.stageTitle && !verifying && (
                                     <span className="lpt-stage">{msg.stageTitle}</span>
                                   )}
                                 </div>
 
                                 <div className="lpt-status">
-                                  {!isStalledWaiting && <AppleSpinner size={13} />}
-                                  <span className="lpt-status-text" title={statusText}>
-                                    {statusText}
+                                  {generating ? <span key={phase} className={'lpt-phase is-' + phase} aria-hidden="true">
+                                    {phase === 'writing' ? <Pencil size={15} /> : phase === 'working' ? <AppleSpinner size={14} /> : <ThinkingOrb size={24} />}
+                                  </span> : !isStalledWaiting && !verifying && <AppleSpinner size={13} />}
+                                  <span className="lpt-status-text" role="status" title={statusText}>
+                                    {phase === 'writing' ? tr('正在撰写回复', 'Writing reply')
+                                      : phase === 'working' ? tr('正在执行步骤', 'Running tools') : statusText}
                                   </span>
-                                  {!isStalledWaiting && <AppleTypingDots />}
                                   <span className="lpt-elapsed">{elapsedLabel}</span>
                                 </div>
 
                                 <div className="lpt-actions">
+                                  {webTask && !verifying && <button type="button" className="btn btn-ink btn-sm" onClick={()=>void webFeedback.openMember(msg.senderId)}>{tr('查看网页','Open page')}</button>}
                                   {showWakeHelper && isBridgeAgent && (
                                     <>
                                       <button
@@ -4830,14 +5438,14 @@ export const App: React.FC = () => {
 
             {/* Inline Human Approval Card */}
             {isWaitingApproval && activeRun && (
-              <div className="studio-approval-card">
+              <div className="studio-approval-card compact-review">
                 <div className="inline-approval-head">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div className="review-title">
                     <Hand size={16} />
                     <strong>{tr('等待人工拍板', 'Awaiting Approval')}</strong>
                     {waitingGates.length > 1 ? (
                       <select
-                        className="select approval-gate-pick"
+                        className="select approval-gate-pick" disabled={approvalBusy}
                         value={approvalGateId ?? ''}
                         onChange={(e) => setPickedGateId(e.target.value)}
                         title={tr('有多个拍板同时在等，选择要处理的一个', 'Several gates are waiting; pick one')}
@@ -4850,7 +5458,7 @@ export const App: React.FC = () => {
                       </select>
                     ) : (
                       <span className="muted-sm">
-                        {waitingGates[0]?.title || tr('双方案对比已完成', 'Proposals ready for review')}
+                        {waitingGates[0]?.title === '人工拍板' ? null : waitingGates[0]?.title}
                       </span>
                     )}
                     {waitingGates.length > 1 && (
@@ -4859,60 +5467,88 @@ export const App: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setShowApproval(true)}
-                  >
-                    {tr('三栏对比', 'Compare')}
-                  </button>
+                  <div className="review-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={approvalBusy}
+                      onClick={() => setReviewKey(approvalKey)}
+                    >
+                      {tr('对比方案', 'Compare')}
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={approvalBusy}
+                      aria-expanded={notesOpen} aria-controls="inline-review-notes"
+                      onClick={() => {
+                        setNotesKey(notesOpen ? null : approvalKey);
+                        if (!notesOpen) requestAnimationFrame(() => {
+                          const el = notesRef.current;
+                          el?.focus({ preventScroll: true });
+                          el?.parentElement?.scrollIntoView({ block: 'nearest' });
+                        });
+                      }}>
+                      {inlineFeedback.trim() ? tr('已填意见', 'Notes added') : tr('意见与打回', 'Notes / reject')}
+                      <ChevronDown size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ink btn-sm" disabled={approvalBusy}
+                      onClick={() =>
+                        void handleApproval({
+                          decision: 'approved',
+                          feedback: inlineFeedback,
+                        })
+                      }
+                    >
+                      <CheckCircle2 size={13} />
+                      {tr('拍板通过', 'Approve')}
+                    </button>
+                  </div>
                 </div>
+                <div id="inline-review-notes" hidden={!notesOpen}>
+                  <textarea ref={notesRef} rows={1} disabled={approvalBusy} aria-label={tr('审批意见', 'Review notes')}
+                    className="input"
+                    style={{ marginTop: 10 }}
+                    placeholder={tr(
+                      '填写审批意见（打回时必填）',
+                      'Optional notes; add revision instructions if rejecting...',
+                    )}
+                    value={inlineFeedback}
+                    onChange={(e) => setInlineFeedback(e.target.value)}
+                  />
 
-                <input
-                  className="input"
-                  style={{ marginTop: 10 }}
-                  placeholder={tr(
-                    '可选补充指示；打回重议时请填写修改意见...',
-                    'Optional notes; add revision instructions if rejecting...',
-                  )}
-                  value={inlineFeedback}
-                  onChange={(e) => setInlineFeedback(e.target.value)}
-                />
-
-                <div style={{ display: 'flex', gap: 8, marginTop: 10, justifyContent: 'flex-end' }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() =>
-                      void handleApproval({
-                        decision: 'rejected',
-                        feedback: inlineFeedback,
-                      })
-                    }
-                  >
-                    <RotateCcw size={12} />
-                    {tr('打回重议', 'Reject & Redo')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ink btn-sm"
-                    onClick={() =>
-                      void handleApproval({
-                        decision: 'approved',
-                        feedback: inlineFeedback,
-                      })
-                    }
-                  >
-                    <CheckCircle2 size={13} />
-                    {tr('拍板通过', 'Approve')}
-                  </button>
+                  <div className="review-notes-controls">
+                    <span className="review-hint">{inlineFeedback.trim()
+                      ? tr('意见将随决定提交', 'Notes included')
+                      : tr('打回需填写意见', 'Notes required to reject')}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm" disabled={approvalBusy || !inlineFeedback.trim()}
+                      onClick={() =>
+                        void handleApproval({
+                          decision: 'rejected',
+                          feedback: inlineFeedback,
+                        })
+                      }
+                    >
+                      <RotateCcw size={12} />
+                      {tr('打回重议', 'Reject & Redo')}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
-            <div ref={messagesEndRef} />
           </div>
         </div>
+
+        <SelectionQuote feed={feedRef} notify={flash} onQuote={(id, text, instruction) => {
+          const msg = messages.find(m => m.id === id);
+          if (!msg || msg.retracted || msg.status === 'streaming') return;
+          const sender = msg.role === 'user' ? tr('我', 'Me') : memberProfileMap[msg.senderId]?.name || msg.senderName;
+          beginQuote(msg, sender, text, instruction);
+        }} />
+        <FeedNavigation key={activeRun?.id || 'fresh'} feed={feedRef} messages={messages} fresh={isFreshRoom} />
+        </MessageSearch>
 
         {/* Floating Pill Composer (Claude / Codex / Antigravity signature!) */}
         <footer className="studio-composer-dock">
@@ -4921,12 +5557,13 @@ export const App: React.FC = () => {
           )}
           <div
             className={`studio-composer-card ${composerPulse ? 'is-focus-pulse' : ''}`}
+            data-writing={expandedDraft}
             ref={composerCardRef}
             style={composerSize.w ? { maxWidth: composerSize.w } : undefined}
           >
             <div
               className="composer-resize is-top"
-              title={tr('拖动调整输入框高度，双击恢复默认', 'Drag to resize the input height; double-click to reset')}
+              title={tr('拖动调整输入框最低高度，双击恢复默认', 'Drag to set the minimum height; double-click to reset')}
               onPointerDown={startComposerResize('top')}
               onDoubleClick={() => setComposerSize((s) => ({ ...s, h: undefined }))}
             />
@@ -4978,7 +5615,7 @@ export const App: React.FC = () => {
                       <Paperclip size={14} />
                       <div className="attach-menu-text">
                         <span>{tr('上传本地文件或图片', 'Upload Local Files or Images')}</span>
-                        <small>{tr('支持多选、拖拽到窗口任意处或 Ctrl+V 粘贴截图', 'Multi-select, drag & drop anywhere, or Ctrl+V screenshots')}</small>
+                        <small>{tr('每次最多 8 个，单个不超过 15 MB，支持拖入或粘贴', 'Up to 8 files, 15 MB each. Drop or paste.')}</small>
                       </div>
                     </button>
                     <button
@@ -5139,16 +5776,16 @@ export const App: React.FC = () => {
             )}
 
             {mentionQuery !== null && mentionCandidates.length > 0 && (
-              <div className="mention-popover" role="listbox">
+              <div ref={suggestionRef} id="draft-options" className="mention-popover" role="listbox" aria-label={tr('选择成员', 'Members')}>
                 {mentionCandidates.map((item, idx) => (
                   <button
                     key={item.id}
                     type="button"
+                    role="option" id={`draft-option-${idx}`} aria-selected={idx === mentionIndex}
                     className={`mention-option ${idx === mentionIndex ? 'active' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      insertMentionFromPopup(item);
-                    }}
+                    tabIndex={-1}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => insertMentionFromPopup(item)}
                   >
                     {item.isAll ? (
                       <span className="at-dot" style={{ background: item.color }} />
@@ -5161,23 +5798,23 @@ export const App: React.FC = () => {
                         radius={5}
                       />
                     )}
-                    <span>@{item.name}</span>
+                    <span>@{item.name}{item.isAll && hasDirectOnly ? tr('（不含豆包桌面版）',' (excludes Doubao Desktop)') : ''}</span>
                   </button>
                 ))}
               </div>
             )}
 
             {slashQuery !== null && slashSkillCandidates.length > 0 && (
-              <div className="mention-popover slash-popover" role="listbox">
+              <div ref={suggestionRef} id="draft-options" className="mention-popover slash-popover" role="listbox" aria-label={tr('快捷指令', 'Commands')}>
                 {slashSkillCandidates.map((item, idx) => (
                   <button
                     key={`${item.kind}_${item.id}`}
                     type="button"
+                    role="option" id={`draft-option-${idx}`} aria-selected={idx === slashIndex}
                     className={`mention-option ${idx === slashIndex ? 'active' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applySlashCandidate(item);
-                    }}
+                    tabIndex={-1}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => applySlashCandidate(item)}
                   >
                     {item.kind === 'skill' ? (
                       <Sparkles size={13} style={{ flexShrink: 0, color: 'var(--text-muted)' }} />
@@ -5408,7 +6045,7 @@ export const App: React.FC = () => {
             {showRelayMenu && (
               <div className="relay-popover">
                 <div className="thinking-popover-head">
-                  <span>{tr('AI 互聊自动接力轮数', 'AI Auto-Relay Rounds')}</span>
+                  <span>{tr('多人聊天方式', 'Group conversation')}</span>
                   <button
                     type="button"
                     className="mini-icon-btn"
@@ -5417,6 +6054,25 @@ export const App: React.FC = () => {
                     ×
                   </button>
                 </div>
+                <div className="relay-presets" role="group" aria-label={tr('发言方式','Speaking order')}>
+                  {conversationOptions.map(opt=>(
+                    <button key={opt.id} type="button" aria-pressed={conversationMode===opt.id}
+                      className={conversationMode===opt.id ? 'relay-preset-btn active' : 'relay-preset-btn'}
+                      onClick={()=>{
+                        setConversationMode(opt.id);
+                        localStorage.setItem('ag_conversation_mode',opt.id);
+                      }}>{opt.label}</button>
+                  ))}
+                </div>
+                <div className="relay-hint-note" aria-live="polite">{conversationChoice.hint}</div>
+                {conversationMode === 'free' && (
+                  <label style={{display:'flex',alignItems:'center',gap:6,fontSize:12}}>
+                    <input type="checkbox" disabled={!autoRelayRounds} checked={!!autoRelayRounds && publicFollowUp}
+                      onChange={e=>setPublicFollowUp(e.target.checked)} />
+                    {tr('错过公共消息时自动补充一次（额外调用）','Follow up on missed replies (extra call)')}
+                  </label>
+                )}
+                <strong style={{fontSize:12}}>{tr('额外接力上限','Additional relay limit')}</strong>
                 <div className="relay-presets">
                   {[
                     { value: 0, label: tr('关闭 (单轮)', 'Off (1-turn)') },
@@ -5483,7 +6139,13 @@ export const App: React.FC = () => {
                   </button>
                 </div>
                 <div className="relay-hint-note">
-                  {autoRelayRounds === -1
+                  {conversationMode === 'free'
+                    ? autoRelayRounds === 0
+                      ? tr('接单时同步最近公共消息。单轮模式下，生成期间的新消息留到下次发言时读取。','Sync on pickup. In single-round mode, later messages are read next time.')
+                      : tr('接单时同步最近公共消息。开启补充后，未收到点名时，错过消息的成员可自动补充一次，计入额外接力上限并消耗额度。','Sync on pickup. If enabled and no mentions, each member who missed a reply may follow up once, using relay budget and quota.')
+                    : conversationMode !== 'auto'
+                    ? tr('适用于点名两人及以上的纯文字聊天。更改从下一条消息生效，可随时停止。','For text chats with two or more recipients. Changes apply to the next message. Stop anytime.')
+                    : autoRelayRounds === -1
                     ? tr(
                         '⚡ 无限模式：模型只要在回复中互相 @对方就会持续接力，直到不再 @任何人，或随时点击右下角红色「停止」按钮立刻叫停。',
                         '⚡ Unlimited: models keep relaying whenever they @mention another online member until they stop or you click Stop.',
@@ -5829,9 +6491,25 @@ export const App: React.FC = () => {
               );
             })()}
 
-            {pendingAttachments.length > 0 && (
+            {pendingAttachments.filter(isQuote).map(file => (
+              <div className="composer-quote" key={file.id}>
+                <button type="button" className="chat-quote-source" onClick={() => setPreviewAttachment(file)}
+                  title={tr('预览引用', 'Preview quote')}>
+                  <ReplyIcon size={15}/><strong>{file.name}</strong>
+                  <span>{file.textContent?.slice(0, 180).replace(/^#{1,6}\s+|\*\*/gm, '')}</span>
+                </button>
+                <button type="button" className="quote-remove" aria-label={tr('取消引用', 'Remove quote')}
+                  title={tr('取消引用', 'Remove quote')} onClick={() => {
+                    const draft = quoteDrafts.current.get(file);
+                    if (draft && input === draft.after) setInput(draft.before);
+                    setPendingAttachments(prev => prev.filter(item => !isQuote(item)));
+                    focusMainComposer();
+                  }}><X size={15}/></button>
+              </div>
+            ))}
+            {pendingAttachments.some(file => !isQuote(file)) && (
               <div className="composer-attachments">
-                {pendingAttachments.map((att) => {
+                {pendingAttachments.filter(file => !isQuote(file)).map((att) => {
                   const isImg = Boolean(att.mimeType?.startsWith('image/') && att.url);
                   return (
                     <div
@@ -5840,6 +6518,8 @@ export const App: React.FC = () => {
                       title={att.savedPath || att.name}
                       onClick={() => setPreviewAttachment(att)}
                     >
+                      <button type="button" className="attachment-preview"
+                        aria-label={tr(`预览附件 ${att.name}`, `Preview ${att.name}`)} />
                       {isImg ? (
                         <img src={att.url} alt={att.name} className="att-card-img" />
                       ) : (
@@ -5854,7 +6534,8 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="att-card-remove"
-                        title="移除附件"
+                        title={tr('移除附件', 'Remove attachment')}
+                        aria-label={tr(`移除附件 ${att.name}`, `Remove ${att.name}`)}
                         onClick={(e) => {
                           e.stopPropagation();
                           setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id));
@@ -5868,23 +6549,31 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            <div className="composer-writing">
             <textarea
+              id="chat-draft"
               ref={textareaRef}
-              className="studio-textarea"
+              className="studio-textarea auto-grow"
+              aria-label={tr('消息输入框', 'Message')}
+              aria-keyshortcuts={expandedDraft ? 'Control+Enter Meta+Enter Control+Shift+Enter Meta+Shift+Enter Escape' : 'Enter Shift+Enter Control+Shift+Enter Meta+Shift+Enter'}
+              aria-autocomplete="list"
+              aria-controls={menuOpen ? 'draft-options' : undefined}
+              aria-activedescendant={menuOpen ? 'draft-option-' + selectedChoice : undefined}
+              onBlur={() => { setMentionQuery(null); setSlashQuery(null); }}
+              onSelect={e => {
+                const el = e.currentTarget;
+                const token = mentionQuery !== null ? '@' + mentionQuery : slashQuery !== null ? '/' + slashQuery : null;
+                if (token && (el.selectionStart !== el.selectionEnd ||
+                    !el.value.slice(0, el.selectionStart).endsWith(token))) {
+                  setMentionQuery(null);
+                  setSlashQuery(null);
+                }
+              }}
               rows={2}
-              style={composerSize.h ? { height: composerSize.h } : undefined}
-              placeholder={
-                showCanvas
-                  ? tr(
-                      '输入任务或上传附件：回车群聊，或点右侧「开始运行」按工作流执行',
-                      'Type task or attach files: Enter to chat, or click Run on the right for workflow',
-                    )
-                  : tr(
-                      '输入 @ 点名模型，输入 / 唤起技能，点击左下角 + 或拖拽上传附件',
-                      'Type @ to mention models, / for skills, click + or drop files to attach',
-                    )
-              }
+              style={expandedDraft ? { height: 'max(48dvh, min(' + (composerSize.h || 0) + 'px, 60dvh))', maxHeight: '60dvh' } : composerSize.h ? { minHeight: `min(${composerSize.h}px, 60vh)` } : undefined}
+              placeholder={tr('输入消息，@ 选择成员，/ 调用技能', 'Message, @ mention, / skills')}
               value={input}
+              onFocus={closeAllComposerPopovers}
               onPaste={(e) => {
                 const files = e.clipboardData?.files;
                 if (files && files.length > 0) {
@@ -5899,7 +6588,15 @@ export const App: React.FC = () => {
                 detectMentionQuery(nextVal, e.target.selectionStart);
               }}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
+                const action = composerAction(e.nativeEvent, expandedDraft, menuOpen);
+                if (action === 'native') return;
+                if (action !== 'menu') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (action === 'toggle' || action === 'collapse') toggleDraft();
+                  if (action === 'send') void handleSend('chat');
+                  return;
+                }
                 if (slashQuery !== null && slashSkillCandidates.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -5915,6 +6612,10 @@ export const App: React.FC = () => {
                     e.preventDefault();
                     e.stopPropagation();
                     const picked = slashSkillCandidates[slashIndex] || slashSkillCandidates[0];
+                    if (picked?.kind === 'plugin' && e.key === 'Tab') {
+                      setSlashQuery(null);
+                      return;
+                    }
                     if (picked) applySlashCandidate(picked);
                     return;
                   }
@@ -5947,177 +6648,221 @@ export const App: React.FC = () => {
                     return;
                   }
                 }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend('chat');
-                }
               }}
             />
+            <button type="button" className="draft-size" aria-expanded={expandedDraft} aria-controls="chat-draft"
+              aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
+              title={tr(expandedDraft ? '收起编辑区 (Esc)' : '展开编辑区 (Ctrl+Shift+Enter)', expandedDraft ? 'Collapse (Esc)' : 'Expand (Ctrl+Shift+Enter)')}
+              onMouseDown={e => e.preventDefault()} onClick={toggleDraft}>
+              {expandedDraft ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
+            </button>
+            </div>
 
-            <div className="studio-composer-bar">
-              <div
-                className="studio-mentions"
-                title={tr('成员多时可以左右滑动，或用鼠标滚轮横向滚动', 'Scroll sideways when there are many members')}
-                onWheel={(e) => {
-                  // one row of members: the mouse wheel scrolls it sideways
-                  const el = e.currentTarget;
-                  if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
-                }}
-              >
+            {targetsDesktop && (!desktopCheck || desktopWarning) && (
+              <div className="desktop-send-check" role="status">
+                <span>{allowHere ? (emptyDesktop ? tr('请在 @ 后输入消息。豆包在当前桌面，默认仅允许跨桌面发送。','Enter a message. Doubao is on this desktop and restricted to another desktop.') : tr('豆包在当前桌面。可单次发送，或用 Win + Tab 把豆包移到另一桌面。','Send once here or move Doubao to another desktop with Win + Tab.')) : desktopCheck ? desktopWarning : tr('正在检查豆包窗口…','Checking Doubao…')}</span>
+                {allowHere && <button type="button" className="btn btn-sm" disabled={!!emptyDesktop || uploadingFiles || sendLaunching}
+                  title={tr('只发送这条消息，不更改跨桌面设置','Send this message only, without changing desktop settings')}
+                  onClick={()=>void handleSend('chat',undefined,false,false,undefined,false,true)}>
+                  {tr('仅本次在当前桌面发送','Send once on this desktop')}
+                </button>}
+                <DesktopRecovery status={desktopCheck} disabled={sendLaunching} onStatus={next=>{
+                  acceptDesktopStatus(next);
+                  flash(desktopBlock(next,desktopOtherOnly,isEn) ? tr('已恢复窗口，请检查发送条件','Window restored. Check sending conditions.') : tr('豆包已就绪，请确认后发送','Doubao ready. Review before sending.'));
+                }}/>
+                {desktopCheck && <button type="button" className="btn btn-sm" disabled={sendLaunching}
+                  onClick={() => {setDesktopCheck(undefined); void checkDesktop();}}>
+                  {tr('重新检查','Recheck')}
+                </button>}
+              </div>
+            )}
+            {(expandedDraft || uploadingFiles || sendLaunching || input.length > 0 || pendingAttachments.length > 0) && (
+              <div className="composer-feedback">
+                <span role="status">
+                  {uploadingFiles ? tr('正在上传附件…', 'Uploading…')
+                    : sendLaunching ? tr('正在发送…', 'Sending…')
+                    : pendingAttachments.length === 1 && isQuote(pendingAttachments[0]) ? tr('已引用消息', 'Message quoted')
+                    : pendingAttachments.length > 0 ? tr(`已附加 ${pendingAttachments.length} 个文件`, `${pendingAttachments.length} attached`)
+                    : input && draftFailed ? tr('草稿未保存', 'Draft not saved')
+                    : input && !menuOpen && !longDraft && !expandedDraft
+                      ? tr('草稿 · 当前标签页', 'Draft · This tab')
+                      : null}
+                </span>
+                {!uploadingFiles && !sendLaunching && <>
+                  {(longDraft || expandedDraft) && !menuOpen && <span className="draft-count">
+                    {expandedDraft && tr('长文编辑 · ', 'Writing · ')}
+                    {Array.from(input).length}{tr(' 字符', ' chars')}
+                  </span>}
+                  <span>{menuOpen
+                    ? pluginChoice ? tr('↑↓ 选择 · Enter 运行工具 · Esc 取消', '↑↓ Select · Enter to run · Esc to close')
+                      : tr('↑↓ 选择 · Tab / Enter 插入 · Esc 取消', '↑↓ Select · Tab / Enter to insert · Esc to close')
+                    : expandedDraft ? tr('Enter 换行 · Ctrl + Enter 发送', 'Enter for newline · Ctrl + Enter to send')
+                    : tr('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for a new line')}</span>
+                </>}
+              </div>
+            )}
+            <div className="studio-composer-bar chat-controls">
                 <button
                   type="button"
                   className={`composer-plus-btn ${attachMenuMode !== 'closed' ? 'active' : ''}`}
+                  aria-expanded={attachMenuMode !== 'closed'}
                   disabled={uploadingFiles}
                   onClick={() => toggleComposerPopover('attach')}
                   title={tr('添加附件：上传文件/图片、引用工作区文件或粘贴代码片段', 'Attach files, workspace code, or text snippets')}
                 >
                   {uploadingFiles ? <AppleSpinner size={14} /> : <Plus size={15} />}
                 </button>
-                {totalConnectedCount === 0 ? (
-                  <button
-                    type="button"
-                    className="at-pill"
-                    onClick={() => setShowInvite(true)}
-                  >
-                    <UserPlus size={11} />
-                    {tr('先邀请模型入群或配置 API', 'Invite an Agent or configure API')}
+              <button
+                type="button"
+                className="recipient-trigger"
+                aria-expanded={composerPanel === 'members'}
+                title={!activeMembers.length ? tr('邀请模型', 'Invite a model') : recipientTitle}
+                aria-label={!activeMembers.length ? tr('邀请模型','Invite') : tr(`接收人：${recipientTitle}`, `Recipients: ${recipientTitle}`)}
+                onClick={() => activeMembers.length ? toggleComposerPopover('members') : setShowInvite(true)}
+              >
+                <AtSign size={15} />
+                {recipients.length > 0 && <small>{defaultRecipient ? tr('默认发给', 'Default') : tr('发给', 'To')}</small>}
+                {recipients.length > 1 && <b className="recipient-count">{recipients.length}</b>}
+                <span aria-live="polite">{activeMembers.length ? recipientLabel : tr('邀请模型', 'Invite')}</span>
+                <ChevronDown size={12} />
+              </button>
+              {composerPanel === 'members' && (
+                <div className="chat-picker" role="group" aria-label={tr('选择接收人', 'Choose recipients')}>
+                  <div className="chat-picker-heading">
+                    {explicitRecipients.length
+                      ? tr(`已选 ${explicitRecipients.length} / ${activeMembers.length} 位成员`, `${explicitRecipients.length} of ${activeMembers.length} selected`)
+                      : tr('选择接收人 · 可多选', 'Choose recipients')}
+                    <button type="button" onClick={() => { setComposerPanel(null); textareaRef.current?.focus(); }}>
+                      {tr('完成', 'Done')}
+                    </button>
+                  </div>
+                  {activeMembers.length > 1 && (
+                    <button type="button" onClick={toggleAllTargets} aria-pressed={allTargetsSelected}>
+                      <AtSign size={16} />{hasDirectOnly ? tr('全员（不含豆包桌面版）','Everyone except Doubao Desktop') : tr('全员', 'Everyone')}
+                      {allTargetsSelected && <Check size={15} />}
+                    </button>
+                  )}
+                  {activeMembers.map(m => (
+                    <button key={m.id} type="button" onClick={() => handlePillClick(m.id, m.name)}
+                      aria-pressed={explicitRecipients.includes(m.id)}>
+                      <MemberAvatar name={m.name} avatar={m.avatar} color={m.color} size={20} radius={6} />
+                      <span>{m.name}</span>
+                      <small>{m.id === directOnlyId ? (m.presence==='working' ? tr('工作中','Working') : desktopBadge(desktopCheck,desktopOtherOnly,isEn).label) : m.presence === 'working' ? tr('工作中', 'Working') : m.needsWake ? tr('需唤醒', 'Wake') : tr('就绪', 'Ready')}</small>
+                      {recipients.includes(m.id) && (defaultRecipient
+                        ? <small>{tr('默认', 'Default')}</small> : <Check size={15} />)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="studio-send-group">
+                {editMode && !isSimpleMode && (
+                  <button type="button" className="workflow-pill-btn edit-mode-pill active is-enabled"
+                    onClick={() => setEditMode(false)} title={tr('点击关闭改文件模式', 'Disable file edits')}>
+                    <FilePen size={13} />{tr('改文件 开', 'Edit On')}
                   </button>
-                ) : (
-                  <>
-                    {totalConnectedCount > 1 && (
+                )}
+                {!editMode && activeMembers.length>=2 && (
+                  <button type="button" className="chat-settings-trigger" aria-expanded={showRelayMenu}
+                    aria-label={tr('发言方式','Speaking order')+' · '+conversationChoice.label}
+                    title={conversationChoice.hint} onClick={()=>toggleComposerPopover('relay')}>
+                    <Repeat size={15}/>{conversationMode==='auto' ? tr('自动互聊','Auto') : conversationChoice.label}
+                  </button>
+                )}
+                <button type="button" className="chat-settings-trigger"
+                  aria-label={tr('更多对话选项与工作流', 'More chat options and workflows')} aria-expanded={composerPanel === 'options'}
+                  title={tr('更多对话选项与工作流', 'More chat options and workflows')} onClick={() => toggleComposerPopover('options')}>
+                  <Settings2 size={16} />
+                  <span>{tr('更多', 'More')}</span>
+                </button>
+                {composerPanel === 'options' && (
+                  <div className="chat-picker chat-options" role="group" aria-label={tr('对话设置', 'Chat settings')}>
+                    {!isRunning && (
                       <button
                         type="button"
-                        className={`at-pill ${allTargetsSelected ? 'active' : ''}`}
-                        onClick={toggleAllTargets}
-                        title={
-                          allTargetsSelected
-                            ? tr('再次点击取消全选', 'Click again to deselect all')
-                            : tr('选中全部在线模型', 'Mention all online models')
-                        }
+                        className={`workflow-pill-btn ${showComposerWfMenu ? 'active' : ''} ${showCanvas ? 'is-enabled' : ''}`}
+                        onClick={() => toggleComposerPopover('workflow')}
+                        title={tr(
+                          `工作流快捷菜单（当前：${workflow?.name || '默认工作流'}）— 切换已有工作流、直接运行、自动配模型或打开画布`,
+                          `Workflow Quick Menu (Active: ${workflow?.name || 'Default'}) — switch workflows, run, auto-assign models, or open canvas`,
+                        )}
                       >
-                        {tr('@全员', '@All')}
+                        <GitBranch size={13} />
+                        <span>{isSimpleMode ? tr('步骤流', 'Steps') : tr('工作流', 'Workflow')}</span>
+                        <ChevronDown size={11} className={`cwf-chevron ${showComposerWfMenu ? 'is-open' : ''}`} />
                       </button>
                     )}
-                    {activeMembers.map((m) => {
-                      const active = selectedTargets.includes(m.id);
-                      const implied = Boolean(impliedTargets?.ids.includes(m.id));
-                      const isWorking = m.presence === 'working';
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={`at-pill ${active ? 'active' : ''} ${implied ? 'is-implied' : ''} ${isWorking ? 'is-working' : ''}`}
-                          onClick={() => handlePillClick(m.id, m.name)}
-                          title={
-                            active
-                              ? tr(`${m.name}（已点名 · 再点一次取消 @${m.name}）`, `${m.name} (mentioned — click to remove)`)
-                              : tr(
-                                  `${m.name}（${isWorking ? '工作中' : m.listening ? '⚡ 监听待命' : m.needsWake ? '未监听 · 需唤醒' : '就绪 · 可直连'} · 点击在聊天框插入 @${m.name}）`,
-                                  `${m.name} (${isWorking ? 'Working' : m.listening ? 'Listening' : m.needsWake ? 'Not listening' : 'Ready'} — click to insert @${m.name})`,
-                                )
-                          }
-                        >
-                          <MemberAvatar
-                            name={m.name}
-                            avatar={m.avatar}
-                            color={m.color}
-                            size={15}
-                            radius={4}
-                          />
-                          <span>{m.name}</span>
-                          {isWorking ? (
-                            <span className="pill-working-badge">
-                              <span className="presence-dot working" />
-                              {tr('工作中', 'Working')}
-                            </span>
-                          ) : m.needsWake ? (
-                            <span className="presence-dot standby" title={tr('未监听 · 需唤醒', 'Not listening · Wake')} />
-                          ) : (
-                            <span className="presence-dot idle" title={m.listening ? tr('⚡ 监听待命', '⚡ Listening') : tr('就绪 · 可直连', 'Ready')} />
-                          )}
-                        </button>
-                      );
-                    })}
-                    {impliedTargets && (
-                      <span className="send-target-hint" title="不点选、不 @ 时，消息会发给这些成员">
-                        默认发给 {impliedTargetNames}
-                        {impliedTargets.reason === 'last' ? '（上次对话）' : '（唯一在线）'}
+                    {!isSimpleMode && (
+                      <button
+                        type="button"
+                        className={`workflow-pill-btn ${showQuickExtMenu ? 'active' : ''}`}
+                        onClick={() => toggleComposerPopover('ext')}
+                        title={tr(
+                          '随手调用技能、运行插件或开关全局资料注入（也可在输入框打 / 唤起）',
+                          'Run skills, plugins, or toggle global context (or type /)',
+                        )}
+                      >
+                        <Blocks size={13} />
+                        <span>{tr('扩展', 'Tools')}</span>
+                      </button>
+                    )}
+                    {!isSimpleMode && activeMembers.length > 0 && (
+                      <button
+                        type="button"
+                        className={`workflow-pill-btn ${showThinkingMenu ? 'active' : ''}`}
+                        onClick={() => toggleComposerPopover('thinking')}
+                        title={tr('快捷调节各个模型的思考深度', 'Adjust reasoning effort per model')}
+                      >
+                        <Brain size={13} />
+                        <span>{tr('思考', 'Think')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`workflow-pill-btn relay-pill-btn ${showRelayMenu ? 'active' : ''} ${autoRelayRounds === -1 ? 'is-infinite' : autoRelayRounds > 0 ? 'is-enabled' : ''}`}
+                      onClick={() => toggleComposerPopover('relay')}
+                      title={tr(
+                        '设置 AI 之间 @点名 自动互聊接力轮数（支持关闭 / 自定义 / ∞ 无限）',
+                        'Configure AI-to-AI @mention auto-relay rounds (Off / Custom / ∞)',
+                      )}
+                    >
+                      <Repeat size={13} />
+                      <span>
+                        {autoRelayRounds === -1
+                          ? tr('互聊 ∞', 'Relay ∞')
+                          : autoRelayRounds > 0
+                            ? isEn
+                              ? `Relay ${autoRelayRounds}`
+                              : `互聊 ${autoRelayRounds}轮`
+                            : tr('互聊 关', 'Relay Off')}
                       </span>
+                    </button>
+                    {!isSimpleMode && (
+                      <button
+                        type="button"
+                        className={`workflow-pill-btn edit-mode-pill ${editMode ? 'active is-enabled' : ''}`}
+                        aria-pressed={editMode}
+                        onClick={() => {
+                          const next = !editMode;
+                          setEditMode(next);
+                          setComposerPanel(null);
+                          flash(
+                            next
+                              ? tr('已开启改文件模式（成员可编辑工作区文件）', 'Edit mode on (members may edit workspace files)')
+                              : tr('已关闭改文件模式（只读讨论）', 'Edit mode off (read-only discussion)'),
+                          );
+                        }}
+                        title={tr(
+                          '改文件模式：开启后，被点名的成员可以改工作区里的文件。订阅命令行成员在各自的独立 git 分支里改，回复下面会出现改动，由你决定合并还是丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。关闭时，成员会被要求不要改文件。',
+                          'Edit mode: when on, mentioned members may change files. Subscription CLI members work on their own git branch per reply and you merge or discard below the reply; external agents write the workspace directly and the files they touched are listed. When off, members are asked not to change files.',
+                        )}
+                      >
+                        <FilePen size={13} />
+                        <span>{editMode ? tr('改文件 开', 'Edit On') : tr('改文件 关', 'Edit Off')}</span>
+                      </button>
                     )}
-                  </>
+                  </div>
                 )}
-              </div>
-
-              <div className="studio-send-group">
-                {!isSimpleMode && (
-                  <button
-                    type="button"
-                    className={`workflow-pill-btn ${showQuickExtMenu ? 'active' : ''}`}
-                    onClick={() => toggleComposerPopover('ext')}
-                    title={tr(
-                      '随手调用技能、运行插件或开关全局资料注入（也可在输入框打 / 唤起）',
-                      'Run skills, plugins, or toggle global context (or type /)',
-                    )}
-                  >
-                    <Blocks size={13} />
-                    <span>{tr('扩展', 'Tools')}</span>
-                  </button>
-                )}
-                {!isSimpleMode && activeMembers.length > 0 && (
-                  <button
-                    type="button"
-                    className={`workflow-pill-btn ${showThinkingMenu ? 'active' : ''}`}
-                    onClick={() => toggleComposerPopover('thinking')}
-                    title={tr('快捷调节各个模型的思考深度', 'Adjust reasoning effort per model')}
-                  >
-                    <Brain size={13} />
-                    <span>{tr('思考', 'Think')}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`workflow-pill-btn relay-pill-btn ${showRelayMenu ? 'active' : ''} ${autoRelayRounds === -1 ? 'is-infinite' : autoRelayRounds > 0 ? 'is-enabled' : ''}`}
-                  onClick={() => toggleComposerPopover('relay')}
-                  title={tr(
-                    '设置 AI 之间 @点名 自动互聊接力轮数（支持关闭 / 自定义 / ∞ 无限）',
-                    'Configure AI-to-AI @mention auto-relay rounds (Off / Custom / ∞)',
-                  )}
-                >
-                  <Repeat size={13} />
-                  <span>
-                    {autoRelayRounds === -1
-                      ? tr('互聊 ∞', 'Relay ∞')
-                      : autoRelayRounds > 0
-                        ? isEn
-                          ? `Relay ${autoRelayRounds}`
-                          : `互聊 ${autoRelayRounds}轮`
-                        : tr('互聊 关', 'Relay Off')}
-                  </span>
-                </button>
-                {!isSimpleMode && (
-                  <button
-                    type="button"
-                    className={`workflow-pill-btn edit-mode-pill ${editMode ? 'active is-enabled' : ''}`}
-                    aria-pressed={editMode}
-                    onClick={() => {
-                      const next = !editMode;
-                      setEditMode(next);
-                      flash(
-                        next
-                          ? tr('已开启改文件模式（成员可编辑工作区文件）', 'Edit mode on (members may edit workspace files)')
-                          : tr('已关闭改文件模式（只读讨论）', 'Edit mode off (read-only discussion)'),
-                      );
-                    }}
-                    title={tr(
-                      '改文件模式：开启后，被点名的成员可以改工作区里的文件。订阅命令行成员在各自的独立 git 分支里改，回复下面会出现改动，由你决定合并还是丢弃；外部 agent 会直接改工作区，回复下面会列出它改了哪些文件。关闭时，成员会被要求不要改文件。',
-                      'Edit mode: when on, mentioned members may change files. Subscription CLI members work on their own git branch per reply and you merge or discard below the reply; external agents write the workspace directly and the files they touched are listed. When off, members are asked not to change files.',
-                    )}
-                  >
-                    <FilePen size={13} />
-                    <span>{editMode ? tr('改文件 开', 'Edit On') : tr('改文件 关', 'Edit Off')}</span>
-                  </button>
-                )}
-                {isRunning ? (
+                {isRunning && (
                   <button
                     type="button"
                     className="send-circle stop"
@@ -6126,54 +6871,72 @@ export const App: React.FC = () => {
                   >
                     <Square size={12} fill="currentColor" />
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`workflow-pill-btn cwf-trigger-btn ${showComposerWfMenu ? 'active' : ''} ${showCanvas ? 'is-enabled' : ''}`}
-                    onClick={() => toggleComposerPopover('workflow')}
-                    title={tr(
-                      `工作流快捷菜单（当前：${workflow?.name || '默认工作流'}）— 切换已有工作流、直接运行、自动配模型或打开画布`,
-                      `Workflow Quick Menu (Active: ${workflow?.name || 'Default'}) — switch workflows, run, auto-assign models, or open canvas`,
-                    )}
-                  >
-                    <GitBranch size={13} />
-                    <span>{isSimpleMode ? tr('步骤流', 'Steps') : tr('工作流', 'Workflow')}</span>
-                    <ChevronDown size={11} className={`cwf-chevron ${showComposerWfMenu ? 'is-open' : ''}`} />
-                  </button>
                 )}
-                {isRunning && (input.trim() || pendingAttachments.length > 0) && (
+                {isRunning && recipients.length > 0 && (input.trim() || pendingAttachments.length > 0) && (
                   <button
                     type="button"
                     className="workflow-pill-btn interrupt-send-btn"
+                    disabled={uploadingFiles || sendLaunching}
                     title={tr(
                       '停掉正在进行的回复和互聊接力，再按这条新指令继续（换方向、纠正跑偏时用）',
                       'Stop the replies and relay still running, then continue with this new instruction',
                     )}
                     onClick={() => {
-                      interruptNextSend.current = true;
-                      void handleSend('chat');
+                      void handleSend('chat', undefined, false, false, undefined, true);
                     }}
                   >
                     <Zap size={13} />
                     <span>{tr('打断并改方向', 'Interrupt & redirect')}</span>
                   </button>
                 )}
+                <ComposerEnhance key={draftKey} value={input}
+                  disabled={sendLaunching || composerVoice.isListening || composerVoice.isTranscribing}
+                  onOpen={closeAllComposerPopovers} onChange={next => {
+                    setInput(next);
+                    requestAnimationFrame(() => {
+                      const field = textareaRef.current;
+                      if (field?.value === next) {
+                        field.focus();
+                        field.setSelectionRange(next.length, next.length);
+                      }
+                    });
+                  }} />
+                <button
+                  type="button"
+                  className={`composer-mic-btn ${composerVoice.isListening ? 'is-listening' : ''} ${composerVoice.isTranscribing ? 'is-busy' : ''}`}
+                  title={
+                    composerVoice.isListening
+                      ? tr('正在语音录入，点击结束识别', 'Listening… click to stop')
+                      : tr('语音输入（支持 Windows 本地离线识别，桌面端按 Alt+Space 唤起 Skydive 悬浮语音条）', 'Voice input (offline Windows STT / Alt+Space floating bar)')
+                  }
+                  disabled={composerVoice.isTranscribing}
+                  onClick={composerVoice.toggle}
+                >
+                  {composerVoice.isTranscribing ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : composerVoice.isListening ? (
+                    <MicOff size={14} />
+                  ) : (
+                    <Mic size={14} />
+                  )}
+                </button>
                 <button
                   type="button"
                   className={`send-circle ${sendLaunching ? 'is-launching' : ''}`}
-                  disabled={!input.trim() && pendingAttachments.length === 0}
+                  aria-busy={sendLaunching}
+                  aria-label={sendLaunching ? tr('发送中','Sending') : !recipients.length ? (activeMembers.length ? tr('选择接收人','Choose recipients') : tr('邀请模型','Invite a model')) : (isRunning ? tr('补充给 ','Add message to ') : tr('发送给 ','Send to ')) + recipientTitle}
+                  disabled={uploadingFiles || sendLaunching || !!emptyDesktop || (!input.trim() && pendingAttachments.length === 0)}
                   title={
-                    isRunning
-                      ? tr('补充一条消息，不打断正在进行的回复 (Enter)', 'Add a message without stopping the running replies (Enter)')
-                      : tr('发送给选中的模型 (Enter)', 'Send to the selected models (Enter)')
+                    !recipients.length ? (activeMembers.length ? tr('先选择接收人','Choose recipients first') : tr('先邀请模型','Invite a model first')) : isRunning
+                      ? tr('补充一条消息，不打断正在进行的回复', 'Add a message without stopping the running replies') + (expandedDraft ? ' (Ctrl+Enter)' : ' (Enter)')
+                      : tr(`发送给 ${recipientTitle}`, `Send to ${recipientTitle}`) + (expandedDraft ? ' (Ctrl+Enter)' : ' (Enter)')
                   }
                   onClick={() => {
-                    setSendLaunching(true);
-                    window.setTimeout(() => setSendLaunching(false), 380);
+                    textareaRef.current?.focus();
                     void handleSend('chat');
                   }}
                 >
-                  <ArrowUp size={16} />
+                  {sendLaunching ? <AppleSpinner size={16} /> : !recipients.length && (input.trim() || pendingAttachments.length) ? <AtSign size={17} /> : <ArrowUp size={17} />}
                 </button>
               </div>
             </div>
@@ -6217,6 +6980,10 @@ export const App: React.FC = () => {
 
       {showSharedBrowser && <SharedBrowserPanel onClose={() => setShowSharedBrowser(false)} />}
 
+      {showDesktopPilot && (
+        <SkydiveVoiceBar inline onCloseInline={() => setShowDesktopPilot(false)} />
+      )}
+
       {showCanvas && workflow && (
         <>
           {!canvasFullscreen && (
@@ -6244,8 +7011,13 @@ export const App: React.FC = () => {
                 closeWorkflowPreflight();
                 closeRightSplitPane();
               }}
+              canUndo={history.past.length > 0}
+              canRedo={history.future.length > 0}
+              onHistory={onCanvasHistory}
               onSaveWorkflow={handleSaveWorkflow}
-              onSaveNode={handleSaveNode}
+              onSaveNode={async node => {
+                return !!(await saveWorkflowNode(node));
+              }}
               onApplyTemplate={handleApplyWorkflowTemplate}
               onSaveAsTemplate={handleSaveAsWorkflowTemplate}
               onCreateBlankCanvas={handleCreateBlankCanvas}
@@ -6277,7 +7049,7 @@ export const App: React.FC = () => {
               onRunWorkflow={(promptText, dryRun) => void handleRunWorkflow(promptText, dryRun)}
               onAbortWorkflow={handleAbort}
               onRerunFromNode={handleRerunFromNode}
-              onOpenApproval={() => setShowApproval(true)}
+              onOpenApproval={() => setReviewKey(approvalKey)}
               onExportMarkdown={handleExportMarkdown}
               onArchiveOutputToKnowledge={handleArchiveTextToKnowledge}
               hasComposerInput={Boolean(input.trim() || pendingAttachments.length > 0)}
@@ -6310,16 +7082,17 @@ export const App: React.FC = () => {
           workflowTemplates={workflowTemplates}
           providers={combinedProviders}
           run={activeRun}
+          progressTarget={progressTarget?.runId === activeRun?.id ? progressTarget : null}
           activeTab={workspaceTab}
           onChangeTab={setWorkspaceTab}
-          onClose={() => setShowWorkspace(false)}
+          onClose={() => { setProgressTarget(null); setShowWorkspace(false); }}
           onSaveNode={handleSaveNode}
           onSaveWorkflow={handleSaveWorkflow}
           onApplyTemplate={handleApplyWorkflowTemplate}
           onSaveAsTemplate={handleSaveAsWorkflowTemplate}
           onDeleteTemplate={handleDeleteWorkflowTemplate}
           onRerunFromNode={handleRerunFromNode}
-          onOpenApproval={() => setShowApproval(true)}
+          onOpenApproval={() => setReviewKey(approvalKey)}
           onAddMaterial={handleAddMaterial}
           onDeleteMaterial={handleDeleteMaterial}
           onExportMarkdown={handleExportMarkdown}
@@ -6404,7 +7177,6 @@ export const App: React.FC = () => {
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  interruptNextSend.current = false;
                   setPaidGuard(null);
                 }}
               >
@@ -6417,7 +7189,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   const g = paidGuard;
                   setPaidGuard(null);
-                  void handleSend(g.mode, g.overrideContent, g.dryRun, true, g.workflowRequest);
+                  void handleSend(g.mode, g.overrideContent, g.dryRun, true, g.workflowRequest, g.interrupt);
                 }}
               >
                 {paidGuard.mode === 'workflow' ? tr('确认运行', 'Run') : tr('确认发送', 'Send')}
@@ -6436,14 +7208,13 @@ export const App: React.FC = () => {
             setShowInvite(false);
             setShowProviders(true);
           }}
-          configuredModelSources={configuredModelPickerSources(providers)}
-          onOpenModels={(source) => {
+          onJoined={agent => {
+            setMemberFilter(null);
+            if (!sidebarSections.members) toggleSidebarSection('members');
+            setConnectedAgents(prev => [agent, ...prev.filter(a => a.id !== agent.id)]);
             setShowInvite(false);
-            setModelPickerSource(source);
+            flash(tr('豆包桌面版已加入，直接 @ 它即可发送','Doubao Desktop added. Mention it directly to send.'));
           }}
-          cliMembers={providers
-            .filter((p) => (!p.connectionType || p.connectionType === 'cli') && !isCodexSetupProvider(p) && !(p.id === 'custom' && p.command.toLowerCase() === 'powershell'))
-            .map((p) => ({ id: p.id, name: p.shortName, ready: Boolean(providerHealth[p.id]?.installed) }))}
           onRenameAgent={handleRenameAgent}
           onDeleteAgent={handleDeleteAgent}
         />
@@ -6459,8 +7230,7 @@ export const App: React.FC = () => {
           activeRoomId={activeRun?.id}
           onOpenRoom={(roomId) => {
             const show = (r: WorkflowRun) => {
-              setActiveRun(r);
-              if (r.repoPath) setRepoPath(r.repoPath);
+              switchRoom(r);
             };
             const known = runs.find((x) => x.id === roomId);
             if (known) return show(known);
@@ -6536,12 +7306,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showApproval && activeRun && runWorkflow && (
+      {reviewKey === approvalKey && isWaitingApproval && activeRun && runWorkflow && (
         <ApprovalModal
           run={activeRun}
           workflow={runWorkflow}
           providers={combinedProviders}
-          onClose={() => setShowApproval(false)}
+          feedback={inlineFeedback}
+          onFeedback={setInlineFeedback}
+          submitting={approvalBusy}
+          gateTitle={waitingGates.find(g => g.id === approvalGateId)?.title}
+          onClose={() => setReviewKey(null)}
           onSubmit={handleApproval}
         />
       )}
@@ -6579,6 +7353,7 @@ export const App: React.FC = () => {
             : 'subscription';
         const memberWithMeta: EditableMember = {
           ...editingMember,
+          needsWake: sidebarMembers.find(m => m.id === editingMember.id)?.needsWake,
           hasApiKey: isDirectApi,
           channelTag,
           defaultQuotaMode,
@@ -6636,7 +7411,7 @@ export const App: React.FC = () => {
         <div
           className="member-context-menu"
           role="menu"
-          style={{ left: memberContextMenu.x, top: memberContextMenu.y }}
+          style={{ left: memberContextMenu.x, top: memberContextMenu.y, maxHeight: window.innerHeight - memberContextMenu.y - 8, overflowY: 'auto' }}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mcm-head">
@@ -6647,7 +7422,7 @@ export const App: React.FC = () => {
             <span className="mcm-title">{memberContextMenu.member.name}</span>
           </div>
 
-          <button
+          {activeMemberIds.includes(memberContextMenu.member.id) && <button
             type="button"
             className="mcm-item"
             role="menuitem"
@@ -6658,16 +7433,60 @@ export const App: React.FC = () => {
                 flash(`「${target.name}」当前离线，请先恢复在线`);
                 return;
               }
-              if (!selectedTargets.includes(target.id)) {
-                handlePillClick(target.id, target.name);
-              } else {
-                focusTextareaAtEnd();
-              }
+              mentionMemberQuick(target.id, target.name);
             }}
           >
             <AtSign size={13} />
             <span>{tr('@ 点名发言', '@ Mention in Chat')}</span>
+          </button>}
+
+          <button type="button" className="mcm-item" role="menuitem"
+            aria-expanded={expandedMemberId === memberContextMenu.member.id}
+            onClick={() => {
+              const id = memberContextMenu.member.id;
+              setMemberContextMenu(null);
+              setExpandedMemberId(prev => prev === id ? null : id);
+            }}>
+            <ChevronDown size={13} />
+            <span>{expandedMemberId === memberContextMenu.member.id
+              ? tr('收起成员预览', 'Hide member preview') : tr('预览用量和最近发言', 'Preview usage and recent messages')}</span>
           </button>
+
+          {memberContextMenu.member.id==='doubao-desktop-local' && (
+            <DoubaoDesktopSettings status={desktopCheck} onStatus={acceptDesktopStatus} mode={desktopMode} otherOnly={desktopOtherOnly}
+              model={desktopModels[desktopMode==='work'?'work':'chat']}
+              onModel={value=>{
+                const mode=desktopMode==='work'?'work':'chat';
+                setDesktopModels(prev=>({...prev,[mode]:value}));
+                localStorage.setItem('doubao.desktop.model.'+mode,value);
+              }}
+              onMode={mode=>{setDesktopMode(mode);localStorage.setItem('doubao.desktop.mode',mode);}}
+              onOtherOnly={enabled=>{setDesktopOtherOnly(enabled);localStorage.setItem('doubao.desktop.otherOnly',String(enabled));}}/>
+          )}
+          {memberContextMenu.site && (
+            <button type="button" role="menuitem" className="mcm-item"
+              title={webFeedback.states[memberContextMenu.member.id]?.detail}
+              onClick={async () => {
+                const { member, site } = memberContextMenu;
+                if (!site) return;
+                setMemberContextMenu(null);
+                const room = connectedAgents.find(a => a.id === member.id)?.roomId || activeRun?.id;
+                if (!room) { flash(tr('请先选择会话', 'Select a session first')); return; }
+                await webFeedback.open({id:member.id,site,room});
+              }}>
+              <Globe size={13} />
+              <span>{memberContextMenu.site === 'doubao'
+                ? tr('打开豆包网页版', 'Open Doubao Web')
+                : tr('打开 DeepSeek 网页版', 'Open DeepSeek Web')}</span>
+            </button>
+          )}
+          {memberContextMenu.site && (
+            <WebMemberSettings key={memberContextMenu.member.id} site={memberContextMenu.site}
+              room={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.roomId || activeRun?.id || ''}
+              thinking={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.thinkingLevel}
+              onThinking={level=>handleSetThinkingLevel(memberContextMenu.member,level)}
+              flash={flash} />
+          )}
 
           <button
             type="button"
@@ -6691,7 +7510,7 @@ export const App: React.FC = () => {
             <span>{tr('编辑详情 / 改名 / 配额', 'Edit Profile / Rename / Quota')}</span>
           </button>
 
-          <button
+          {!memberContextMenu.site && <button
             type="button"
             className="mcm-item"
             role="menuitem"
@@ -6715,7 +7534,7 @@ export const App: React.FC = () => {
                 ? tr('恢复在线', 'Set Online')
                 : tr('设为离线', 'Set Offline')}
             </span>
-          </button>
+          </button>}
 
           {memberContextMenu.member.listening && (
             <button
@@ -6772,7 +7591,13 @@ export const App: React.FC = () => {
       )}
 
       {previewAttachment && (
-        <div className="modal-backdrop" onClick={() => setPreviewAttachment(null)}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={previewAttachment.name}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setPreviewAttachment(null);
+            }
+          }} onClick={() => setPreviewAttachment(null)}>
           <div
             className="modal"
             style={{ maxWidth: previewAttachment.mimeType?.startsWith('image/') ? 760 : 620 }}
@@ -6793,6 +7618,8 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="mini-icon-btn"
+                ref={previewClose}
+                aria-label={tr('关闭预览', 'Close preview')}
                 onClick={() => setPreviewAttachment(null)}
               >
                 <X size={16} />

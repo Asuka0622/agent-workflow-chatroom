@@ -1,3 +1,5 @@
+import { isWebMember, wantsWebDialogue, webHistory, publicHistory } from './webDialogue.js';
+import { renderTemplate, defaultModelPrompt, defaultConsensusPrompt } from '../shared/renderTemplate.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -823,6 +825,9 @@ export class WorkflowEngine extends EventEmitter {
       mimeType: a.mimeType,
       savedPath: a.savedPath,
       url: a.url,
+      // Rendered selections (including compact summaries) cannot be reconstructed from Markdown.
+      ...(a.id?.startsWith('excerpt:') && a.mimeType === 'text/plain' && typeof a.textContent === 'string'
+        ? { textContent: a.textContent.slice(0, 12000) } : {}),
     }));
 
     const attachmentsPromptBlock =
@@ -921,6 +926,16 @@ export class WorkflowEngine extends EventEmitter {
       (a, idx) => actors.findIndex((x) => x.id === a.id) === idx,
     );
 
+    const desktopId='doubao-desktop-local';
+    const desk=uniqueActors.find(a=>a.id===desktopId);
+    const groupDesktop=payload.desktopMode==='group';
+    // A leading single-recipient routing tag isn't part of the desktop instruction.
+    const tag = desk && uniqueActors.length===1 ? '@'+desk.shortName : '';
+    const desktopText = tag && content.startsWith(tag) && /^\s|^$/.test(content.slice(tag.length))
+      ? content.slice(tag.length).trim() : content;
+    if (desk && !desktopText) throw new Error('请在点名后输入要发送的文字');
+    if(desk && (chatExecutionMode!=='real'||rawAttachments.length||payload.editMode||!hasMention(content,desk.shortName)))
+      throw new Error('请在普通聊天里直接 @豆包 (桌面版) 发送纯文字');
     const editMode = Boolean(payload.editMode);
     const mentionPrefix =
       uniqueActors.map((t) => `@${t.shortName}`).join(' ') + (editMode && uniqueActors.length ? ' · 改文件模式' : '');
@@ -983,6 +998,17 @@ export class WorkflowEngine extends EventEmitter {
           ? Math.min(999, Math.floor(rawRelayMax))
           : 0;
     const relayEnabled = autoRelayMaxRounds !== 0;
+    const groupChat = uniqueActors.length >= 2 && !editMode && !rawAttachments.length;
+    const free = groupChat && (payload.conversationMode === 'free' ||
+      (payload.conversationMode !== 'ordered' && /自由聊|自由发言|不用轮流|不必轮流/.test(content)));
+    if (free) userMessage.publicRecipientIds = uniqueActors.map(a => a.id);
+    const seenPublic = new Map<string, Set<string>>();
+    const dialogue = groupChat && !free && (payload.conversationMode === 'ordered' ||
+      (uniqueActors.length === 2 && wantsWebDialogue(content)));
+    const ordered = dialogue && payload.conversationMode === 'ordered';
+    const webActors = uniqueActors.filter(a => a.isConnectedAgent && isWebMember(a.id));
+    const turnHistory = new Map(webActors.map(a => [a.id, webHistory(run.messages, a.id)]));
+    const exchanged: string[] = [];
 
     run.status = 'running';
     this.emitUpdate(run, sentEvent);
@@ -1018,7 +1044,7 @@ export class WorkflowEngine extends EventEmitter {
         ]);
 
         const buildRelayHint = (currentActorId: string, roundIdx: number): string => {
-          if (!relayEnabled) return '';
+          if (!relayEnabled || free || ordered) return '';
           const onlinePeers = [
             ...agentHub
               .listAgents()
@@ -1065,11 +1091,11 @@ export class WorkflowEngine extends EventEmitter {
           const isManualAgent =
             actor.isConnectedAgent &&
             (connHint === 'manual' || isReconnectingAgent || isBridgeAgent);
-          const recentHistory = roundIdx === 0 ? initialHistory : this.buildRecentHistory(run, 14);
+          const recentHistory = free ? '' : roundIdx === 0 ? initialHistory : this.buildRecentHistory(run, 14);
           const relayHint = buildRelayHint(actor.id, roundIdx);
           const materialsContext = this.buildMaterialsContext(run, actor.id);
 
-          const baseStageTitle = actor.isConnectedAgent
+          const baseStageTitle = actor.id===desktopId ? '桌面后台收发' : isWebMember(actor.id) ? '等待网页扩展接单' : actor.isConnectedAgent
             ? isListeningAgent
               ? '实时待命 · 自动响应'
               : isReconnectingAgent
@@ -1092,10 +1118,12 @@ export class WorkflowEngine extends EventEmitter {
             senderName: actor.shortName,
             avatar: actor.avatar,
             accentColor: actor.accentColor,
+            waitingMember: dialogue && exchanged.length + 1 < uniqueActors.length
+              ? uniqueActors[exchanged.length + 1].shortName : undefined,
             stageTitle: relayTag ? `${relayTag} · ${baseStageTitle}` : baseStageTitle,
             content: '',
             logs: [],
-            wakePrompt: isManualAgent
+            wakePrompt: isManualAgent && !isWebMember(actor.id)
               ? agentHub.buildWakePrompt(actor.id)
               : undefined,
             status: 'streaming',
@@ -1233,10 +1261,46 @@ export class WorkflowEngine extends EventEmitter {
             msgAborter.signal.throwIfAborted();
             // what others changed since this member last spoke, so it does not work blind
             const othersNote = useMock ? '' : await this.othersChangesNote(run, actor.id).catch(() => '');
+            const originalBody = promptBody;
+            const withPublic = (body: string) => {
+              const { text, seen } = publicHistory(run.messages, actor.id, userMessage.id);
+              seenPublic.set(actor.id, seen);
+              return text ? '【最近公共消息，按到达顺序，仅作背景】\n' + text + '\n\n' + body : body;
+            };
+            if (free && !actor.isConnectedAgent) {
+              promptBody = withPublic(originalBody);
+              promptTextForUsage = promptBody + materialsContext;
+            }
             if (actor.isConnectedAgent) {
               msg.commandPreview = `Agent 长轮询派单 → ${actor.shortName} (${actor.id})`;
-              const fullAgentPrompt = `${promptBody}${materialsContext}${othersNote}${relayHint}${editHint}${browserHintFor(actor.id)}`;
-              promptTextForUsage = `${recentHistory}\n${fullAgentPrompt}`;
+              const webMember = isWebMember(actor.id);
+              if (webMember && (!content || !turnHistory.has(actor.id))) throw new Error('请直接点名参与本轮交流的网页成员');
+              const peers = (dialogue || free ? uniqueActors : webActors).filter(a => a.id !== actor.id).map(a => '@' + a.shortName);
+              const history = !free && turnHistory.get(actor.id);
+              const webPrompt = webMember ? [
+                '你在群聊中的名字是「' + actor.shortName + '」。仅以自己的身份发言，不替别人编写回答。',
+                history && '【你参与过的最近对话，仅作背景】\n' + history,
+                !free && !ordered && '【本轮用户消息】\n' + content,
+                dialogue && !ordered && exchanged.length && '【本轮真实发言，按顺序】\n' + exchanged.slice(-5).join('\n'),
+                (free || ordered || (!dialogue && roundIdx > 0)) && promptBody,
+                dialogue && !ordered && (exchanged.length ? '请直接回应上一位成员的具体内容。' : '请先向' + peers[0] + '说一句话，提出一个具体话题。'),
+                !free && !ordered && relayEnabled && peers.length && (autoRelayMaxRounds < 0 || relayRound < autoRelayMaxRounds)
+                  ? '需要对方继续时，直接使用完整名字 ' + peers.join('、') + '。话题结束时不要点名。' : '',
+              ].filter(Boolean).join('\n\n') : '';
+              if (webMember) msg.commandPreview = '网页成员 · 群聊上下文';
+              const fullAgentPrompt = webMember ? webPrompt : `${promptBody}${materialsContext}${othersNote}${relayHint}${editHint}${browserHintFor(actor.id)}`;
+              const desktop=actor.id===desktopId;
+              if(desktop) msg.commandPreview='豆包桌面自动收发';
+              const refreshPrompt = free && !desktop ? () => (promptTextForUsage = withPublic(fullAgentPrompt)) : undefined;
+              let outgoing = refreshPrompt ? refreshPrompt() : fullAgentPrompt;
+              if (desktop) {
+                // Work only receives the user's literal text. Only ordinary group
+                // chat can include completed peer replies from this turn.
+                const peers = groupDesktop ? run.messages.filter(m => m.replyTo===userMessage.id &&
+                  m.status==='done' && !m.retracted && m.role==='assistant').slice(-5) : [];
+                outgoing = [desktopText,...peers.map(m=>'【'+m.senderName+'】'+m.content.slice(0,750))].join('\n');
+              }
+              promptTextForUsage = webMember || desktop ? outgoing : recentHistory + '\n' + outgoing;
               // Allow the next message to enqueue as soon as this dispatch starts.
               start?.release();
               msg.content = await agentHub.dispatchTask(
@@ -1246,16 +1310,20 @@ export class WorkflowEngine extends EventEmitter {
                   kind: 'chat',
                   stageTitle: relayTag || '群聊 @回复',
                   repoPath: run.repoPath,
-                  prompt: fullAgentPrompt,
-                  recentHistory,
+                  prompt: outgoing,
+                  recentHistory: webMember || desktop ? undefined : recentHistory,
                 },
                 {
                   signal: msgAborter.signal,
                   onLog,
+                  desktopModel: desktop ? payload.desktopModel : undefined,
+                  desktopOtherOnly: payload.desktopOtherOnly !== false,
+                  desktopMode: desktop ? (groupDesktop || payload.desktopMode==='chat'?'chat':'work') : undefined,
+                  refreshPrompt,
                   onDispatched: (meta) => {
                     taskId = meta.taskId;
                     msg.bridgeTaskId = meta.taskId;
-                    msg.bridgeDirectPrompt = meta.directPrompt;
+                    if (!webMember) msg.bridgeDirectPrompt = meta.directPrompt;
                     trace('chat_dispatched', `已将任务加入「${actor.shortName}」的队列`);
                   },
                   onClaimed,
@@ -1399,7 +1467,9 @@ ${promptBody}${editHint}`;
               reply.actorId,
               providers,
             );
-            if (mentionedIds.length === 0) return;
+            const permitted = mentionedIds.filter(id => (id!==desktopId || (desk && groupDesktop)) && (!isWebMember(id) || turnHistory.has(id)) &&
+              (!isWebMember(reply.actorId) || uniqueActors.some(a => a.id === id)));
+            if (permitted.length === 0) return;
 
             if (autoRelayMaxRounds !== -1 && relayRound >= autoRelayMaxRounds) {
               if (!reachedRelayCapNotice) {
@@ -1429,7 +1499,7 @@ ${promptBody}${editHint}`;
                 : `互聊接力 · 第 ${myRound}/${autoRelayMaxRounds} 轮`;
 
             const relayPrompt = relayHandoffPrompt(effectiveContent, reply.actorName, reply.content);
-            for (const targetId of mentionedIds) {
+            for (const targetId of permitted) {
               const targetActor = this.resolveActor(providers, targetId);
               scheduleActor(targetActor, relayPrompt, roundLabel, myRound);
             }
@@ -1442,9 +1512,126 @@ ${promptBody}${editHint}`;
           });
         };
 
-        // Round 0: launch all initial @mentioned actors concurrently without wave barrier
-        for (const actor of uniqueActors) {
-          scheduleActor(actor, contentWithAttachments, undefined, 0);
+        if (free) {
+          // Different speakers may overlap. Coalesce mentions while a speaker is busy.
+          const busy = new Set<string>();
+          const queued = new Set<string>();
+          const stopped = new Set<string>();
+          const finished = new Set<string>();
+          const followed = new Set<string>();
+          // Keep receipts across follow-ups even when older messages leave the context window.
+          const delivered = new Map<string, Set<string>>();
+          let directed = false;
+          const speak = (actor: typeof uniqueActors[number], initial: boolean, pendingQuestion = false) => {
+            if (aborter.signal.aborted || stopped.has(actor.id)) return;
+            if (!initial && actor.id===desktopId && !groupDesktop) return;
+            if (!initial && (!relayEnabled || (autoRelayMaxRounds >= 0 && relayRound >= autoRelayMaxRounds))) return;
+            if (busy.has(actor.id)) { queued.add(actor.id); return; }
+            busy.add(actor.id);
+            if (!initial) followed.add(actor.id);
+            const index = initial ? 0 : ++relayRound;
+            const task = (async () => {
+              if (!initial) await waitAbortable(600);
+              if (aborter.signal.aborted) return;
+              const peers = uniqueActors.filter(a => a.id !== actor.id).map(a => '@' + a.shortName);
+              const body = [
+                '【本轮用户消息】\n' + content,
+                pendingQuestion ? '请优先回答对方之前尚未回应的问题，即使对方后来又补充了其他内容。'
+                  : !initial && '请结合公共消息接话，避免重复自己已经说过的内容。',
+                '自由聊天。只代表你自己发言，按需展开，不限一句，不必轮流或每次都提问。',
+                relayEnabled && (autoRelayMaxRounds < 0 || index < autoRelayMaxRounds)
+                  ? '如有需要，直接点名邀请接话：' + peers.join('、') + '。自然结束时不要点名。' : '',
+              ].filter(Boolean).join('\n\n');
+              const answer = await dispatchOneActor(actor, body, '自由聊天', index);
+              if (!answer.ok || !answer.content.trim()) { stopped.add(actor.id); return; }
+              const receipts = delivered.get(actor.id) ?? new Set<string>();
+              for (const id of seenPublic.get(actor.id) ?? []) receipts.add(id);
+              delivered.set(actor.id, receipts);
+              const mentioned = this.extractMentionedActorIds(answer.content, actor.id, providers);
+              for (const peer of uniqueActors) {
+                if (peer.id !== actor.id && mentioned.includes(peer.id)) {
+                  directed = true;
+                  speak(peer, false);
+                }
+              }
+              // Only first replies can trigger a catch-up. Explicit invitations take priority.
+              if (!payload.publicFollowUp || !initial || directed || !relayEnabled || payload.conversationMode !== 'free') return;
+              finished.add(actor.id);
+              for (const peer of uniqueActors) {
+                if (!finished.has(peer.id) || followed.has(peer.id)) continue;
+                const unseen = run.messages.some(m => m.replyTo === userMessage.id && m.role === 'assistant' &&
+                  m.status === 'done' && !m.retracted && m.senderId !== peer.id && finished.has(m.senderId) &&
+                  !seenPublic.get(peer.id)?.has(m.id));
+                if (unseen) speak(peer, false);
+              }
+            })().finally(() => {
+              busy.delete(actor.id);
+              inFlight.delete(task);
+              if (initial) dispatchStarts.get(actor.id)?.release();
+              if (queued.delete(actor.id)) speak(actor, false);
+            });
+            inFlight.add(task);
+          };
+          for (const actor of uniqueActors) speak(actor, true);
+
+          // Resolve implicit questions only after explicit invites and parallel replies settle.
+          // A question addressed to "you" has a unique recipient only in a pair.
+          while (!aborter.signal.aborted) {
+            while (inFlight.size) await Promise.allSettled(Array.from(inFlight));
+            if (aborter.signal.aborted) break;
+            const replies = run.messages.filter(m => m.replyTo === userMessage.id &&
+              m.role === 'assistant' && !m.retracted && m.status === 'done');
+            const last = replies.at(-1);
+            if (!last) break;
+            const capped = autoRelayMaxRounds >= 0 && relayRound >= autoRelayMaxRounds;
+            if (relayEnabled && !capped && !stopped.size && uniqueActors.length === 2) {
+              // An explicit @ can produce a second message before the other speaker
+              // has seen the first one. Check all still-visible questions, newest first.
+              const visible = new Map(uniqueActors.map(a =>
+                [a.id, publicHistory(run.messages, a.id, userMessage.id).seen] as const));
+              for (const reply of replies.reverse()) {
+                const peer = uniqueActors.find(a => a.id !== reply.senderId);
+                if (!peer || delivered.get(peer.id)?.has(reply.id) || !visible.get(peer.id)?.has(reply.id)) continue;
+                const ending = reply.content.trim().split(/[。！？!?\n]/).filter(Boolean).at(-1) || '';
+                if (!/[?？]$/.test(reply.content.trim()) || /@|用户|楼主|提问者/.test(ending)) continue;
+                const name = peer.shortName.replace(/\s*[(（]网页版[)）]$/, '').toLowerCase();
+                if (!/你(?!们)|您|\byou(?:r)?\b/i.test(ending) && !(name && ending.toLowerCase().includes(name))) continue;
+                speak(peer, false, true);
+                break;
+              }
+              if (inFlight.size) continue;
+            }
+            last.relayEnd = stopped.size ? 'failed' : !relayEnabled ? 'off' : capped ? 'limit' : 'quiet';
+            this.emitUpdate(run);
+            break;
+          }
+        } else if (dialogue) {
+          const size = uniqueActors.length;
+          for (let i = 0; !aborter.signal.aborted; i++) {
+            const actor = uniqueActors[i % size];
+            const other = uniqueActors[(i+1) % size];
+            if (i >= size && actor.id===desktopId && !groupDesktop) break;
+            if (i >= size) {
+              if (!relayEnabled || (autoRelayMaxRounds !== -1 && relayRound >= autoRelayMaxRounds)) break;
+              relayRound++;
+              await waitAbortable(600);
+              if (aborter.signal.aborted) break;
+            }
+            const tag = i < size ? (ordered ? '轮流发言 · 第 ' : '双人互聊 · 第 ') + (i+1) + ' 位' : '互聊接力 · 第 ' + relayRound + ' 轮';
+            const body = ordered ? [
+              content,
+              exchanged.length && '【本轮已完成的发言，仅作背景】\n' + exchanged.slice(-8).join('\n'),
+              '轮流发言。只以自己的身份说一句，接着上一位的内容，不代替他人发言。',
+              relayEnabled && (autoRelayMaxRounds < 0 || relayRound < autoRelayMaxRounds)
+                ? '需要继续时请点名 @' + other.shortName + '，自然结束时不点名。' : '',
+            ].filter(Boolean).join('\n\n') : exchanged.length ? [content, '【本轮成员发言，仅作对话背景】', ...exchanged.slice(-5), '请以自己的身份直接回应上一位成员。'].join('\n\n') : content;
+            const answer = await dispatchOneActor(actor, body, tag, i < size ? 0 : relayRound);
+            if (!answer.ok || !answer.content.trim()) break;
+            exchanged.push('【' + actor.shortName + '】' + answer.content.slice(0,2400));
+            if (i >= size && !this.extractMentionedActorIds(answer.content,actor.id,providers).includes(other.id)) break;
+          }
+        } else {
+          for (const actor of uniqueActors) scheduleActor(actor, contentWithAttachments, undefined, 0);
         }
 
         // Wait until every scheduled reply & downstream relay finishes (or is individually cancelled)
@@ -2012,60 +2199,6 @@ ${promptBody}${editHint}`;
     return autoSkipNodes.length;
   }
 
-  private renderTemplate(
-    template: string,
-    vars: {
-      run: WorkflowRun;
-      repoContext: string;
-      gitSummary: string;
-      providerName?: string;
-      previousOutput?: string;
-      humanFeedback?: string;
-      round?: number;
-      maxRounds?: number;
-      reviewFeedback?: string;
-      /** how {{outputs.x}} is rendered; callers that do not pass it keep full outputs */
-      outputMode?: HandoffMode;
-    },
-  ): string {
-    let text = template;
-
-    // Optional conditional block {{#humanFeedback}}...{{/humanFeedback}}
-    text = text.replace(
-      /\{\{#humanFeedback\}\}([\s\S]*?)\{\{\/humanFeedback\}\}/g,
-      (_, inner: string) => (vars.humanFeedback ? inner : ''),
-    );
-
-    text = text
-      .replaceAll('{{requirement}}', vars.run.requirement)
-      .replaceAll('{{repoPath}}', vars.run.repoPath)
-      .replaceAll('{{branchName}}', vars.run.branchName)
-      .replaceAll('{{repoContext}}', vars.repoContext)
-      .replaceAll('{{gitSummary}}', vars.gitSummary)
-      .replaceAll('{{providerName}}', vars.providerName || '当前模型')
-      .replaceAll('{{previousOutput}}', vars.previousOutput || '（暂无前序阶段产出）')
-      .replaceAll('{{checkCommand}}', vars.run.checkCommand)
-      .replaceAll('{{deployCommand}}', vars.run.deployCommand)
-      .replaceAll('{{humanFeedback}}', vars.humanFeedback || '')
-      .replaceAll('{{round}}', String(vars.round ?? 1))
-      .replaceAll('{{maxRounds}}', String(vars.maxRounds ?? 2))
-      .replaceAll('{{reviewFeedback}}', vars.reviewFeedback || '');
-
-    // Replace {{outputs.<nodeId>}}
-    const refOutput = (refId: string, mode: HandoffMode) => {
-      const out = vars.run.nodes[refId]?.output;
-      return out ? handoffView(out, mode) || '（该节点设置为不传前序产出）' : '（前置节点暂无输出）';
-    };
-    text = text.replace(/\{\{outputs\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) =>
-      refOutput(refId, vars.outputMode ?? 'full'),
-    );
-    // explicit forms, independent of the node's setting
-    text = text.replace(/\{\{summary\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) => refOutput(refId, 'summary'));
-    text = text.replace(/\{\{full\.([a-zA-Z0-9_-]+)\}\}/g, (_, refId: string) => refOutput(refId, 'full'));
-
-    return text;
-  }
-
   private findProvider(providers: ProviderConfig[], providerId: string): ProviderConfig {
     return (
       providers.find((p) => p.id === providerId) ||
@@ -2132,7 +2265,7 @@ ${promptBody}${editHint}`;
       stageTitle: node.title,
       content: '',
       logs: [],
-      wakePrompt: isManualAgent && actor
+      wakePrompt: isManualAgent && actor && !isWebMember(actor.id)
         ? agentHub.buildWakePrompt(actor.id)
         : undefined,
       status: 'streaming',
@@ -2329,7 +2462,7 @@ ${promptBody}${editHint}`;
       .join('\n\n---\n\n');
 
     const materialsContext = this.buildMaterialsContext(run, actor.id);
-    const renderedPrompt = this.renderTemplate(node.promptTemplate || '{{requirement}}\n\n【前序产出】\n{{previousOutput}}', {
+    const renderedPrompt = renderTemplate(node.promptTemplate || defaultModelPrompt, {
       run,
       repoContext,
       gitSummary,
@@ -2712,7 +2845,7 @@ ${promptBody}${editHint}`;
       return;
     }
 
-    const renderedCmd = this.renderTemplate(node.shellCommand || 'echo ok', {
+    const renderedCmd = renderTemplate(node.shellCommand || 'echo ok', {
       run,
       repoContext: '',
       gitSummary: '',
@@ -2760,7 +2893,7 @@ ${promptBody}${editHint}`;
         collectGitSummary(run.repoPath),
       ]);
 
-      const prompt = this.renderTemplate(node.promptTemplate || '', {
+      const prompt = renderTemplate(node.promptTemplate || '', {
         run,
         repoContext,
         gitSummary,
@@ -2842,7 +2975,7 @@ ${promptBody}${editHint}`;
         `第 ${round} 轮审查要求修改，正在通知 ${fixer.shortName} 自动修复...`,
       );
 
-      const fixPrompt = this.renderTemplate(node.fixPromptTemplate || '', {
+      const fixPrompt = renderTemplate(node.fixPromptTemplate || '', {
         run,
         repoContext,
         gitSummary,
@@ -2967,8 +3100,7 @@ ${promptBody}${editHint}`;
   ): Promise<void> {
     const state = run.nodes[node.id];
     const previousOutput = this.getUpstreamOutput(run, node);
-    const defaultTpl = `你是多模型汇总与投票裁判（当前模型：{{providerName}}）。请对比上游各路模型的输出，按「共识点 / 分歧点 / 评分对比表 / 最终采纳结论」给出客观清晰的综合结论。\n\n【用户需求】\n{{requirement}}\n\n【上游各路方案】\n{{previousOutput}}`;
-    const prompt = this.renderTemplate(node.promptTemplate || defaultTpl, {
+    const prompt = renderTemplate(node.promptTemplate || defaultConsensusPrompt, {
       run,
       repoContext: '',
       gitSummary: '',
@@ -3112,7 +3244,7 @@ ${promptBody}${editHint}`;
     }
 
     const previousOutput = this.getUpstreamOutput(run, node);
-    const body = this.renderTemplate(node.promptTemplate?.trim() || '{{previousOutput}}', {
+    const body = renderTemplate(node.promptTemplate?.trim() || '{{previousOutput}}', {
       run,
       repoContext: '',
       gitSummary: '',
@@ -3148,7 +3280,7 @@ ${promptBody}${editHint}`;
 
     const previousOutput = this.getUpstreamOutput(run, node);
     const renderedBody = node.httpBody?.trim()
-      ? this.renderTemplate(node.httpBody, { run, repoContext: '', gitSummary: '', previousOutput })
+      ? renderTemplate(node.httpBody, { run, repoContext: '', gitSummary: '', previousOutput })
       : JSON.stringify({ requirement: run.requirement, output: previousOutput.slice(0, 4000) });
 
     state.commandPreview = `${method} ${url}`;

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Rinne Relay · 豆包网页版",
+  "version": "0.1.0",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*", "https://www.doubao.com/*"],
+  "action": { "default_popup": "popup.html", "default_title": "豆包 · 连接聊天室" },
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [{ "matches": ["https://www.doubao.com/*"], "js": ["verification.js", "content.js"] }]
+}

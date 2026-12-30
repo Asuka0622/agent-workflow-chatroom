@@ -1,9 +1,10 @@
+import { routeState } from '../workflowRoutes';
+import { MODEL_NODE_KINDS, ThinkingOrb, routeAppearance, runEdgeTypes } from './RunMotion';
 import React, { useMemo } from 'react';
 import {
   Background,
   Controls,
   Handle,
-  MarkerType,
   MiniMap,
   Position,
   ReactFlow,
@@ -65,7 +66,7 @@ const StepNode: React.FC<NodeProps<Node<StepNodeData>>> = ({ data }) => {
   const statusMeta = (() => {
     switch (status) {
       case 'running':
-        return { icon: <Loader2 size={13} className="spin" />, text: state?.round ? `第${state.round}轮运行中` : '运行中' };
+        return { icon: MODEL_NODE_KINDS.has(config.kind) ? <ThinkingOrb size={19} /> : <Loader2 size={13} className="spin" />, text: state?.round ? `第${state.round}轮运行中` : '运行中' };
       case 'waiting_approval':
         return { icon: <Hand size={13} />, text: '待你拍板' };
       case 'completed':
@@ -250,31 +251,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   const edges = useMemo<Edge[]>(() => {
     return workflow.edges.map((e) => {
-      const srcStatus = run?.nodes[e.source]?.status;
-      const dstStatus = run?.nodes[e.target]?.status;
-      const active =
-        dstStatus === 'running' ||
-        dstStatus === 'waiting_approval' ||
-        (srcStatus === 'completed' && dstStatus === 'completed');
-
-      const stroke =
-        dstStatus === 'running'
-          ? '#2563eb'
-          : dstStatus === 'waiting_approval'
-            ? '#d97706'
-            : srcStatus === 'completed' && dstStatus === 'completed'
-              ? '#16a34a'
-              : '#94a3b8';
-
       return {
         id: e.id,
         source: e.source,
         target: e.target,
         sourceHandle: e.sourceHandle,
         targetHandle: e.targetHandle,
-        type: 'smoothstep',
+        ...routeAppearance(e, routeState(run, e), false),
         label: e.label,
-        animated: dstStatus === 'running' || dstStatus === 'waiting_approval',
         labelStyle: {
           fontSize: 11.5,
           fontWeight: 600,
@@ -283,16 +267,6 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         labelBgStyle: {
           fill: '#ffffff',
           fillOpacity: 0.92,
-        },
-        style: {
-          stroke,
-          strokeWidth: active ? 2.2 : 1.5,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: 16,
-          height: 16,
         },
       };
     });
@@ -304,6 +278,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={runEdgeTypes}
         fitView
         fitViewOptions={{ padding: 0.08 }}
         minZoom={0.35}

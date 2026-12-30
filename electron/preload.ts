@@ -27,4 +27,15 @@ contextBridge.exposeInMainWorld('desktopApi', {
       return () => ipcRenderer.removeListener('browser:reveal', h);
     },
   },
+  // Skydive floating voice command bar
+  skydive: {
+    openVoiceBar: (): Promise<boolean> => ipcRenderer.invoke('skydive:toggle-bar'),
+    hideVoiceBar: (): Promise<boolean> => ipcRenderer.invoke('skydive:hide-bar'),
+    resizeVoiceBar: (height: number): Promise<boolean> => ipcRenderer.invoke('skydive:resize-bar', height),
+    onSummon: (cb: () => void) => {
+      const h = () => cb();
+      ipcRenderer.on('skydive:summon', h);
+      return () => ipcRenderer.removeListener('skydive:summon', h);
+    },
+  },
 });

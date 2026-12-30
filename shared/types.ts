@@ -88,6 +88,7 @@ export interface ProviderHealth {
   id: string;
   command: string;
   installed: boolean;
+  lookupFailed?: boolean;
   resolvedPath?: string;
   version?: string;
   checkedAt: string;
@@ -345,6 +346,8 @@ export interface MemberUsageRecord {
 }
 
 export interface ChatMessage {
+  publicRecipientIds?: string[];
+  relayEnd?: 'off' | 'limit' | 'quiet' | 'failed';
   id: string;
   role: 'user' | 'assistant' | 'system';
   senderId: string;
@@ -353,6 +356,7 @@ export interface ChatMessage {
   accentColor: string;
   stageId?: string;
   stageTitle?: string;
+  waitingMember?: string;
   content: string;
   attachments?: ChatAttachment[];
   logs: string[];
@@ -425,7 +429,20 @@ export interface CreateRunPayload {
   deployCommand?: string;
 }
 
+export interface DesktopStatus {
+  catalog?: Partial<Record<'chat'|'work',{models:string[];at:number}>>;
+  mode?: 'work'|'chat';
+  currentModel?: string;
+  models?: string[];
+  desktop: 'current' | 'other' | 'unknown';
+  editor: 'work' | 'chat' | 'draft' | 'none' | 'minimized' | 'foreground' | 'closed';
+  error?: string;
+}
+
 export interface ChatSendPayload {
+  desktopModel?: string;
+  desktopOtherOnly?: boolean;
+  desktopMode?: 'work'|'chat'|'group';
   content: string;
   attachments?: ChatAttachment[];
   targetProviderIds?: string[];
@@ -437,6 +454,8 @@ export interface ChatSendPayload {
   repoPath?: string;
   /** Max AI-to-AI @mention auto-relay rounds: 0 = off, >0 = N rounds, -1 = unlimited */
   autoRelayMaxRounds?: number;
+  publicFollowUp?: boolean;
+  conversationMode?: 'auto' | 'ordered' | 'free';
   /**
    * Edit mode: members may change files. Subscription CLIs work in their own git worktree per reply;
    * external agents write the workspace directly. Off = members are asked not to change files.

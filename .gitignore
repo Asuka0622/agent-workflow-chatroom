@@ -18,3 +18,9 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 *.tmp
+
+# Downloaded and verified by npm run model:setup
+/public/models/prompt-qwen/model.gguf
+
+# Compiled desktop relay
+/bin/DoubaoRelay*.exe
