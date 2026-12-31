@@ -18,14 +18,15 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
+    // Preserve the browser-facing authority so local API requests are same-origin.
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:4310',
-        changeOrigin: true,
+        changeOrigin: false,
       },
       '/mcp': {
         target: 'http://127.0.0.1:4310',
-        changeOrigin: true,
+        changeOrigin: false,
       },
     },
   },

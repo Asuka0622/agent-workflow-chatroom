@@ -2,6 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { InvalidRunSnapshot, readRunSnapshot, writeRunSnapshot } from './runSnapshot.js';
+import { changeDocument, loadOrCreate, readDocument } from './configDocument.js';
+import { asAgents, asTemplates, asUsage, asWorkbench } from './configShapes.js';
+import { assertWorkflow } from './workflowSchema.js';
 import { assertSafeFileName } from './fileNames.js';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
@@ -58,15 +61,7 @@ function getPaths() {
 export function loadWorkflowTemplates(): WorkflowPresetTemplate[] {
   ensureDirs();
   const { workflowTemplatesFile } = getPaths();
-  let saved: WorkflowPresetTemplate[] = [];
-  if (fs.existsSync(workflowTemplatesFile)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(workflowTemplatesFile, 'utf8')) as WorkflowPresetTemplate[];
-      if (Array.isArray(parsed)) saved = parsed;
-    } catch {
-      saved = [];
-    }
-  }
+  const saved = loadOrCreate(workflowTemplatesFile, asTemplates, () => structuredClone(BUILTIN_WORKFLOW_TEMPLATES));
 
   // Merge built-ins (preserve any user edits to built-in model assignments if saved, add missing built-ins)
   const byId = new Map(saved.map((t) => [t.id, t]));
@@ -87,46 +82,22 @@ export function loadWorkflowTemplates(): WorkflowPresetTemplate[] {
   for (const custom of byId.values()) {
     merged.push({ ...custom, category: custom.category || 'custom' });
   }
-  if (!fs.existsSync(workflowTemplatesFile)) {
-    saveWorkflowTemplates(merged);
-  }
   return merged;
 }
 
 export function saveWorkflowTemplates(templates: WorkflowPresetTemplate[]): void {
   ensureDirs();
-  fs.writeFileSync(
-    getPaths().workflowTemplatesFile,
-    JSON.stringify(templates, null, 2),
-    'utf8',
-  );
+  changeDocument(getPaths().workflowTemplatesFile, asTemplates, () => templates);
 }
 
 export function loadWorkbench(): WorkbenchConfig {
   ensureDirs();
-  const { workbenchFile } = getPaths();
-  if (!fs.existsSync(workbenchFile)) {
-    const fresh = structuredClone(DEFAULT_WORKBENCH);
-    saveWorkbench(fresh);
-    return fresh;
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(workbenchFile, 'utf8')) as Partial<WorkbenchConfig>;
-    return {
-      skills: Array.isArray(parsed.skills) ? parsed.skills : structuredClone(DEFAULT_WORKBENCH.skills),
-      plugins: Array.isArray(parsed.plugins) ? parsed.plugins : structuredClone(DEFAULT_WORKBENCH.plugins),
-      knowledge: Array.isArray(parsed.knowledge) ? parsed.knowledge : structuredClone(DEFAULT_WORKBENCH.knowledge),
-      templates: Array.isArray(parsed.templates) ? parsed.templates : structuredClone(DEFAULT_WORKBENCH.templates),
-      schedules: Array.isArray(parsed.schedules) ? parsed.schedules : structuredClone(DEFAULT_WORKBENCH.schedules),
-    };
-  } catch {
-    return structuredClone(DEFAULT_WORKBENCH);
-  }
+  return loadOrCreate(getPaths().workbenchFile, asWorkbench, () => structuredClone(DEFAULT_WORKBENCH));
 }
 
 export function saveWorkbench(config: WorkbenchConfig): void {
   ensureDirs();
-  fs.writeFileSync(getPaths().workbenchFile, JSON.stringify(config, null, 2), 'utf8');
+  changeDocument(getPaths().workbenchFile, asWorkbench, () => config);
 }
 
 export function workbenchSnapshot(workbench = loadWorkbench()): WorkbenchSnapshot {
@@ -135,87 +106,74 @@ export function workbenchSnapshot(workbench = loadWorkbench()): WorkbenchSnapsho
 }
 
 export function updateWorkbench(update: (current: WorkbenchConfig) => WorkbenchConfig): WorkbenchConfig {
-  const current = loadWorkbench();
-  const next = update(current);
-  if (next !== current) saveWorkbench(next);
-  return next;
+  ensureDirs();
+  return changeDocument(getPaths().workbenchFile, asWorkbench, current => update(current ?? structuredClone(DEFAULT_WORKBENCH)));
 }
 
 export function loadSavedAgents(): ConnectedAgent[] {
   ensureDirs();
-  const { agentsFile } = getPaths();
-  if (!fs.existsSync(agentsFile)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(agentsFile, 'utf8')) as ConnectedAgent[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return readDocument(getPaths().agentsFile, asAgents) ?? [];
 }
 
 export function saveAgentsList(agents: ConnectedAgent[]): void {
   ensureDirs();
-  fs.writeFileSync(getPaths().agentsFile, JSON.stringify(agents, null, 2), 'utf8');
+  changeDocument(getPaths().agentsFile, asAgents, () => agents);
 }
 
 export function loadMemberUsage(): Record<string, MemberUsageRecord> {
   ensureDirs();
-  const { usageFile } = getPaths();
-  if (fs.existsSync(usageFile)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(usageFile, 'utf8')) as Record<
-        string,
-        MemberUsageRecord
-      >;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
-      }
-    } catch {
-      // fall through to rebuild
-    }
-  }
+  return loadOrCreate(getPaths().usageFile, asUsage, backfillUsage);
+}
 
+function backfillUsage(): Record<string, MemberUsageRecord> {
   // First-time backfill from existing saved runs so current members show historical estimates right away
-  const backfilled: Record<string, MemberUsageRecord> = {};
-  try {
-    for (const run of listRuns()) {
-      for (const msg of run.messages || []) {
-        if (msg.role !== 'assistant' || msg.status !== 'done' || !msg.senderId) continue;
-        const outTok = msg.usage?.outputTokens ?? estimateTextTokens(msg.content || '');
-        const inTok = msg.usage?.inputTokens ?? Math.max(60, Math.round(outTok * 1.4));
-        const total = msg.usage?.totalTokens ?? inTok + outTok;
-        const isEst = msg.usage ? Boolean(msg.usage.estimated) : true;
-        const cur = backfilled[msg.senderId] || {
-          memberId: msg.senderId,
-          calls: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          exactTokens: 0,
-          estimatedTokens: 0,
-        };
-        cur.calls += 1;
-        cur.inputTokens += inTok;
-        cur.outputTokens += outTok;
-        cur.totalTokens += total;
-        if (isEst) cur.estimatedTokens += total;
-        else cur.exactTokens += total;
-        if (!cur.lastUsedAt || (msg.createdAt && msg.createdAt > cur.lastUsedAt)) {
-          cur.lastUsedAt = msg.createdAt;
-        }
-        backfilled[msg.senderId] = cur;
+  const backfilled: Record<string, MemberUsageRecord> = Object.create(null);
+  for (const run of listRuns()) {
+    for (const msg of run.messages || []) {
+      if (msg.role !== 'assistant' || msg.status !== 'done' || !msg.senderId) continue;
+      const outTok = msg.usage?.outputTokens ?? estimateTextTokens(msg.content || '');
+      const inTok = msg.usage?.inputTokens ?? Math.max(60, Math.round(outTok * 1.4));
+      const total = msg.usage?.totalTokens ?? inTok + outTok;
+      const isEst = msg.usage ? Boolean(msg.usage.estimated) : true;
+      const cur = backfilled[msg.senderId] || {
+        memberId: msg.senderId,
+        calls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        exactTokens: 0,
+        estimatedTokens: 0,
+      };
+      cur.calls += 1;
+      cur.inputTokens += inTok;
+      cur.outputTokens += outTok;
+      cur.totalTokens += total;
+      if (isEst) cur.estimatedTokens += total;
+      else cur.exactTokens += total;
+      if (!cur.lastUsedAt || (msg.createdAt && msg.createdAt > cur.lastUsedAt)) {
+        cur.lastUsedAt = msg.createdAt;
       }
+      backfilled[msg.senderId] = cur;
     }
-  } catch {
-    // ignore backfill errors
   }
-  saveMemberUsage(backfilled);
   return backfilled;
 }
 
 export function saveMemberUsage(map: Record<string, MemberUsageRecord>): void {
   ensureDirs();
-  fs.writeFileSync(getPaths().usageFile, JSON.stringify(map, null, 2), 'utf8');
+  changeDocument(getPaths().usageFile, asUsage, () => map);
+}
+
+/** Local and desktop server writers must not overwrite each other's ledger increments.
+ * A contending process sees 409 rather than silently losing a committed update. */
+function editUsage(id: string, edit: (all: Record<string, MemberUsageRecord>) => MemberUsageRecord): MemberUsageRecord {
+  ensureDirs();
+  const updated = changeDocument(getPaths().usageFile, asUsage, previous => {
+    const all = Object.assign(Object.create(null), previous ?? backfillUsage());
+    all[id] = edit(all);
+    return all;
+  });
+  return updated[id];
 }
 
 /**
@@ -239,123 +197,121 @@ export function syncSubscriptionQuota(memberId: string, quota: Partial<MemberQuo
 }
 
 export function recordMemberUsage(memberId: string, usage: TokenUsage): MemberUsageRecord {
-  const all = loadMemberUsage();
-  const cur = all[memberId] || {
-    memberId,
-    calls: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    exactTokens: 0,
-    estimatedTokens: 0,
-  };
-  cur.calls += 1;
-  cur.inputTokens += Math.max(0, Math.round(usage.inputTokens || 0));
-  cur.outputTokens += Math.max(0, Math.round(usage.outputTokens || 0));
-  const total = Math.max(0, Math.round(usage.totalTokens || 0));
-  cur.totalTokens += total;
-  if (usage.estimated) cur.estimatedTokens += total;
-  else cur.exactTokens += total;
-  if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
-    cur.totalCostUsd = Number(((cur.totalCostUsd || 0) + usage.costUsd).toFixed(6));
-  }
-  if (usage.model) {
-    cur.byModel ??= {};
-    const m = (cur.byModel[usage.model] ??= { calls: 0, totalTokens: 0 });
-    m.calls += 1;
-    m.totalTokens += total;
+  return editUsage(memberId, (all) => {
+    const cur = all[memberId] || {
+      memberId,
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      exactTokens: 0,
+      estimatedTokens: 0,
+    };
+    cur.calls += 1;
+    cur.inputTokens += Math.max(0, Math.round(usage.inputTokens || 0));
+    cur.outputTokens += Math.max(0, Math.round(usage.outputTokens || 0));
+    const total = Math.max(0, Math.round(usage.totalTokens || 0));
+    cur.totalTokens += total;
+    if (usage.estimated) cur.estimatedTokens += total;
+    else cur.exactTokens += total;
     if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
-      m.costUsd = Number(((m.costUsd || 0) + usage.costUsd).toFixed(6));
+      cur.totalCostUsd = Number(((cur.totalCostUsd || 0) + usage.costUsd).toFixed(6));
     }
-  }
-  if (cur.quota && typeof cur.quota.creditRemaining === 'number' && Number.isFinite(cur.quota.creditRemaining)) {
-    const deduct =
-      typeof usage.creditsUsed === 'number' && Number.isFinite(usage.creditsUsed) && usage.creditsUsed > 0
-        ? usage.creditsUsed
-        : typeof cur.quota.creditPerCall === 'number' && Number.isFinite(cur.quota.creditPerCall) && cur.quota.creditPerCall > 0
-          ? cur.quota.creditPerCall
-          : 0;
-    if (deduct > 0) {
-      cur.quota.creditRemaining = Math.max(0, Number((cur.quota.creditRemaining - deduct).toFixed(2)));
-      cur.quota.updatedAt = new Date().toISOString();
+    if (usage.model) {
+      const byModel: NonNullable<MemberUsageRecord['byModel']> = Object.assign(Object.create(null), cur.byModel);
+      cur.byModel = byModel;
+      const m = (byModel[usage.model] ??= { calls: 0, totalTokens: 0 });
+      m.calls += 1;
+      m.totalTokens += total;
+      if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
+        m.costUsd = Number(((m.costUsd || 0) + usage.costUsd).toFixed(6));
+      }
     }
-  }
-  cur.lastUsedAt = new Date().toISOString();
-  all[memberId] = cur;
-  saveMemberUsage(all);
-  return cur;
+    if (cur.quota && typeof cur.quota.creditRemaining === 'number' && Number.isFinite(cur.quota.creditRemaining)) {
+      const deduct =
+        typeof usage.creditsUsed === 'number' && Number.isFinite(usage.creditsUsed) && usage.creditsUsed > 0
+          ? usage.creditsUsed
+          : typeof cur.quota.creditPerCall === 'number' && Number.isFinite(cur.quota.creditPerCall) && cur.quota.creditPerCall > 0
+            ? cur.quota.creditPerCall
+            : 0;
+      if (deduct > 0) {
+        cur.quota.creditRemaining = Math.max(0, Number((cur.quota.creditRemaining - deduct).toFixed(2)));
+        cur.quota.updatedAt = new Date().toISOString();
+      }
+    }
+    cur.lastUsedAt = new Date().toISOString();
+    return cur;
+  });
 }
 
 export function updateMemberQuota(
   memberId: string,
   quotaPatch: Partial<MemberQuotaConfig>,
 ): MemberUsageRecord {
-  const all = loadMemberUsage();
-  const cur = all[memberId] || {
-    memberId,
-    calls: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    exactTokens: 0,
-    estimatedTokens: 0,
-  };
-  const nextQuota: MemberQuotaConfig = {
-    ...(cur.quota || {}),
-    ...quotaPatch,
-    updatedAt: new Date().toISOString(),
-  };
-  if (nextQuota.tokenLimit !== undefined && (!Number.isFinite(nextQuota.tokenLimit) || nextQuota.tokenLimit <= 0)) {
-    delete nextQuota.tokenLimit;
-  }
-  if (nextQuota.callLimit !== undefined && (!Number.isFinite(nextQuota.callLimit) || nextQuota.callLimit <= 0)) {
-    delete nextQuota.callLimit;
-  }
-  if (nextQuota.usedPercent !== undefined) {
-    if (!Number.isFinite(nextQuota.usedPercent) || nextQuota.usedPercent < 0) {
-      delete nextQuota.usedPercent;
-    } else {
-      nextQuota.usedPercent = Math.min(100, Math.max(0, Number(nextQuota.usedPercent.toFixed(1))));
+  return editUsage(memberId, (all) => {
+    const cur = all[memberId] || {
+      memberId,
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      exactTokens: 0,
+      estimatedTokens: 0,
+    };
+    const nextQuota: MemberQuotaConfig = {
+      ...(cur.quota || {}),
+      ...quotaPatch,
+      updatedAt: new Date().toISOString(),
+    };
+    if (nextQuota.tokenLimit !== undefined && (!Number.isFinite(nextQuota.tokenLimit) || nextQuota.tokenLimit <= 0)) {
+      delete nextQuota.tokenLimit;
     }
-  }
-  if (nextQuota.secondaryUsedPercent !== undefined) {
-    if (!Number.isFinite(nextQuota.secondaryUsedPercent) || nextQuota.secondaryUsedPercent < 0) {
-      delete nextQuota.secondaryUsedPercent;
-    } else {
-      nextQuota.secondaryUsedPercent = Math.min(100, Math.max(0, Number(nextQuota.secondaryUsedPercent.toFixed(1))));
+    if (nextQuota.callLimit !== undefined && (!Number.isFinite(nextQuota.callLimit) || nextQuota.callLimit <= 0)) {
+      delete nextQuota.callLimit;
     }
-  }
-  if (nextQuota.creditTotal !== undefined && (!Number.isFinite(nextQuota.creditTotal) || nextQuota.creditTotal <= 0)) {
-    delete nextQuota.creditTotal;
-  }
-  if (nextQuota.creditRemaining !== undefined && (!Number.isFinite(nextQuota.creditRemaining) || nextQuota.creditRemaining < 0)) {
-    delete nextQuota.creditRemaining;
-  }
-  if (nextQuota.creditPerCall !== undefined && (!Number.isFinite(nextQuota.creditPerCall) || nextQuota.creditPerCall <= 0)) {
-    delete nextQuota.creditPerCall;
-  }
-  cur.quota = nextQuota;
-  all[memberId] = cur;
-  saveMemberUsage(all);
-  return cur;
+    if (nextQuota.usedPercent !== undefined) {
+      if (!Number.isFinite(nextQuota.usedPercent) || nextQuota.usedPercent < 0) {
+        delete nextQuota.usedPercent;
+      } else {
+        nextQuota.usedPercent = Math.min(100, Math.max(0, Number(nextQuota.usedPercent.toFixed(1))));
+      }
+    }
+    if (nextQuota.secondaryUsedPercent !== undefined) {
+      if (!Number.isFinite(nextQuota.secondaryUsedPercent) || nextQuota.secondaryUsedPercent < 0) {
+        delete nextQuota.secondaryUsedPercent;
+      } else {
+        nextQuota.secondaryUsedPercent = Math.min(100, Math.max(0, Number(nextQuota.secondaryUsedPercent.toFixed(1))));
+      }
+    }
+    if (nextQuota.creditTotal !== undefined && (!Number.isFinite(nextQuota.creditTotal) || nextQuota.creditTotal <= 0)) {
+      delete nextQuota.creditTotal;
+    }
+    if (nextQuota.creditRemaining !== undefined && (!Number.isFinite(nextQuota.creditRemaining) || nextQuota.creditRemaining < 0)) {
+      delete nextQuota.creditRemaining;
+    }
+    if (nextQuota.creditPerCall !== undefined && (!Number.isFinite(nextQuota.creditPerCall) || nextQuota.creditPerCall <= 0)) {
+      delete nextQuota.creditPerCall;
+    }
+    cur.quota = nextQuota;
+    return cur;
+  });
 }
 
 export function resetMemberUsage(memberId: string): MemberUsageRecord {
-  const all = loadMemberUsage();
-  const prevQuota = all[memberId]?.quota;
-  const resetRec: MemberUsageRecord = {
-    memberId,
-    calls: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    exactTokens: 0,
-    estimatedTokens: 0,
-    quota: prevQuota,
-  };
-  all[memberId] = resetRec;
-  saveMemberUsage(all);
-  return resetRec;
+  return editUsage(memberId, (all) => {
+    const prevQuota = all[memberId]?.quota;
+    const resetRec: MemberUsageRecord = {
+      memberId,
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      exactTokens: 0,
+      estimatedTokens: 0,
+      quota: prevQuota,
+    };
+    return resetRec;
+  });
 }
 
 function ensureDirs(): void {
@@ -439,32 +395,12 @@ export async function updateProviders<T>(update: ProviderUpdate<T>): Promise<{ p
 
 export function loadWorkflow(): WorkflowDefinition {
   ensureDirs();
-  const { workflowFile } = getPaths();
-  if (!fs.existsSync(workflowFile)) {
-    saveWorkflow(DEFAULT_WORKFLOW);
-    return structuredClone(DEFAULT_WORKFLOW);
-  }
-  try {
-    const raw = fs.readFileSync(workflowFile, 'utf8');
-    const parsed = JSON.parse(raw) as WorkflowDefinition;
-    if (
-      parsed &&
-      Array.isArray(parsed.nodes) &&
-      parsed.nodes.length > 0
-    ) {
-      return parsed;
-    }
-  } catch {
-    // Fallback to defaults
-  }
-  const fresh = structuredClone(DEFAULT_WORKFLOW);
-  saveWorkflow(fresh);
-  return fresh;
+  return loadOrCreate(getPaths().workflowFile, assertWorkflow, () => structuredClone(DEFAULT_WORKFLOW));
 }
 
 export function saveWorkflow(workflow: WorkflowDefinition): void {
   ensureDirs();
-  fs.writeFileSync(getPaths().workflowFile, JSON.stringify(workflow, null, 2), 'utf8');
+  changeDocument(getPaths().workflowFile, assertWorkflow, () => workflow);
 }
 
 export function resetWorkflow(): WorkflowDefinition {

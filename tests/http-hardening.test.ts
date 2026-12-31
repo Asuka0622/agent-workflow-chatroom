@@ -28,6 +28,29 @@ describe('the server does not advertise itself and does not answer HTML for miss
     }
   });
 
+  test('real API and MCP responses default to private, and pages withhold referrers', async () => {
+    for (const p of ['/api/health', '/mcp', '/api/not-present']) {
+      const r = await fetch(base + p);
+      assert.equal(r.headers.get('cache-control'), 'no-store', p);
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff', p);
+      await r.arrayBuffer();
+    }
+    const page = await fetch(base + '/');
+    assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+    assert.notEqual(page.headers.get('cache-control'), 'no-store', 'assets retain static caching');
+    await page.arrayBuffer();
+  });
+
+  test('the UI origin can call a real read-only endpoint, unrelated pages cannot', async () => {
+    const inApp = await fetch(base + '/api/health', { headers: { Origin: base } });
+    assert.equal(inApp.status, 200);
+    assert.equal((await inApp.json()).port, srv.port, 'reports the actual listening port, not a requested zero');
+    const outside = await fetch(base + '/api/health', { headers: { Origin: 'https://other.example' } });
+    assert.equal(outside.status, 403);
+    assert.equal(outside.headers.get('cache-control'), 'no-store');
+    await outside.arrayBuffer();
+  });
+
   test('a missing static file is a 404, not the SPA shell', async () => {
     for (const p of ['/assets/missing.js', '/assets/missing.css', '/missing.json', '/favicon.ico', '/x.woff2', '/a.map']) {
       const r = await fetch(`${base}${p}`);

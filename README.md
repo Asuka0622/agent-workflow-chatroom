@@ -52,12 +52,11 @@ Windows 也可以双击 `start.bat`，Linux 可运行 `./start.sh`。首次启�
 
 ```sh
 npm ci
-npm run typecheck
-npm run build
-npm run test:shipping
-npm test
+npm run verify
 npm start
 ```
+
+只跑离线回归用 `npm test`；只复测运费校验用 `npm run test:shipping`。完整验证另外执行类型检查、构建和生产 HTTP 冒烟，不代替 Windows 桌面或真实模型验收。
 
 用 `npm run start:fast -- --status` 检查版本、依赖和构建状态，无需启动服务。开发时可用 `npm run dev`。Windows 桌面包使用 `npm run desktop:build`；没有本地模型时默认不下载，也可加 `-- --with-model` 验证并随包提供权重。详见[构建和发布说明](docs/RELEASE.md)。CodeBuddy 为可选依赖，安装和登录步骤见[使用指南](docs/USAGE.md)。
 

@@ -35,10 +35,5 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - name: Production HTTP and deferred chunks
-        run: node --test tests/frontendProduction.mjs
-      - run: npm test
-      - name: React and mocked extension tests
-        run: node --import tsx --test "tests/*.test.tsx" "tests/*.test.mjs"
+      - name: Type checks, all offline tests, build and production HTTP
+        run: npm run verify

@@ -1,7 +1,7 @@
-import { delay, node, reqNode, statusClock, tmpRoot, waitForRun } from './helpers.js';
+import { delay, node, reqNode, tmpRoot, waitForRun } from './helpers.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { WorkflowNodeConfig } from '../shared/types.js';
+import type { RunEvent, WorkflowNodeConfig, WorkflowRun } from '../shared/types.js';
 import { engine, WorkflowEngine } from '../server/engine.js';
 import { loadWorkflow, saveWorkflow } from '../server/store.js';
 
@@ -10,19 +10,40 @@ function start(nodes: WorkflowNodeConfig[], executionMode: 'mock' | 'real' = 'mo
   saveWorkflow({ ...loadWorkflow(), nodes, edges: [], maxParallelModels });
   const run = engine.createAndStartRun({ title: 't', requirement: 'test', repoPath: tmpRoot, executionMode, startWorkflow: true });
   const get = () => engine.getRun(run.id);
-  return { id: run.id, get, clock: statusClock(get) };
+  return { id: run.id, get };
 }
 
 const finished = (r: { status: string }) => r.status === 'completed' || r.status === 'failed';
 
+function eventIndex(run: WorkflowRun, nodeId: string, type: RunEvent['type']): number {
+  const index = run.events.findIndex(event => event.nodeId === nodeId && event.type === type);
+  assert.ok(index !== -1, `${nodeId}: missing ${type}`);
+  return index;
+}
+
+/** Observe every emitted transition, including short-lived running/queued states. */
+function observeModels(t: { after(fn: () => void): void }, runId: string, ids: string[]) {
+  let maxRunning = 0;
+  let sawQueued = false;
+  const topic = `run:${runId}`;
+  const onUpdate = (run: WorkflowRun) => {
+    const states = ids.map(id => run.nodes[id]?.status);
+    maxRunning = Math.max(maxRunning, states.filter(status => status === 'running').length);
+    sawQueued ||= states.includes('queued');
+  };
+  // start() schedules the first transition in a microtask. Subscribe before awaiting it.
+  engine.on(topic, onUpdate);
+  t.after(() => { engine.off(topic, onUpdate); });
+  return () => ({ maxRunning, sawQueued });
+}
+
 describe('workflow run snapshots', () => {
   test('approval, rerun and export use the saved graph after opening another template', async () => {
-    const { id, get, clock } = start([
+    const { id, get } = start([
       reqNode(),
       node('gate', 'human_gate', ['user_requirement']),
       delay('original_step', ['gate'], 1),
     ]);
-    clock.stop();
     await waitForRun(get, (r) => r.status === 'waiting_approval');
     saveWorkflow({ ...loadWorkflow(), id: 'other-template', nodes: [reqNode(), delay('other_step', ['user_requirement'], 1)] });
 
@@ -55,11 +76,10 @@ describe('workflow run snapshots', () => {
   });
 
   test('direct launch seeds the input node by kind instead of a hard-coded ID', async () => {
-    const { get, clock } = start([
+    const { get } = start([
       { ...reqNode(), id: 'imported_input' },
       delay('after_input', ['imported_input'], 1),
     ]);
-    clock.stop();
     const run = await waitForRun(get, finished);
     assert.equal(run.status, 'completed');
     assert.equal(run.nodes.imported_input.output, 'test');
@@ -67,16 +87,14 @@ describe('workflow run snapshots', () => {
   });
 
   test('a saved graph with cyclic dependencies reaches a failed state with an explanation', async () => {
-    const { get, clock } = start([reqNode(), delay('cycle_a', ['cycle_b'], 1), delay('cycle_b', ['cycle_a'], 1)]);
-    clock.stop();
+    const { get } = start([reqNode(), delay('cycle_a', ['cycle_b'], 1), delay('cycle_b', ['cycle_a'], 1)]);
     const run = await waitForRun(get, finished);
     assert.equal(run.status, 'failed');
     assert.match(run.events.at(-1)?.message || '', /依赖关系.*cycle_a.*cycle_b/);
   });
 
   test('restarting a running room replaces the graph after its old steps have stopped', async () => {
-    const { id, get, clock } = start([reqNode(), delay('old_step', ['user_requirement'], 10)]);
-    clock.stop();
+    const { id, get } = start([reqNode(), delay('old_step', ['user_requirement'], 10)]);
     await waitForRun(get, (r) => r.nodes.old_step.status === 'running');
     const workflow = { ...loadWorkflow(), nodes: [reqNode(), delay('new_step', ['user_requirement'], 1)] };
     await engine.sendChatMessage(id, { mode: 'workflow', content: 'new request', workflow });
@@ -89,7 +107,7 @@ describe('workflow run snapshots', () => {
 
 describe('event-driven scheduler', () => {
   test('a fast branch moves on without waiting for a slow sibling; joins wait for both', async () => {
-    const { get, clock } = start([
+    const { get } = start([
       reqNode(),
       delay('slow', ['user_requirement'], 4), // 800ms in mock mode
       delay('fast', ['user_requirement'], 1), // 200ms
@@ -97,15 +115,14 @@ describe('event-driven scheduler', () => {
       delay('join', ['slow', 'fast2'], 1),
     ]);
     const run = await waitForRun(get, finished);
-    clock.stop();
     assert.equal(run.status, 'completed');
-    assert.ok(clock.at('fast2', 'running')! < clock.at('slow', 'completed')!, 'fast2 started before slow finished');
-    assert.ok(clock.at('join', 'running')! >= clock.at('slow', 'completed')!, 'join waited for slow');
-    assert.ok(clock.at('join', 'running')! >= clock.at('fast2', 'completed')!, 'join waited for fast2');
+    assert.ok(eventIndex(run, 'fast2', 'node_started') < eventIndex(run, 'slow', 'node_completed'), 'fast2 started before slow finished');
+    assert.ok(eventIndex(run, 'join', 'node_started') > eventIndex(run, 'slow', 'node_completed'), 'join waited for slow');
+    assert.ok(eventIndex(run, 'join', 'node_started') > eventIndex(run, 'fast2', 'node_completed'), 'join waited for fast2');
   });
 
   test('an approval gate holds back only its own branch', async () => {
-    const { id, get, clock } = start([
+    const { id, get } = start([
       reqNode(),
       delay('slow', ['user_requirement'], 4),
       delay('after_slow', ['slow'], 1),
@@ -117,19 +134,18 @@ describe('event-driven scheduler', () => {
     // gate waits while the slow branch keeps going, all the way to after_slow
     let run = await waitForRun(get, (r) => r.nodes.after_slow.status === 'completed');
     assert.equal(run.nodes.gate.status, 'waiting_approval');
-    assert.ok(clock.at('gate', 'waiting_approval')! < clock.at('slow', 'completed')!, 'gate was waiting while slow ran');
+    assert.ok(eventIndex(run, 'gate', 'node_waiting') < eventIndex(run, 'slow', 'node_completed'), 'gate was waiting while slow ran');
     run = await waitForRun(get, (r) => r.status === 'waiting_approval');
     assert.equal(run.nodes.join.status, 'idle');
 
     engine.submitApproval(id, { decision: 'approved' });
     run = await waitForRun(get, finished);
-    clock.stop();
     assert.equal(run.status, 'completed');
     assert.equal(run.nodes.gate.decision, 'approved');
   });
 
   test('approving while another branch still runs starts the gate’s downstream right away', async () => {
-    const { id, get, clock } = start([
+    const { id, get } = start([
       reqNode(),
       delay('slow', ['user_requirement'], 5), // 1000ms
       node('gate', 'human_gate', ['user_requirement']),
@@ -140,9 +156,8 @@ describe('event-driven scheduler', () => {
     assert.equal(get()!.nodes.slow.status, 'running');
     engine.submitApproval(id, { decision: 'approved' });
     const run = await waitForRun(get, finished);
-    clock.stop();
     assert.equal(run.status, 'completed');
-    assert.ok(clock.at('after_gate', 'running')! < clock.at('slow', 'completed')!, 'after_gate did not wait for slow');
+    assert.ok(eventIndex(run, 'after_gate', 'node_started') < eventIndex(run, 'slow', 'node_completed'), 'after_gate did not wait for slow');
   });
 
   test('a failed node stops new starts; running nodes finish; the run fails', async () => {
@@ -199,20 +214,14 @@ describe('event-driven scheduler', () => {
 });
 
 describe('parallel-model cap and targeted approvals', () => {
-  test('no more model nodes run at once than the cap; the rest wait as queued', async () => {
+  test('no more model nodes run at once than the cap; the rest wait as queued', async t => {
     const models = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) =>
       node(id, 'llm', ['user_requirement'], { providerId: 'claude', promptTemplate: '{{requirement}}' }),
     );
-    const { get } = start([reqNode(), ...models, delay('join', models.map((m) => m.id), 1)], 'mock', 2);
-    let maxRunning = 0;
-    let sawQueued = false;
-    const sampler = setInterval(() => {
-      const nodes = Object.entries(get()?.nodes || {}).filter(([id]) => id.startsWith('m'));
-      maxRunning = Math.max(maxRunning, nodes.filter(([, s]) => s.status === 'running').length);
-      sawQueued ||= nodes.some(([, s]) => s.status === 'queued');
-    }, 10);
+    const { id, get } = start([reqNode(), ...models, delay('join', models.map((m) => m.id), 1)], 'mock', 2);
+    const observed = observeModels(t, id, models.map(model => model.id));
     const run = await waitForRun(get, finished, 30_000);
-    clearInterval(sampler);
+    const { maxRunning, sawQueued } = observed();
     assert.equal(run.status, 'completed');
     assert.equal(maxRunning, 2, `at most 2 at once (saw ${maxRunning})`);
     assert.ok(sawQueued, 'extra nodes showed as queued');
@@ -220,7 +229,7 @@ describe('parallel-model cap and targeted approvals', () => {
   });
 
   test('non-model nodes are not held back by the cap', async () => {
-    const { get, clock } = start(
+    const { get } = start(
       [
         reqNode(),
         node('m1', 'llm', ['user_requirement'], { providerId: 'claude' }),
@@ -230,7 +239,6 @@ describe('parallel-model cap and targeted approvals', () => {
       'mock',
       1,
     );
-    clock.stop();
     const run = await waitForRun(get, finished);
     assert.equal(run.status, 'completed');
     // Fast mock nodes can finish between samples. Assert the actual dispatch order instead.
@@ -268,20 +276,14 @@ describe('parallel-model cap and targeted approvals', () => {
 });
 
 describe('no parallel-model cap by default', () => {
-  test('without a setting, all ready model nodes start together', async () => {
+  test('without a setting, all ready model nodes start together', async t => {
     const models = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id) =>
       node(id, 'llm', ['user_requirement'], { providerId: 'claude', promptTemplate: '{{requirement}}' }),
     );
-    const { get } = start([reqNode(), ...models]);
-    let maxRunning = 0;
-    let sawQueued = false;
-    const sampler = setInterval(() => {
-      const nodes = Object.entries(get()?.nodes || {}).filter(([id]) => id.startsWith('n'));
-      maxRunning = Math.max(maxRunning, nodes.filter(([, s]) => s.status === 'running').length);
-      sawQueued ||= nodes.some(([, s]) => s.status === 'queued');
-    }, 5);
+    const { id, get } = start([reqNode(), ...models]);
+    const observed = observeModels(t, id, models.map(model => model.id));
     const run = await waitForRun(get, finished, 30_000);
-    clearInterval(sampler);
+    const { maxRunning, sawQueued } = observed();
     assert.equal(run.status, 'completed');
     assert.equal(maxRunning, 5, `all five ran at once (saw ${maxRunning})`);
     assert.ok(!sawQueued, 'nothing waited in a queue');

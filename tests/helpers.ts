@@ -86,23 +86,6 @@ export async function waitForRun(
   throw new Error(`timed out; run=${run?.status} nodes=${JSON.stringify(Object.fromEntries(Object.entries(run?.nodes || {}).map(([k, v]) => [k, v.status])))}`);
 }
 
-/** Records the first time each node reaches each status, in ms since `start()`. */
-export function statusClock(getRun: () => WorkflowRun | null) {
-  const t0 = Date.now();
-  const seen: Record<string, Record<string, number>> = {};
-  const timer = setInterval(() => {
-    const run = getRun();
-    for (const [id, st] of Object.entries(run?.nodes || {})) {
-      seen[id] ??= {};
-      seen[id][st.status] ??= Date.now() - t0;
-    }
-  }, 20);
-  return {
-    at: (id: string, status: string) => seen[id]?.[status],
-    stop: () => clearInterval(timer),
-  };
-}
-
 /** A fresh git repo with one commit and `src/app.txt`. */
 export function makeRepo(name = 'repo'): string {
   const dir = path.join(tmpRoot, name);

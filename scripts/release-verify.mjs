@@ -170,9 +170,12 @@ async function buildCandidate(root, expectedCommit) {
   }
   const options = { cwd: root, env };
   await runNpm(['ci'], options);
+  await runNpm(['run', 'typecheck'], options);
+  await runNpm(['test'], options);
   assertClean(root, ['node_modules/']);
   assertAbsent(root, ['dist', 'dist-server', 'release', relayPath, modelPath]);
   await runNpm(['run', 'desktop:build'], options);
+  await runNpm(['run', 'test:production'], options);
   assertClean(root, sourceOutputs);
   assertAbsent(root, [modelPath, 'dist/models/prompt-qwen/model.gguf']);
   readSource(root, expectedCommit); // Reject a revision change during the build.

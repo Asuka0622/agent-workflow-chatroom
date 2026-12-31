@@ -11,6 +11,8 @@ import {checkClient,clientId,clientVerified} from './desktopClient.js';
 import { discoverDesktopApps } from './desktopApps.js';
 import { desktopBlock } from '../shared/desktopBlock.js';
 import cors from 'cors';
+import { randomUUID } from 'node:crypto';
+import { localAuthority, localBrowserAllowed, serverFailureLog } from './localHttpPolicy.js';
 import {isDesktopMember} from '../shared/relayMember.js';
 import { desktopStatus, recoverDesktop } from './doubaoDesktop.js';
 import { mountDoubao } from './doubao.js';
@@ -112,7 +114,6 @@ import {
   resetWorkflow,
   updateProviders,
   saveUploadedFile,
-  saveWorkbench,
   saveWorkflow,
   saveWorkflowTemplates,
   updateWorkbench,
@@ -219,15 +220,26 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     if (name) allowedHosts.add(name);
   }
   app.use((req, res, next) => {
-    const raw = (req.headers.host || '').trim().toLowerCase();
-    const allowed = Boolean(raw) && [...allowedHosts].some((h) => raw === h || raw.startsWith(`${h}:`));
-    if (!allowed) {
-      res.status(403).json({ error: '仅允许通过本机回环地址（127.0.0.1 / localhost）访问' });
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const control = /^\/(?:api|mcp)(?:\/|$)/i.test(req.path);
+    if (control) res.setHeader('Cache-Control', 'no-store');
+    const authority = localAuthority(req.headers.host, allowedHosts);
+    if (!authority) {
+      res.status(403).json({ error: '本机服务不接受此 Host' });
+      return;
+    }
+    if (control && !localBrowserAllowed({
+      origin: req.get('Origin'), fetchSite: req.get('Sec-Fetch-Site'), authority,
+      protocol: req.protocol, path: req.path, method: req.method,
+    })) {
+      res.status(403).json({ error: '请从聊天室本身的页面访问本机接口' });
       return;
     }
     next();
   });
 
+  // Preserve existing allowed local static-resource CORS. API authority is already checked above.
   app.use(cors({ origin: /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/ }));
   app.use(express.json({ limit: '25mb' }));
 
@@ -318,11 +330,11 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', (req, res) => {
     res.json({
       ok: true,
       host,
-      port: options?.portHint ?? Number(process.env.PORT || 4310),
+      port: req.socket.localPort ?? options?.portHint ?? Number(process.env.PORT || 4310),
       cwd: process.cwd(),
       dataDir: process.env.AGENT_WORKFLOW_DATA_DIR || path.resolve(process.cwd(), 'data'),
       platform: process.platform,
@@ -397,7 +409,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.get('/api/browser/stream', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
     const onActivity = (activity: unknown) => res.write(`data: ${JSON.stringify({ activity })}\n\n`);
@@ -539,7 +551,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.get('/api/desktop/stream', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
     res.write(`data: ${JSON.stringify({ status: desktopPilotStatus(), skydive: getSkydiveRunState(), ollamaSetup: getOllamaSetupProgress() })}\n\n`);
@@ -746,7 +758,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     let ping: ReturnType<typeof setInterval> | undefined;
     if (streamWait) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
       res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders();
       res.write(': standby\n\n');
@@ -916,7 +928,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   /** Live: her state when a watched room changes or a daily task runs, plus a short notice line. */
   app.get('/api/assistant/stream', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
     const onState = () => res.write(`data: ${JSON.stringify({ view: assistantView() })}\n\n`);
@@ -964,7 +976,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.get('/api/agents/stream', (_req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
@@ -1193,7 +1205,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
     if (isStream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
       res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders();
@@ -1787,20 +1799,27 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       if (typeof revision !== 'string' || !revision) {
         return res.status(428).json({ error: '请先读取最新版工作台配置再保存。旧版客户端请刷新或更新。' });
       }
-      const snapshot = workbenchSnapshot();
-      if (revision !== snapshot.revision) {
+      // Compare and merge in the same write claim: another server can update this file.
+      let conflict = false;
+      const next = updateWorkbench((current) => {
+        if (workbenchSnapshot(current).revision !== revision) {
+          conflict = true;
+          return current;
+        }
+        return {
+          ...current,
+          skills: incoming.skills ?? current.skills,
+          plugins: incoming.plugins ?? current.plugins,
+          knowledge: incoming.knowledge ?? current.knowledge,
+          templates: incoming.templates ?? current.templates,
+          schedules: incoming.schedules ?? current.schedules,
+        };
+      });
+      const snapshot = workbenchSnapshot(next);
+      if (conflict) {
         return res.status(409).json({ ...snapshot, error: '工作台配置已更新，请根据最新状态重试。' });
       }
-      const current = snapshot.workbench;
-      const next: WorkbenchConfig = {
-        skills: Array.isArray(incoming.skills) ? incoming.skills : current.skills,
-        plugins: Array.isArray(incoming.plugins) ? incoming.plugins : current.plugins,
-        knowledge: Array.isArray(incoming.knowledge) ? incoming.knowledge : current.knowledge,
-        templates: Array.isArray(incoming.templates) ? incoming.templates : current.templates,
-        schedules: Array.isArray(incoming.schedules) ? incoming.schedules : current.schedules,
-      };
-      saveWorkbench(next);
-      res.json(workbenchSnapshot(next));
+      res.json(snapshot);
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
@@ -2900,7 +2919,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
 
@@ -2946,12 +2965,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   }
 
   // Last resort: anything that reaches here (async throws, body-parser failures) answers JSON and never
-  // leaks internal details; the real error only goes to the server log.
+  // leaks internal details; a safe incident ID correlates an unexpected failure with its route.
   app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     const status = errorStatus(err, 500);
-    if (status >= 500) console.error(`[rinne] ${req.method} ${req.originalUrl} 未处理错误:`, err);
-    if (res.headersSent) return;
-    res.status(status).json({ error: status >= 500 ? '服务器内部错误' : publicErrorMessage(err) });
+    const incident = status >= 500 ? randomUUID() : undefined;
+    if (incident) console.error(serverFailureLog(req.method, req.route?.path, status, incident));
+    if (res.headersSent) { res.destroy(); return; }
+    res.status(status).json({ error: incident ? '服务器内部错误' : publicErrorMessage(err), ...(incident && { incident }) });
   });
 
   return app;

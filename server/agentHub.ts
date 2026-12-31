@@ -21,6 +21,7 @@ import { normalizeTokenUsage } from './tokenEstimator.js';
 import { declaredCliModel, isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
 import { runProviderCli } from './cliRunner.js';
 import { loadSavedAgents, saveAgentsList } from './store.js';
+import { resolveMemberBridge } from './bridgePath.js';
 
 export function inferRelayName(raw?: {
   relay?: string;
@@ -144,8 +145,7 @@ export class AgentHub extends EventEmitter {
   }
 
   getAgentBridgeDir(agentId: string): string {
-    const safeId = agentId.replace(/[^a-zA-Z0-9._-]+/g, '_');
-    return path.join(this.getBridgeRootDir(), safeId);
+    return resolveMemberBridge(this.getBridgeRootDir(), agentId);
   }
 
   private ensureAgentBridgeDirs(agentId: string): {
@@ -307,7 +307,10 @@ export class AgentHub extends EventEmitter {
     for (const [agentId, entry] of this.agents.entries()) {
       if (entry.pendingDispatches.size === 0) continue;
       anyActive = true;
-      const { repliesDir, doneDir } = this.ensureAgentBridgeDirs(agentId);
+      let dirs: ReturnType<AgentHub['ensureAgentBridgeDirs']>;
+      try { dirs = this.ensureAgentBridgeDirs(agentId); }
+      catch { continue; } // Keep polling other members if this member's directory is unavailable.
+      const { repliesDir, doneDir } = dirs;
       const latestJson = path.join(repliesDir, 'latest.json');
       const hasLatest = fs.existsSync(latestJson);
 
@@ -388,8 +391,8 @@ export class AgentHub extends EventEmitter {
 
   private ensureHydrated(): void {
     if (this.hydrated) return;
-    this.hydrated = true;
     const saved = loadSavedAgents();
+    const restored = new Map<string, InternalAgent>();
     for (const item of saved) {
       if (!item?.id) continue;
       const { tasksDir } = this.ensureAgentBridgeDirs(item.id);
@@ -406,7 +409,7 @@ export class AgentHub extends EventEmitter {
         ? modelFromCliArgs(item.trigger.command, item.trigger.args || [])
         : undefined;
       const knownModel = pinned && isCodexSetupName(item.modelName || item.name) ? pinned : undefined;
-      this.agents.set(item.id, {
+      restored.set(item.id, {
         info: {
           ...item,
           ...(knownModel && { modelName: knownModel, name: formatDisplayName(knownModel, item.relayName) }),
@@ -420,6 +423,8 @@ export class AgentHub extends EventEmitter {
         pendingDispatches: new Map(),
       });
     }
+    this.agents = restored;
+    this.hydrated = true;
   }
 
   private wakeWaiters(agentId: string, reason: 'task' | 'stop' = 'task'): void {
@@ -595,6 +600,8 @@ export class AgentHub extends EventEmitter {
         id = `${stem}-${suffix}`;
       }
     }
+    // Confirm the folder before registering or changing a member in memory.
+    this.ensureAgentBridgeDirs(id);
     const now = new Date().toISOString();
     const existing = this.agents.get(id);
 
@@ -611,7 +618,6 @@ export class AgentHub extends EventEmitter {
       if (params.roomId) existing.info.roomId = params.roomId;
       existing.info.online = true;
       existing.info.lastSeenAt = now;
-      this.ensureAgentBridgeDirs(id);
       this.notify();
       return { agent: { ...existing.info }, isReconnect: true };
     }
@@ -636,7 +642,6 @@ export class AgentHub extends EventEmitter {
       info,
       pendingDispatches: new Map(),
     });
-    this.ensureAgentBridgeDirs(id);
     this.notify();
     return { agent: { ...info }, isReconnect: false };
   }
@@ -961,7 +966,9 @@ export class AgentHub extends EventEmitter {
         entry.info.busy = entry.pendingDispatches.size > 0;
         entry.info.activeTaskId = nextRemaining?.task.taskId;
         options?.signal?.removeEventListener('abort', onAbort);
-        this.notify();
+        // Timer/AbortSignal callbacks run outside the Promise executor. Surface a storage
+        // conflict to the dispatch caller; never throw it out of the event loop.
+        try { this.notify(); } catch (error) { reject(error); return; }
         if (wasActive && nextRemaining) {
           // Let a room-wide cancellation clear its remaining tasks before waking a listener.
           queueMicrotask(() => {
@@ -1048,7 +1055,8 @@ export class AgentHub extends EventEmitter {
             ? `[实时监听直达] 任务 ${task.taskId} 已推送给正在待命的「${entry.info.name}」。\n`
             : `[按需待唤醒] 任务 ${task.taskId} 已就绪（已同步写入文件桥接 ${taskFilePath}），支持 HTTP/CLI 或目录读写回执。\n`,
       );
-      this.notify();
+      try { this.notify(); }
+      catch (error) { clearTimeout(timer); cleanup(); reject(error); return; }
       this.wakeWaiters(agentId);
     });
   }
@@ -1109,7 +1117,7 @@ export class AgentHub extends EventEmitter {
 
     const waitMs = Math.min(3600, Math.max(5, Math.round(timeoutSec))) * 1000;
 
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let settled = false;
       let set = this.waiters.get(agentId);
       if (!set) {
@@ -1129,7 +1137,7 @@ export class AgentHub extends EventEmitter {
           const at = new Date().toISOString();
           if (reason === 'disconnected') entry.info.lastListenAt = at;
           if (!options?.continuous || reason !== 'timeout') entry.info.lastStandbyEnd = { at, reason };
-          this.notify();
+          try { this.notify(); } catch (error) { reject(error); return; }
         }
         resolve({ task, timeout: reason === 'timeout' || reason === 'disconnected', stopped: reason === 'stopped' });
       };
@@ -1169,7 +1177,8 @@ export class AgentHub extends EventEmitter {
       set.add(onWake);
       entry.info.listening = true;
       entry.info.standbyAutoStoppedAt = undefined;
-      this.notify();
+      try { this.notify(); }
+      catch (error) { reject(error); finish(null, 'stopped'); }
     });
   }
 

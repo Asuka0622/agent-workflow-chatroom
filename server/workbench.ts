@@ -10,7 +10,7 @@ import type {
 } from '../shared/types.js';
 import { runShellCommand } from './cliRunner.js';
 import { probePlugin } from './mcpProbe.js';
-import { listRuns, loadWorkbench, saveWorkbench, updateWorkbench } from './store.js';
+import { listRuns, loadWorkbench, updateWorkbench } from './store.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -149,8 +149,14 @@ export class WorkbenchScheduler {
   start(runner: ScheduleRunner): void {
     this.runner = runner;
     if (this.timer) clearInterval(this.timer);
+    let lastFailure: string | undefined;
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick().then(() => { lastFailure = undefined; }).catch((error: unknown) => {
+        // A damaged workbench pauses scheduled tasks, not the entire server. Log once until recovery.
+        const reason = error instanceof Error ? error.message : '未知错误';
+        if (reason !== lastFailure) console.warn('[rinne] 工作台定时任务暂停：', reason);
+        lastFailure = reason;
+      });
     }, 30_000);
   }
 
@@ -171,11 +177,15 @@ export class WorkbenchScheduler {
       if (!sched?.enabled) continue;
       if (this.runningIds.has(sched.id)) continue;
 
-      const intervalMs = Math.max(1, sched.intervalMinutes || 60) * 60_000;
       const dueAt = sched.nextRunAt ? Date.parse(sched.nextRunAt) : 0;
       if (!dueAt) {
-        sched.nextRunAt = new Date(now + intervalMs).toISOString();
-        saveWorkbench(wb);
+        wb = updateWorkbench((current) => {
+          const task = current.schedules.find((item) => item.id === id);
+          if (!task?.enabled || (task.nextRunAt && Date.parse(task.nextRunAt))) return current;
+          const intervalMs = Math.max(1, task.intervalMinutes || 60) * 60_000;
+          const initialized = { ...task, nextRunAt: new Date(now + intervalMs).toISOString() };
+          return { ...current, schedules: current.schedules.map((item) => item === task ? initialized : item) };
+        });
       } else if (now >= dueAt) {
         await this.executeTask(sched);
         wb = this.saveRunStatus(sched);

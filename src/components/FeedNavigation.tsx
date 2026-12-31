@@ -1,3 +1,4 @@
+import { HistoryNavigation } from './HistoryWindow';
 import { completedReplies } from '../replyPhase';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
@@ -13,6 +14,9 @@ type Props = {
 // Mounted per room so a paused feed and its unread marker never leak to the next room.
 export function FeedNavigation({ feed, messages, fresh }: Props) {
   const { tr } = useI18n();
+  const history = React.useContext(HistoryNavigation);
+  const nav = useRef(history);
+  useLayoutEffect(() => { nav.current = history; }, [history]);
   const latest = useRef(messages);
   const [pausedAt, setPausedAt] = useState<ChatMessage[] | null>(null);
   const following = useRef(true);
@@ -30,6 +34,7 @@ export function FeedNavigation({ feed, messages, fresh }: Props) {
   }, [feed, messages]);
 
   function resume() {
+    nav.current?.resume();
     following.current = true;
     setPausedAt(null);
     const el = feed.current;
@@ -48,14 +53,16 @@ export function FeedNavigation({ feed, messages, fresh }: Props) {
     let frame = 0;
     const sync = () => {
       if (!el.clientHeight) return;
-      const atEnd = el.scrollHeight - el.clientHeight - el.scrollTop <= 8;
+      const atEnd = !nav.current?.inHistory && el.scrollHeight - el.clientHeight - el.scrollTop <= 8;
       if (following.current === atEnd) return;
       following.current = atEnd;
+      if (atEnd) nav.current?.resume();
+      else nav.current?.pause();
       setPausedAt(atEnd ? null : latest.current);
     };
     const resize = () => {
       if (!el.clientHeight || frame) return;
-      if (following.current) el.scrollTop = el.scrollHeight;
+      if (following.current && !nav.current?.inHistory) el.scrollTop = el.scrollHeight;
       else sync();
     };
     // A fold, code wrap, or log disclosure is a reading action, not new output.
@@ -79,8 +86,8 @@ export function FeedNavigation({ feed, messages, fresh }: Props) {
     };
   }, [feed, fresh]);
 
-  if (!pausedAt || fresh) return null;
-  const seen = new Map(pausedAt.filter(m => m.role === 'assistant').map(m => [m.id, m]));
+  if ((!pausedAt && !history?.inHistory) || fresh) return null;
+  const seen = new Map((pausedAt ?? messages).filter(m => m.role === 'assistant').map(m => [m.id, m]));
   let added = 0;
   let updated = false;
   for (const msg of messages) {

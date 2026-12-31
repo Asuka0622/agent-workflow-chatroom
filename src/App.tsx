@@ -12,7 +12,9 @@ import { SelectionQuote } from './components/SelectionQuote';
 import { isQuote, makeQuote, quoteSource, replaceQuote, quoteDraft, type QuoteDraft } from './messageQuote';
 import { BookmarkButton, MessageSearch } from './components/MessageSearch';
 import { buildChatFeed } from './chatFeed';
+import { reconcileChatReceipt } from './chatReceipt';
 import { FeedNavigation } from './components/FeedNavigation';
+import { HistoryRows, HistoryWindow } from './components/HistoryWindow';
 import { composerAction } from './composerAction';
 import { ComposerEnhance } from './components/ComposerEnhance';
 import { newHistory, editHistory, moveHistory, type HistoryAction } from './workflowHistory';
@@ -992,11 +994,13 @@ export const App: React.FC = () => {
   }, [flash]);
 
   const lastRoomStatusRef = useRef<Record<string, string>>({});
+  const streamGeneration = useRef(new Map<string, number>());
 
   useEffect(() => {
     if (!activeRun?.id) return;
     const unsub = subscribeRun(activeRun.id, (updated) => {
       if (activeRoomId.current !== updated.id) return;
+      streamGeneration.current.set(updated.id, (streamGeneration.current.get(updated.id) ?? 0) + 1);
       const prevStatus = lastRoomStatusRef.current[updated.id];
       lastRoomStatusRef.current[updated.id] = updated.status;
       if (prevStatus && prevStatus !== 'completed' && updated.status === 'completed') {
@@ -2368,6 +2372,7 @@ export const App: React.FC = () => {
     setPendingAttachments([]);
     setMentionQuery(null);
     setSlashQuery(null);
+    const streamAtSend = streamGeneration.current.get(roomId) ?? 0;
     try {
       const { run } = await api.sendChat(roomId, {
         interrupt: interrupt || undefined,
@@ -2385,11 +2390,16 @@ export const App: React.FC = () => {
         conversationMode: mode === 'chat' ? conversationMode : undefined,
         editMode: mode === 'chat' ? editMode : undefined,
       });
-      // the user may have switched rooms while this was on its way: update the list, not the view
-      if (activeRoomId.current === roomId) setActiveRun(run);
-      else setRuns((prev) => prev.map((r) => (r.id === run.id ? run : r)));
+      // The room can finish (or fail) over SSE before its acceptance receipt reaches the browser.
+      const streamed = (streamGeneration.current.get(roomId) ?? 0) !== streamAtSend;
+      if (run.id === roomId) {
+        if (activeRoomId.current === roomId) {
+          setActiveRun(current => current?.id === roomId ? reconcileChatReceipt(current, run, streamed) : current);
+        }
+        setRuns(prev => prev.map(current => current.id === roomId ? reconcileChatReceipt(current, run, streamed) : current));
+      }
       if (mode === 'workflow') {
-        lastRoomStatusRef.current[roomId] = run.status;
+        if (!streamed) lastRoomStatusRef.current[roomId] = run.status;
         flash(
           dryRun
             ? tr(`🧪 已开始演练工作流「${workflowToRun?.name || '当前工作流'}」`, `🧪 Dry-run started for "${workflowToRun?.name || 'Workflow'}"`)
@@ -4645,6 +4655,7 @@ export const App: React.FC = () => {
         <VersionNotice hasDraft={!!input || !!pendingAttachments.length || !!roomDrafts.current.size || uploadingFiles || sendLaunching || isRunning}/>
         {/* Editorial Centered Conversation Feed */}
         <MessageSearch roomId={activeRun?.id || "fresh"} key={activeRun?.id || "fresh"} api={searchRef} feed={feedRef} messages={messages} enabled={!isFreshRoom && !canvasFullscreen}>
+        <HistoryWindow items={groupedMessages} feed={feedRef}>
         <div id="conversation-feed" ref={feedRef} className="studio-feed">
           <div key={activeRun?.id || 'fresh'} className="studio-feed-inner ap-room-enter">
             {!isFreshRoom && (
@@ -4971,12 +4982,12 @@ export const App: React.FC = () => {
                   );
                   };
                   // several members answering the same message: one card, read one reply at a time
-                  return groupedMessages.map((item) =>
+                  return <HistoryRows render={(item) =>
                     item.kind === 'msg' ? (
                       renderMsg(item.msg)
                     ) : (
                       <ReplyGroup
-                        key={`group-${item.replyTo}`}
+                        key={`group-${item.msgs[0].id}`}
                         msgs={item.msgs}
                         render={renderMsg}
                         memberOf={(m) => {
@@ -4988,8 +4999,8 @@ export const App: React.FC = () => {
                           };
                         }}
                       />
-                    ),
-                  );
+                    )
+                  } />;
                 })()}
 
                 {/* Dedicated Live Waiting / Processing Tray (strictly separate from formal reply cards!) */}
@@ -5549,6 +5560,7 @@ export const App: React.FC = () => {
           beginQuote(msg, sender, text, instruction);
         }} />
         <FeedNavigation key={activeRun?.id || 'fresh'} feed={feedRef} messages={messages} fresh={isFreshRoom} />
+        </HistoryWindow>
         </MessageSearch>
 
         {/* Floating Pill Composer (Claude / Codex / Antigravity signature!) */}

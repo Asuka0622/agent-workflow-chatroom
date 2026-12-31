@@ -21,11 +21,11 @@ The local service defaults to loopback. A real provider may receive prompts, his
 ## Commands and documentation
 
 ```sh
-npm run typecheck
-npm run build
-npm run test:shipping
-npm test
+npm ci
+npm run verify
 ```
+
+`npm test` runs the offline suite. The full gate also checks types, rebuilds the app, and checks the production HTTP entry and deferred assets. It does not count as Windows desktop or live provider acceptance.
 
 [使用指南](docs/USAGE.md) · [Cloud Assistant](docs/cloud-assistant.md) · [Roadmap](docs/ROADMAP.md) · [Shipping V1](docs/shipping-v1.md)
 

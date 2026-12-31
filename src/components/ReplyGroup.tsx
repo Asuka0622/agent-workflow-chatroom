@@ -153,7 +153,8 @@ export const FoldableContent: React.FC<{
   );
 };
 
-export type ChatItem = { kind: 'msg'; msg: ChatMessage } | { kind: 'group'; replyTo: string; msgs: ChatMessage[] };
+import type { ChatItem } from '../historyPage';
+export type { ChatItem } from '../historyPage';
 
 /** Runs of 2+ replies to the same message of yours become one group; everything else stays as it is. */
 export function groupReplies(messages: ChatMessage[]): ChatItem[] {

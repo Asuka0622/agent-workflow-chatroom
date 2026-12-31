@@ -1,9 +1,12 @@
 import './helpers.js';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
 import type { WorkbenchConfig, WorkbenchPlugin, WorkbenchSkill, WorkbenchSnapshot } from '../shared/types.js';
 import { createApp } from '../server/index.js';
@@ -144,4 +147,56 @@ test('scheduled completion preserves new extensions and the latest enabled setti
   assert.equal(current.workbench.skills[0]?.id, 'saved_during_schedule');
   assert.equal(current.workbench.schedules[0]?.enabled, false);
   assert.equal(current.workbench.schedules[0]?.lastStatus, 'ok');
+});
+
+// Commit a real competing edit immediately before the parent claims its workbench file.
+// No timing sleeps: on the old code this lands after the stale pre-lock revision/read.
+function beforeNextWorkbenchClaim(t: TestContext, mutator: string) {
+  const open = fs.openSync;
+  let fired = false;
+  t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
+    if (!fired && args[1] === 'wx' && path.basename(String(args[0])).startsWith('.workbench.json.writer-')) {
+      fired = true;
+      const peer = spawnSync(process.execPath, ['--import', 'tsx', '-e',
+        "require('./server/store.ts').updateWorkbench(current => (" + mutator + "))"],
+        { cwd: path.resolve(__dirname, '..'), timeout: 10_000, encoding: 'utf8' });
+      assert.equal(peer.status, 0, peer.stderr);
+    }
+    return open(...args);
+  });
+  return () => assert.equal(fired, true, 'competing process must commit its edit');
+}
+
+test('a competing process that writes just before PUT claims the file wins the revision check', async t => {
+  const base = await readWorkbench();
+  const checked = beforeNextWorkbenchClaim(t, '({...current, skills: ['
+    + JSON.stringify(skill('peer_edit')) + ', ...current.skills]})');
+  const edited = { ...base.workbench, skills: [skill('stale_browser_edit')] };
+  const result = await writeWorkbench(edited, base.revision);
+  checked();
+  assert.equal(result.status, 409);
+  const latest = await readWorkbench();
+  const conflict = await result.json() as WorkbenchSnapshot;
+  assert.equal(conflict.revision, latest.revision);
+  assert.equal(conflict.workbench.skills[0].id, 'peer_edit');
+  assert.deepEqual(conflict.workbench.skills, latest.workbench.skills);
+});
+
+test('schedule initialization does not re-enable a task that another process disabled', async t => {
+  const base = structuredClone(DEFAULT_WORKBENCH);
+  const task = { ...base.schedules[0], enabled: true, nextRunAt: undefined };
+  saveWorkbench({ ...base, schedules: [task] });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const scheduler = new WorkbenchScheduler();
+  const checked = beforeNextWorkbenchClaim(t,
+    '({...current, schedules: current.schedules.map(s => ({...s, enabled:false}))})');
+  scheduler.start(async () => { throw new Error('unexpected execution'); });
+  try {
+    t.mock.timers.tick(30_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    checked();
+    const current = (await readWorkbench()).workbench.schedules[0];
+    assert.equal(current.enabled, false);
+    assert.equal(current.nextRunAt, undefined);
+  } finally { scheduler.stop(); }
 });
