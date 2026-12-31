@@ -4,8 +4,9 @@ const prefix = 'quote:';
 const excerpt = 'excerpt:';
 export const isQuote = (file: ChatAttachment) => (file.id.startsWith(prefix) || file.id.startsWith(excerpt)) && file.mimeType === 'text/plain';
 
-export function quoteSource(file: ChatAttachment, messages: ChatMessage[]) {
-  return messages.find(m => m.id === file.id.slice(file.id.indexOf(':') + 1) && !m.retracted && m.status !== 'streaming');
+export function quoteSource(file: ChatAttachment, getMessage: (id: string) => ChatMessage | undefined) {
+  const source = getMessage(file.id.slice(file.id.indexOf(':') + 1));
+  return source && !source.retracted && source.status !== 'streaming' ? source : undefined;
 }
 
 export function makeQuote(message: ChatMessage, label: string, selection?: string): ChatAttachment {

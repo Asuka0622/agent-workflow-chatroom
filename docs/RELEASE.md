@@ -39,3 +39,40 @@ npm run desktop:build -- --with-model # 校验或下载可选的本地提示词�
 3. **用新用户验证。** 不使用开发者既有会话或账号。在全新的 Windows x64 账户里测试双击启动、端口冲突、默认数据目录、退出、再次启动、升级和备份恢复；为所声称支持的桌面适配器另行进行真机验收。
 4. **区分模拟和真实连接。** 同一份 [运费校验 V1](shipping-v1.md) 分别记录离线回归和真实接入结果。未经真机验证的桌面自动化、第三方模型及公网派单不列为发行通过。
 5. **检查产物并交付。** 记录文件列表与 SHA-256 校验值，说明是否包含模型、是否签名，确认归档无密钥、聊天数据、测试日志或本机路径。需要时由所有者批准版本号、标签、签名和发布操作。
+
+## 生成可复核的 Windows 便携候选包
+
+普通开发者打包仍使用上节命令。准备候选包时，另用一个全新检出，切到已审阅的完整提交号。以下命令不给现有开发目录做清理，也不覆盖旧候选包；遇到已有文件应换目录。
+
+```powershell
+$commit = '<已审阅的 40 位提交号>'
+git switch --detach $commit
+node scripts/release-verify.mjs preflight $commit
+node scripts/release-verify.mjs build $commit
+node scripts/release-verify.mjs verify $commit release
+```
+
+- `preflight` 只读取 Git，不安装依赖。已修改、未跟踪或被 Git 忽略的文件都会阻止构建；不能把已有 `node_modules`、模型或旧产物带进候选包。
+- `build` 只在 Windows x64 + x64 Node.js 运行，从 `npm ci` 开始，使用现有 `desktop:build`。检查便携外壳、解包目录中的 x64 主程序和桌面桥接程序，以及非空 `app.asar`。它不下载可选模型，不请求代码签名，不上传，也不发布。
+- 候选交付只有 `release/Multi-Agent-Workflow-Portable.exe` 与 `release/package-review.json`。`win-unpacked/` 是本地诊断目录，不放进交付。清单记录提交号、Git 树、提交内锁文件的 SHA-256、工具链和产物 SHA-256。`verify` 可在 Windows/Linux 用同一提交的检出验证这两个文件，单独下载的产物目录也可以；不会启动 EXE。清单不是签名或第三方构建证明，也不代表不同运行逐字节相同。
+
+### 可选：GitHub Actions
+
+`Windows package verification` 只手动运行。GitHub 要求[工作流已存在于默认分支](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)，届时选中要验证的分支，填入已审阅的完整提交号。提交号与实际检出不一致时会停止。当前只在开发分支排练时，使用上面的本地命令，不必改默认分支。
+
+默认只运行验证、保留运行日志，不上传文件。只有向项目所有者确认分发范围后，才勾选 `upload_review_artifact`；[拥有仓库读取权限的 GitHub 用户可以下载工作流附件](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)，公开仓库不应当作私下传文件的地方。附件仅含上述两个文件，设置保留 7 天。工作流不创建标签、Release 或更新源，也不等同于 Windows 11 交互验收。
+
+## Windows 11 x64 真机验收
+
+当前交付方案是自解包的便携 EXE，不是安装器。没有安装/卸载向导，也没有自动下载或安装更新。使用全新的普通测试账户或 Windows 11 x64 虚拟机，不用管理员权限，不导入生产数据，不登录任何模型或云端账户。记录系统版本、提交号、产物哈希、签名状态，以及每项「通过 / 失败 / 未测」。
+
+| 检查 | 操作与通过条件 |
+| --- | --- |
+| 来源和签名 | 先向可信来源核对完整提交号和清单或 SHA-256。运行 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Multi-Agent-Workflow-Portable.exe`、`Get-AuthenticodeSignature -LiteralPath .\Multi-Agent-Workflow-Portable.exe`。有 SmartScreen/本机策略拦截时记录原提示并停止，不关闭防护。 |
+| 首次启动 | 在不装 Node.js/Git 的测试机，从普通的带空格或中文路径双击候选 EXE。窗口正常显示，非白屏，无需配置模型即可新建空白会话。可离线复验，验收过程不调用模型。 |
+| 本地服务与数据目录 | 按 F12，在 Console 查看 `location.origin` 和 `await window.desktopApi.getInfo()`。地址应是 `127.0.0.1`，桌面版本与清单一致，`dataDir` 位于当前 Windows 用户的应用数据目录，不在 EXE 或临时解包目录旁。按实际窗口地址访问 `/api/health`，确认 `ok: true`、地址和数据目录一致；备用端口以窗口地址为准。 |
+| 端口冲突 | 退出应用，在 PowerShell 用 `$hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 4310); $hold.Start()` 暂占端口。重新双击后窗口应使用另一个本机端口，数据目录保持不变；退出后运行 `$hold.Stop()`。 |
+| 单实例和退出 | 启动后再双击，前台仍只有原窗口。记录当前本机端口，关闭窗口后确认该实例和端口已退出，再次双击应启动成功，之前创建的测试会话仍在。 |
+| 更新与回滚 | 仅使用旧包和新包在同一测试账户验收。关闭旧包，复制整个实际 `dataDir` 作备份，保留校验过的旧 EXE；手动运行新包，确认测试会话保留。回滚时关闭新包，先另存新数据，再用更新前备份恢复旧数据并打开旧包。没有已验证的旧包就标「未测」，不要推断旧版能读取新版数据。Windows 安全存储配置不保证跨账户或跨电脑恢复。 |
+
+源码 CI、Windows 打包校验、真机启动和真实模型/桌面集成测试分别记录。日志和截图不要放入可下载附件，报告中不带用户名、完整本机路径、密钥或真实聊天。没有项目所有者对源码和第三方素材再分发、项目许可证、签名和发布渠道的决定时，只记录候选包验收，不做公开发行。

@@ -230,9 +230,18 @@ describe('parallel-model cap and targeted approvals', () => {
       'mock',
       1,
     );
-    await waitForRun(get, finished);
     clock.stop();
-    assert.ok(clock.at('d2', 'running')! < clock.at('m1', 'completed')!, 'delays ran alongside the single model slot');
+    const run = await waitForRun(get, finished);
+    assert.equal(run.status, 'completed');
+    // Fast mock nodes can finish between samples. Assert the actual dispatch order instead.
+    const modelStart = run.events.findIndex(e => e.type === 'node_started' && e.nodeId === 'm1');
+    const modelDone = run.events.findIndex(e => e.type === 'node_completed' && e.nodeId === 'm1');
+    assert.ok(modelStart >= 0 && modelStart < modelDone);
+    for (const id of ['d1', 'd2']) {
+      const started = run.events.findIndex(e => e.type === 'node_started' && e.nodeId === id);
+      const ended = run.events.findIndex(e => e.type === 'node_completed' && e.nodeId === id);
+      assert.ok(started >= 0 && started < ended && modelStart < ended && started < modelDone, `${id} started before the model slot was freed`);
+    }
   });
 
   test('with two gates waiting, approving one by id moves only its branch', async () => {

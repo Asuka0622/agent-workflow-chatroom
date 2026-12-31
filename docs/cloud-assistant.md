@@ -2,7 +2,7 @@
 
 适用于能在云端发起 HTTPS 请求、设置请求头并轮询结果的助手。填写 Muse、Dot 或其他名称只是在本机标记来源，不会登录对应平台，也不代表该平台已支持本协议。
 
-## 建立一次连接
+## 默认：Windows 临时隧道
 
 1. 在 Windows x64 打开聊天室，先在测试会话准备一位成员。不要选含私人记录的会话。
 2. 选择「添加成员 → 云端助理」，填写名称并勾选可调用的成员。首次保留逐条授权。
@@ -12,6 +12,29 @@
 6. 测完点「断开连接」。收起面板不等于断开。断开或到期会关闭独立网关、丢弃待处理任务并停止结果查询。已交给成员执行的工作不会因此自动撤回，如需停止，请在原会话操作。
 
 **自动模式**会直接派单并返回成员回复。桌面等标记为 `manual` 的成员仍需逐条确认。自动任务不会主动开启聊天室的文件编辑模式，已有工具权限仍生效。成员回复可能包含历史和项目资料，自动模式只适合可信助手与隔离工作区。连接只面向创建时的会话、工作区、分支和执行模式。变更会话范围会使连接失效；更换成员的接入方式、模型、API 凭证或推理档位后，原连接不能沿用之前的授权派单，需要重新建立连接。
+
+## 可选：你管理的稳定 HTTPS 入口
+
+这个模式只启动独立网关，不下载 cloudflared，不安装服务，不读取 Cloudflare 凭证，不请求你填的地址。没有域名、未启动本机连接器或隧道显示 Inactive 时，**公网还不能用**。不需要托管入口时继续选默认临时隧道；遇到 429 不会悄悄切换或创建另一条连接。
+
+1. 预留同一台电脑的 **`http://127.0.0.1:18474`**。网关只绑定 IPv4 回环；端口被占用直接拒绝，不会换端口。主应用不能以此端口提供服务。不要开放防火墙入站，不要指向主应用（如 4310）、Vite、MCP、LAN 地址或任意上游。容器里的 127.0.0.1 通常不是宿主机。
+2. 在本机面板选「我管理的 HTTPS 入口」，输入你控制的完整 HTTPS 域名（仅允许域名及可选结尾斜线）。核对设置、勾选成员、保留逐条确认，再点「开启独立网关」。地址只作为邀请信息；本机不会解析、请求或跟随它。**网关就绪不等于隧道在线**。
+3. 由你单独启动连接器、启用外部路由（见下方）。只转发允许的三个方法/路径，其他路径返回 404。不要记录 Authorization、正文或回执，不缓存结果，不跟随重定向。你必须信任域名、代理及其运营者：HTTPS 不是对代理端到端保密。
+4. 点「复制连通性检查」，发给预期的**外部**客户端。它用只读检查凭证访问 `GET /members`，只能收到 12 位回执，不能列成员、创建或读取任务。把回执填回本机并核对，才可复制**另一枚**带任务权限的临时邀请。不要在本机代替远端取回执；核对仅证明受检客户端此刻走通了该路径，不是持续在线或对第三方平台的认证。
+5. 用空白工作区测试拒绝一条任务，再测试批准与回传。断开或 30 分钟到期后，两组凭证与原会话一起失效，新会话必须重验。**用后关闭外部路由/连接器**：RINNE 只能关本机监听，不能关你管理的服务；留着路由会把流量送给以后占用 18474 的其他程序。卸载或更换应用前先停外部路由。
+
+### 已有受控域名或专用反向代理
+
+Cloudflare 命名隧道：让同机的 cloudflared 按[官方步骤](https://developers.cloudflare.com/tunnel/get-started/)连接你创建的隧道。隧道 token 仅在该主机按官方方式使用，不贴到聊天、项目、截图或 RINNE。为自己域下的专用子域名添加[发布应用路由](https://developers.cloudflare.com/cloudflare-one/networks/routes/add-routes/)，服务选 HTTP、目标仅 `127.0.0.1:18474`；使用精确路径匹配/网关白名单，勿转发同一主机上的其他服务。不要把隧道 UUID 的 `cfargotunnel.com` CNAME 目标填作邀请网址。若使用自管 HTTPS 代理，同样仅路由至这一个网关，不要把请求 URL、Host、查询参数当上游地址。
+
+### 没有自有域名：可选 Workers VPC（实验配置）
+
+[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) 提供 Worker 的 HTTPS 入口，不是命名隧道自动分配的应用域名。[Workers VPC 官方指南](https://developers.cloudflare.com/workers-vpc/get-started/)和[VPC Service 定义](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)说明可把 Worker 绑定到具体的自有私网服务。这个组合不需要购买域名，**仍然需要在线的同机连接器**、Workers 权限和明确的部署授权。
+
+- 独立创建 HTTP 类型的 VPC Service，指定自己的隧道、IPv4 目标 `127.0.0.1` 和 HTTP 端口 `18474`。不要建覆盖全网的路由。已有但 Inactive 的隧道必须在运行 RINNE 的机器上启动连接器才有数据通路；使用与 Workers VPC 兼容的 cloudflared 版本/协议，见[排查文档](https://developers.cloudflare.com/workers-vpc/reference/troubleshooting/)。
+- 建立自己的 Worker 项目。入口可用[固定目标示例](examples/cloud-vpc-worker.ts)。在 Worker 的 `vpc_services` 配置中将绑定名 **`RINNE_GATEWAY`** 指向上一步的 **Service ID**（不是 Tunnel ID）；保持 VPC binding 而不是普通公网 fetch，不配置远程开发绑定来跑本地测试。Worker 不持有任务密钥，逐次转发授权头；不添加缓存、日志或重定向。
+- 仅在你决定公开试用时自行部署并启用该 Worker 的 `workers.dev` 地址。将**完整的实际地址**填入本机面板，按上面的回执流程验收。未部署/未绑定/连接器离线都不能算连通。停止时先禁用该 Worker 路由或移除绑定，再停用连接器、断开本机网关。
+- 官方标注 Workers VPC 目前为 beta；[定价](https://developers.cloudflare.com/workers-vpc/platform/pricing/)说明 beta 期间 VPC 免费，Worker 请求和计算仍遵守对应计划的额度/价格，不承诺永久免费、稳定性或生产 SLA。如果账户没有所需权限或无法使用该服务，请不要用通用转发 Worker 或暴露主界面替代。
 
 ## 接口约定
 
@@ -42,6 +65,6 @@
 
 ## 验证边界
 
-固定样例覆盖本地网关、模拟 CLI、审批、去重、拒绝与关闭。额外的本地测试覆盖结果撤回、派单回执丢失、连接到期和配置变更。第三方云助手与 Windows 公网隧道未完成端到端验收，命名隧道也尚未接入。临时服务适合开发验证，详见 [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)。
+固定样例覆盖本地网关、模拟 CLI、审批、去重、拒绝与关闭。额外的本地测试覆盖结果撤回、派单回执丢失、连接到期和配置变更。托管模式测试使用本机回环和模拟连接器/Worker binding，覆盖固定端口、回执、路由隔离、到期和断开；这些结果不是外网验收。真实 Cloudflare 命名隧道、Workers VPC、Windows 和第三方云助手均未在本次测试中端到端验证，不适合作为生产可用性承诺。临时服务适合开发验证，详见 [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)。
 
 [网关](../server/cloudGateway.ts) · [本机授权](../server/cloudAssistant.ts) · [隧道](../server/cloudTunnel.ts) · [自建中继路线](ROADMAP.md)

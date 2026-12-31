@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChatMessage } from '../shared/types';
+import { buildChatFeed } from '../src/chatFeed';
 import { makeQuote, quoteSource, replaceQuote, quoteDraft } from '../src/messageQuote';
 
+const inRoom = (...messages: ChatMessage[]) => buildChatFeed(messages).getMessage;
 const source = {id:'one', content:'@Alice 原文', status:'done'} as ChatMessage;
 
 test('changing the quote preserves other attachments and only resolves in the source conversation', () => {
@@ -10,9 +12,9 @@ test('changing the quote preserves other attachments and only resolves in the so
   const second = makeQuote({...source,id:'two'}, '引用');
   const file = {...first, id:'file'};
   assert.deepEqual(replaceQuote([file,first],second), [second,file]);
-  assert.equal(quoteSource(first,[source]),source);
-  assert.equal(quoteSource(first,[{...source,retracted:true}]),undefined);
-  assert.equal(quoteSource(second,[source]),undefined);
+  assert.equal(quoteSource(first,inRoom(source)),source);
+  assert.equal(quoteSource(first,inRoom({...source,retracted:true})),undefined);
+  assert.equal(quoteSource(second,inRoom(source)),undefined);
   assert.equal(first.textContent,source.content);
 });
 
@@ -25,8 +27,8 @@ test('quote preview matches the attachment limit without splitting emoji', () =>
 test('an excerpt keeps only the selected text and points to its original message', () => {
   const part = makeQuote(source,'选段',' 原文 ');
   assert.equal(part.textContent,'原文');
-  assert.equal(quoteSource(part,[source]),source);
-  assert.equal(quoteSource(part,[{...source,retracted:true}]),undefined);
+  assert.equal(quoteSource(part,inRoom(source)),source);
+  assert.equal(quoteSource(part,inRoom({...source,retracted:true})),undefined);
   const full = makeQuote(source,'引用');
   assert.deepEqual(replaceQuote([part],full),[full]);
   assert.deepEqual(replaceQuote([full],part),[part]);

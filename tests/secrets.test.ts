@@ -58,6 +58,20 @@ describe('API keys never leave the server in clear text', () => {
     assert.equal(keepStoredApiKey(provider('a', 'sk-****7890')).apiKey, '');
   });
 
+  test('a saved key requires the same endpoint and protocol, including when a draft omits the key', () => {
+    const base = { ...provider('a', 'sk-real-1234567890'), connectionType: 'openai_api' as const, apiBaseUrl: 'https://fixture.invalid/one' };
+    for (const key of [maskApiKey(base.apiKey), undefined]) {
+      const draft = { ...base, apiKey: key };
+      assert.equal(keepStoredApiKey({ ...draft, apiBaseUrl: base.apiBaseUrl + '/' }, base).apiKey, base.apiKey);
+      assert.throws(() => keepStoredApiKey({ ...draft, apiBaseUrl: 'https://fixture.invalid/two' }, base), /服务地址已变化/);
+      assert.throws(() => keepStoredApiKey({ ...draft, connectionType: 'anthropic_api' }, base), /服务地址已变化/);
+    }
+    assert.throws(() => keepStoredApiKey({ ...base, apiKey: 'sk-****0000' }, base), /密钥已变化/);
+    for (const key of ['', 'retyped-key']) {
+      assert.equal(keepStoredApiKey({ ...base, apiBaseUrl: 'https://other.invalid', apiKey: key }, base).apiKey, key);
+    }
+  });
+
   test('keepStoredApiKeys matches members by id', () => {
     const stored = [provider('a', 'sk-aaa-11111111'), provider('b', 'sk-bbb-22222222')];
     const next = keepStoredApiKeys([provider('a', 'sk-****1111'), provider('b', 'sk-new-b')], stored);

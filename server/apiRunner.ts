@@ -72,6 +72,7 @@ async function runOpenAiCompatible(
   }
 
   const res = await fetch(url, {
+    redirect: 'error', // never forward the configured credentials or prompt to a different destination
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -166,6 +167,7 @@ async function runAnthropicApi(
   }
 
   const res = await fetch(url, {
+    redirect: 'error', // never forward the configured credentials or prompt to a different destination
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -254,6 +256,7 @@ async function runGeminiApi(
   }
 
   const res = await fetch(url, {
+    redirect: 'error', // never forward the configured credentials or prompt to a different destination
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -351,6 +354,7 @@ async function runAzureOpenAi(
   }
 
   const res = await fetch(url, {
+    redirect: 'error', // never forward the configured credentials or prompt to a different destination
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

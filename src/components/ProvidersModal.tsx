@@ -7,8 +7,6 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  PlugZap,
-
   RefreshCw,
   Save,
   Terminal,
@@ -23,9 +21,11 @@ import type {
   ProviderHealth,
   ModelPickerSource,
 } from '../../shared/types';
-import { CLI_MODEL_SOURCES, configuredModelPickerSources, isCodexCliProvider, isCodexSetupProvider, isLoopbackApi, providerMemberName, providerModelId } from '../../shared/providerModels';
+import { CLI_MODEL_SOURCES, configuredModelPickerSources, isCodexCliProvider, isCodexSetupProvider, providerMemberName, providerModelId } from '../../shared/providerModels';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { connectionIssue, needsEndpointKeyReview, probeState, providerSetupIssue, type ProviderProbe } from '../connectionReadiness';
+import { ConnectionGuide, ProviderVerification } from './ConnectionHelp';
 
 interface ProvidersModalProps {
   onHealth?: (health:ProviderHealth[], clis:Record<string,string>)=>void;
@@ -164,7 +164,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
         steps: [
           '点击下方「终端运行」先安装 Claude Code CLI（需本机已装 Node.js / npm）。',
           '点击登录行的「终端运行」，在弹出的窗口中按提示打开浏览器完成 Claude Pro / Max 授权。',
-          '授权完成后点「刷新状态」，看到「已找到 claude」后点「测一下」确认能回复，再点底部保存。',
+          '授权完成后点「刷新状态」，看到「已找到 claude」后点「发送测试消息」确认能回复，再点底部保存。',
           '登录后点击「选择 Claude Code 模型」，勾选要入群的模型，再按模型名 @。',
         ],
       };
@@ -212,7 +212,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
         steps: [
           '点「安装」行的「终端运行」安装 Codex 命令行（需要本机有 Node.js / npm）。',
           '点「登录」行的「终端运行」，用 ChatGPT 账号（Plus / Pro / Team 等）授权；在终端输入 codex login status，看到 Logged in 就是登录好了。',
-          '回到这里点「刷新状态」，看到「已找到 codex」后点「测一下」确认能回复，再点底部保存。',
+          '回到这里点「刷新状态」，看到「已找到 codex」后先选择具体模型，再测试发送。',
           '登录后点「选择 Codex 模型」，勾选你需要的模型。保存后可在输入框里按模型名 @。',
         ],
       };
@@ -251,7 +251,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '点击右侧「前往 Anthropic 获取 Key」登录控制台并创建一个 sk-ant-... 密钥。',
         '将密钥粘贴到下方 API Key 输入框，按需确认 Model ID（如 claude-sonnet-4-5）。',
-        '点「测试连通性」看到绿色通过提示后，点底部「保存模型池」。',
+        '点「发送测试消息」看到绿色通过提示后，点底部「保存模型池」。',
       ],
     };
   }
@@ -262,7 +262,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '点击右侧「前往 Google AI Studio 获取 Key」一键创建免费/付费 API Key。',
         '粘贴到下方 API Key 输入框，模型名可保持 gemini-2.5-pro 或改为 gemini-2.5-flash。',
-        '点「测试连通性」验证通过后，点底部「保存模型池」。',
+        '点「发送测试消息」验证通过后，点底部「保存模型池」。',
       ],
     };
   }
@@ -273,7 +273,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '在 Azure OpenAI 资源页的「密钥和终结点」复制 Endpoint URL 和 KEY 1。',
         '模型名称栏填写你在 Azure AI Foundry 里创建的 Deployment 部署名（非基础模型名）。',
-        '点「测试连通性」验证通过后，点底部「保存模型池」。',
+        '点「发送测试消息」验证通过后，点底部「保存模型池」。',
       ],
     };
   }
@@ -284,7 +284,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '点击右侧「前往 DeepSeek 开放平台获取 Key」新建一个 API Key。',
         '把 sk-... 粘贴到下方 API Key 框，模型可填 deepseek-chat 或 deepseek-reasoner。',
-        '点「测试连通性」验证通过后，点底部「保存模型池」。',
+        '点「发送测试消息」验证通过后，点底部「保存模型池」。',
       ],
     };
   }
@@ -295,7 +295,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
       steps: [
         '确认本机 Ollama 或本地 OpenAI 兼容服务已启动（默认端口 11434）。',
         '本机服务无需填写 API Key，直接确认模型名（如 qwen2.5-coder:14b）已拉取即可。',
-        '点「测试连通性」验证通过后保存。',
+        '点「发送测试消息」验证通过后保存。',
       ],
     };
   }
@@ -305,7 +305,7 @@ function getProviderGuide(p: ProviderConfig): ProviderQuickGuide {
     steps: [
       '可先点下方快捷按钮一键填入 DeepSeek / OpenAI / OpenRouter / 硅基流动 / 本机 Ollama 的地址与默认模型。',
       '前往对应平台获取 API Key 并粘贴到下方输入框。',
-      '点「测试连通性」变绿后，点底部「保存模型池」。',
+      '点「发送测试消息」变绿后，点底部「保存模型池」。',
     ],
   };
 }
@@ -535,16 +535,18 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   const [copyOpenTerminal, setCopyOpenTerminal] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('providers_copy_open_terminal');
-      return saved === null ? true : saved === '1';
+      return saved === '1';
     } catch {
-      return true;
+      return false;
     }
   });
   const [terminalNotice, setTerminalNotice] = useState<Record<string, string>>({});
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
-  const [testResults, setTestResults] = useState<
-    Record<string, { tested?: ProviderConfig; testing?: boolean; ok?: boolean; message?: string }>
-  >({});
+  const [testResults, setTestResults] = useState<Record<string, ProviderProbe>>({});
+  const inFlight = React.useRef(new Set<string>());
+  const savedById = new Map(initial.current.map(provider => [provider.id, provider]));
+  const needsKeyReview = (provider: ProviderConfig) => needsEndpointKeyReview(provider, savedById.get(provider.id));
+  const hasKeyReview = draft.some(needsKeyReview);
 
   const runHealthCheck = async () => {
     const id = ++checkId.current;
@@ -628,22 +630,25 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   };
 
   const handleTestApi = async (provider: ProviderConfig) => {
-    setTestResults((prev) => ({ ...prev, [provider.id]: { testing: true } }));
+    if (inFlight.current.has(provider.id) || providerSetupIssue(provider) || needsKeyReview(provider)) return;
+    inFlight.current.add(provider.id);
+    setTestResults((prev) => ({ ...prev, [provider.id]: { snapshot: provider } }));
     try {
       const res = await api.testProvider(provider);
+      const ok = res.ok === true;
       setTestResults((prev) => ({
-        ...prev,
-        [provider.id]: { tested: provider, testing: false, ok: res.ok, message: res.message },
+        ...prev, [provider.id]: { snapshot: provider, result: {
+          ok, latencyMs: res.latencyMs, issue: ok ? undefined : connectionIssue(res.message || ''),
+        } },
       }));
     } catch (err) {
       setTestResults((prev) => ({
-        ...prev,
-        [provider.id]: {
-          tested: provider, testing: false,
-          ok: false,
-          message: err instanceof Error ? err.message : String(err),
-        },
+        ...prev, [provider.id]: { snapshot: provider, result: {
+          ok: false, latencyMs: -1, issue: connectionIssue(err instanceof Error ? err.message : ''),
+        } },
       }));
+    } finally {
+      inFlight.current.delete(provider.id);
     }
   };
 
@@ -671,7 +676,14 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
       document.body.appendChild(ta);
       ta.select();
       try {
-        document.execCommand('copy');
+        if (!document.execCommand('copy')) throw new Error();
+      } catch {
+        if (opts?.providerId) {
+          setTerminalNotice((prev) => ({
+            ...prev, [opts.providerId!]: tr('复制失败，请手动选择命令。', 'Could not copy. Select the command manually.'),
+          }));
+        }
+        return;
       } finally {
         document.body.removeChild(ta);
       }
@@ -691,7 +703,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
         if (opts?.providerId) {
           setTerminalNotice((prev) => ({
             ...prev,
-            [opts.providerId!]: `命令已复制，但自动打开终端失败：${err instanceof Error ? err.message : String(err)}`,
+            [opts.providerId!]: tr('命令已复制，未能打开终端。', 'Command copied; could not open a terminal.'),
           }));
         }
       }
@@ -713,7 +725,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
     } catch (err) {
       setTerminalNotice((prev) => ({
         ...prev,
-        [providerId]: err instanceof Error ? err.message : '打开终端失败，可改点右侧「复制」手动运行',
+        [providerId]: tr('未能打开终端。复制命令后可手动运行。', 'Could not open a terminal. Copy the command and run it manually.'),
       }));
     }
   };
@@ -723,6 +735,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   };
 
   const handleSave = async () => {
+    if (hasKeyReview || saving) return;
     setSaveError(false);
     setSaving(true);
     try {
@@ -744,7 +757,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
         : tr('保存后检测', 'Save to check');
       return <span className="health-pill">{label} · {status}</span>;
     }
-    if(h.installed && !h.version)return <span className="health-pill" title={h.resolvedPath}>{label} · {tr('待验证','Found, version unverified')}</span>;
+    if(h.installed && !h.version)return <span className="health-pill" title={h.resolvedPath}>{label} · {tr('已发现，版本未验证','Found, version unverified')}</span>;
     return (
       <span className={`health-pill ${h.installed ? 'ok' : 'miss'}`} title={[h.resolvedPath, h.version].filter(Boolean).join('\n')}>
         {h.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
@@ -779,6 +792,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             <button aria-pressed={route === 'api'} onClick={() => setRoute('api')}>{tr('API 直连', 'Direct API')}</button>
             {onOpenInvite && <button onClick={() => requestLeave(onOpenInvite)}>{tr('邀请 AI 窗口', 'Invite AI')} <ArrowRight size={13}/></button>}
           </div>
+          <ConnectionGuide route={route} />
           {route==='desktop' ? <section className="pool-desktops">
             {(checking || inventory?.state!=='ok' || !installedApps.length) && <p className="pool-hint" role="status">
               {checking ? tr('检测中…','Checking…') : inventory?.state==='unsupported' ? tr('仅支持 Windows','Windows only')
@@ -786,7 +800,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             </p>}
             <ul>{installedApps.map(({name})=>
               <li key={name}><strong>{name}</strong>
-                {name==='豆包' && <span className="health-pill">{tr('支持收发','Relay supported')}</span>}
+                {name==='豆包' && <span className="health-pill">{tr('有收发入口，未验证','Relay available; not verified')}</span>}
               </li>)}</ul>
             <details className="pool-tools">
               <summary>{tr('找不到应用？','Missing an app?')}</summary>
@@ -889,11 +903,28 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             const isApi = connType !== 'cli';
             const saved = healthMap.get(p.id);
             const h = saved?.command === p.command ? saved : undefined;
-            const lastTest = testResults[p.id];
-            const testState = lastTest?.testing || lastTest?.tested === p ? lastTest : undefined;
-            const isLocalApi = p.connectionType === 'openai_api' && isLoopbackApi(p.apiBaseUrl);
-            const apiReady = isApi && Boolean((p.apiKey?.trim() || isLocalApi) && p.model?.trim());
+            const probe = testResults[p.id];
+            const setupIssue = providerSetupIssue(p);
+            const keyReview = needsKeyReview(p);
+            const configHint = keyReview ? tr('线路已更改，请重新输入该服务的密钥或清空旧密钥。', 'Endpoint changed. Enter the correct key for this service or clear the old key.')
+              : setupIssue === 'key' ? tr('缺少 API 密钥', 'API key needed')
+              : setupIssue === 'deployment' ? tr('缺少 Azure 部署名', 'Azure deployment name needed')
+              : setupIssue === 'model' ? tr('缺少模型 ID', 'Model ID needed')
+              : setupIssue === 'endpoint' ? tr('请填写有效的 HTTP(S) 服务地址，不要在 URL 中加入凭证。', 'Enter a valid HTTP(S) endpoint without credentials in the URL.')
+              : setupIssue === 'command' ? tr('缺少 CLI 命令', 'CLI command needed')
+              : setupIssue === 'codex-model' ? tr('先选择一个具体的 Codex 模型，再测试。', 'Choose a specific Codex model before testing.')
+              : setupIssue === 'mock' ? tr('当前使用模拟模式，不可验证真实发送。', 'This configuration uses simulation and cannot verify a real send.')
+              : undefined;
             const guide = getProviderGuide(p);
+            const guideSteps = !isEn ? guide.steps : isApi ? [
+              'Use the provider console for the service URL and credentials.',
+              connType === 'azure_openai' ? 'Enter the deployment name, not the base model name.' : 'Enter the exact model ID from that provider.',
+              'Use Send test message to verify a text reply. Save the connection before refreshing the model catalog.',
+            ] : [
+              'Use the official installation and sign-in instructions below, then check the environment again.',
+              'Choose a specific model if prompted. Discovery alone does not confirm your sign-in.',
+              'Send a test message, then save your changes.',
+            ];
             const connLabelMap: Record<ProviderConnectionType, string> = isEn
               ? {
                   cli: 'Subscription (Local CLI)',
@@ -932,17 +963,20 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     {isApi ? (
                       <span className="health-pill">
-                        {apiReady ? tr('信息已填', 'Fields filled') : isLocalApi || p.apiKey?.trim()
-                          ? tr('待填模型名', 'Model needed') : tr('待填密钥', 'Key needed')}
+                        {configHint ? tr('配置待完善', 'Setup incomplete')
+                          : tr('已配置，非连通证明', 'Configured, not proof of connectivity')}
                       </span>
                     ) : renderStatus(h, p.command)}
+                    {probeState(p, probe) === 'verified' && <span className="health-pill ok">
+                      {tr('真实文本发送已验证', 'Real text send verified')}
+                    </span>}
                     {!isApi && h?.command === 'agy' && !h.installed && localClis['gemini-cli'] && (
                       <span className="health-pill ok" title={localClis['gemini-cli']}>
                         {tr('已找到 Gemini CLI，可在上方选择模型', 'Gemini CLI found. Choose models above.')}
                       </span>
                     )}
 
-                    <button className="btn btn-sm" aria-expanded={expanded === p.id}
+                    <button className="btn btn-sm" aria-expanded={expanded === p.id} aria-controls={`provider-config-${idx}`}
                       onClick={() => {
                         pendingCard.current = expanded === p.id ? null : p.id;
                         setExpanded(pendingCard.current);
@@ -962,7 +996,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                   </div>
                 </div>
 
-                {expanded === p.id && <>
+                {expanded === p.id && <div id={`provider-config-${idx}`}>
                 {/* Common row: Display Name + Relay + Connection Mode */}
                 <div className="grid-2" style={{ marginTop: 10 }}>
                   <div className="field" style={{ marginBottom: 8 }}>
@@ -1004,12 +1038,17 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                   </select>
                 </div>
 
+                {!isApi && keyReview && <div className="pool-hint">
+                  {configHint} <button type="button" className="btn btn-sm" onClick={() => updateField(idx, { apiKey: '' })}>
+                    {tr('清空旧 API 密钥', 'Clear previous API key')}
+                  </button>
+                </div>}
                 {isApi ? (
                   <>
                     {/* API Step-by-Step Guide & Quick Actions */}
                     <div className="provider-guide-box">
                       <div className="provider-guide-head">
-                        <strong>配置步骤</strong>
+                        <strong>{tr('配置步骤', 'Setup steps')}</strong>
                         <div className="provider-quick-links">
                           {guide.apiKeyUrl && (
                             <button
@@ -1018,7 +1057,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                               onClick={() => openExternal(guide.apiKeyUrl!)}
                             >
                               <KeyRound size={11} />
-                              <span>{guide.apiKeyLabel || '去官网获取 API Key'}</span>
+                              <span>{isEn ? 'Provider console' : guide.apiKeyLabel || '去官网获取 API Key'}</span>
                               <ExternalLink size={11} />
                             </button>
                           )}
@@ -1028,20 +1067,20 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                               className="btn btn-sm"
                               onClick={() => openExternal(guide.docsUrl!)}
                             >
-                              <span>{guide.docsLabel || '官方文档'}</span>
+                              <span>{isEn ? 'Official documentation' : guide.docsLabel || '官方文档'}</span>
                               <ExternalLink size={11} />
                             </button>
                           )}
                         </div>
                       </div>
                       <ol className="provider-guide-steps">
-                        {guide.steps.map((s, si) => (
+                        {guideSteps.map((s, si) => (
                           <li key={si}>{s}</li>
                         ))}
                       </ol>
                       {connType === 'openai_api' && (
                         <div className="provider-quick-fills">
-                          <span className="provider-quick-fills-label">一键填地址：</span>
+                          <span className="provider-quick-fills-label">{tr('一键填地址：', 'Endpoint presets:')}</span>
                           {OPENAI_COMPAT_QUICK_FILLS.map((qf) => (
                             <button
                               key={qf.label}
@@ -1065,10 +1104,10 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
 
                     <div className="grid-2">
                       <div className="field" style={{ marginBottom: 8 }}>
-                        <label>
-                          {connType === 'azure_openai' ? 'Azure Endpoint / 完整部署 URL' : 'API Base URL'}
+                        <label htmlFor={`provider-endpoint-${idx}`}>
+                          {connType === 'azure_openai' ? tr('Azure 终结点 / 完整部署 URL', 'Azure endpoint / deployment URL') : 'API Base URL'}
                         </label>
-                        <input
+                        <input id={`provider-endpoint-${idx}`}
                           className="input"
                           placeholder={
                             connType === 'azure_openai'
@@ -1080,10 +1119,10 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                         />
                       </div>
                       <div className="field" style={{ marginBottom: 8 }}>
-                        <label>
-                          {connType === 'azure_openai' ? '部署名（Deployment Name）*' : '模型名称（Model ID）*'}
+                        <label htmlFor={`provider-model-${idx}`}>
+                          {connType === 'azure_openai' ? tr('部署名 *', 'Deployment name *') : tr('模型 ID *', 'Model ID *')}
                         </label>
-                        <input
+                        <input id={`provider-model-${idx}`}
                           className="input"
                           placeholder={
                             connType === 'azure_openai'
@@ -1097,52 +1136,28 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                     </div>
 
                     <div className="field" style={{ marginBottom: 8 }}>
-                      <label>API Key（仅加密/明文保存在你本地电脑 data/providers.json，不上传）</label>
+                      <label htmlFor={`provider-key-${idx}`}>API Key</label>
                       <div style={{ display: 'flex', gap: 6 }}>
-                        <input
+                        <input id={`provider-key-${idx}`}
                           type={visibleKeys[p.id] ? 'text' : 'password'}
                           className="input"
+                          autoComplete="off"
+                          spellCheck={false}
                           placeholder="sk-..."
                           value={p.apiKey || ''}
                           onChange={(e) => updateField(idx, { apiKey: e.target.value })}
                         />
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ flexShrink: 0 }}
-                          title={visibleKeys[p.id] ? '隐藏' : '显示'}
-                          onClick={() =>
-                            setVisibleKeys((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
-                          }
-                        >
+                        <button type="button" className="btn" style={{ flexShrink: 0 }}
+                          aria-label={visibleKeys[p.id] ? tr('隐藏密钥', 'Hide API key') : tr('显示密钥', 'Show API key')}
+                          onClick={() => setVisibleKeys((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}>
                           {visibleKeys[p.id] ? <EyeOff size={14} /> : <Eye size={14} />}
                         </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ flexShrink: 0 }}
-                          disabled={testState?.testing}
-                          onClick={() => void handleTestApi(p)}
-                        >
-                          <PlugZap size={14} />
-                          {testState?.testing ? tr('测试中...', 'Testing...') : tr('发送测试消息', 'Send test message')}
-                        </button>
                       </div>
+                      <small>{tr('密钥由本地服务保存，并发送给所配置的 API 服务用于认证。请核对服务地址。',
+                        'The local service stores your key and sends it to the configured API endpoint for authentication. Check the endpoint.')}</small>
                     </div>
-
-                    {testState && !testState.testing && (
-                      <div
-                        style={{
-                          fontSize: 12,
-                          padding: '6px 10px',
-                          borderRadius: 8,
-                          background: testState.ok ? '#dcfce7' : '#fee2e2',
-                          color: testState.ok ? '#166534' : '#991b1b',
-                        }}
-                      >
-                        {testState.message}
-                      </div>
-                    )}
+                    {configHint && <p className="pool-hint" role="status">{configHint}</p>}
+                    <ProviderVerification provider={p} probe={probe} disabled={Boolean(configHint)} onTest={() => void handleTestApi(p)} />
                   </>
                 ) : (
                   <>
@@ -1259,7 +1274,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                               className="btn btn-sm"
                               onClick={() => openExternal(guide.docsUrl!)}
                             >
-                              <span>{guide.docsLabel || tr('官方文档', 'Docs')}</span>
+                              <span>{isEn ? 'Official documentation' : guide.docsLabel || '官方文档'}</span>
                               <ExternalLink size={11} />
                             </button>
                           )}
@@ -1288,33 +1303,14 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                             <RefreshCw size={11} className={checking ? 'spin' : ''} />
                             <span>{tr('刷新状态', 'Refresh')}</span>
                           </button>
-                          {h?.installed && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={testState?.testing}
-                              title={tr(
-                                '真实调用一次：发一句「回复 OK」，确认已登录、能回复。会用掉很少一点订阅额度。',
-                                'One real call ("reply OK") to confirm it is signed in and answers. Uses a little quota.',
-                              )}
-                              onClick={() => void handleTestApi(p)}
-                            >
-                              <PlugZap size={11} />
-                              <span>{testState?.testing ? tr('测试中…', 'Testing…') : tr('发送测试消息', 'Send test message')}</span>
-                            </button>
-                          )}
                         </div>
                       </div>
 
                       <ol className="provider-guide-steps">
-                        {guide.steps.map((s, si) => (
+                        {guideSteps.map((s, si) => (
                           <li key={si}>{s}</li>
                         ))}
                       </ol>
-
-                      {testState && !testState.testing && (
-                        <div className={`provider-cli-test ${testState.ok ? 'is-ok' : 'is-fail'}`}>{testState.message}</div>
-                      )}
 
                       {(p.installCmd || p.loginCmd) && (
                         <div className="provider-cmd-list">
@@ -1355,7 +1351,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                                   <Copy size={11} />
                                   {copiedKey === `${p.id}-install`
                                     ? copyOpenTerminal
-                                      ? tr('已复制并开终端', 'Copied + Opened')
+                                      ? tr('已复制', 'Copied')
                                       : tr('已复制', 'Copied')
                                     : copyOpenTerminal
                                       ? tr('复制并开终端', 'Copy + Terminal')
@@ -1401,7 +1397,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                                   <Copy size={11} />
                                   {copiedKey === `${p.id}-login`
                                     ? copyOpenTerminal
-                                      ? tr('已复制并开终端', 'Copied + Opened')
+                                      ? tr('已复制', 'Copied')
                                       : tr('已复制', 'Copied')
                                     : copyOpenTerminal
                                       ? tr('复制并开终端', 'Copy + Terminal')
@@ -1414,12 +1410,18 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                       )}
 
                       {terminalNotice[p.id] && (
-                        <div className="provider-terminal-notice">{terminalNotice[p.id]}</div>
+                        <div role="status" className="provider-terminal-notice">{terminalNotice[p.id]}</div>
                       )}
                     </div>
+                    {configHint && <p className="pool-hint" role="status">{configHint}</p>}
+                    {!configHint && !h?.installed && <p className="pool-hint">
+                      {tr('未找到 CLI？安装后保存变更并点「检测环境」。已知可用的命令也可直接测试。',
+                        'CLI not found? Install it, save edits, and check the environment. You can still test a command you know works.')}
+                    </p>}
+                    <ProviderVerification provider={p} probe={probe} disabled={Boolean(configHint)} onTest={() => void handleTestApi(p)} />
                   </>
                 )}
-                </>}
+                </div>}
               </div>
             );
           })}
@@ -1436,7 +1438,8 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
           <button className="btn" onClick={() => requestLeave(onClose)} disabled={saving}>
             {tr('取消', 'Cancel')}
           </button>
-          <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
+          {hasKeyReview && <span role="status">{tr('保存前请处理改过服务地址的 API 密钥。', 'Review API keys for changed endpoints before saving.')}</span>}
+          <button className="btn btn-primary" onClick={handleSave} disabled={saving || hasKeyReview}>
             <Save size={14} />
             {saving ? tr('保存中...', 'Saving...') : tr('保存模型池', 'Save Model Pool')}
           </button>

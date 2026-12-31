@@ -210,6 +210,21 @@ test('local provider API protects writes and masks every response after a legacy
     });
     assert.equal(put.status, 200);
     assert.equal(loadProviders()[0].apiKey, FIRST_KEY, 'round-tripping the UI mask retains the key');
+    // A separate editor may have a stale endpoint. Reject the whole save or probe
+    // before transport or mutation, including for PATCH with no explicit key field.
+    const destinationChange = { connectionType: 'openai_api', apiBaseUrl: 'http://127.0.0.1:1/route-fixture' };
+    const altered = { ...first.providers[0], ...destinationChange };
+    const bytes = fs.readFileSync(file);
+    for (const [suffix, method, body] of [
+      ['', 'PUT', { providers: [altered] }],
+      ['/' + original.id, 'PATCH', destinationChange],
+      ['/test', 'POST', { provider: altered }],
+    ] as const) {
+      const refused = await fetch(url + suffix, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(refused.status, 409);
+      assert.doesNotMatch(await refused.text(), /sk-fixture|route-fixture/);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+    }
     const patch = async (apiKey: string) => fetch(url + '/' + original.id, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },

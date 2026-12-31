@@ -1,0 +1,48 @@
+name: Windows package verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: 'Full 40-character SHA of the reviewed commit selected for this run.'
+        required: true
+        type: string
+      upload_review_artifact:
+        description: 'Upload the unsigned candidate for 7 days. Enable only if repository readers are authorized to download it.'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Package verification tests
+        run: node --test tests/release-verify.test.mjs
+      - name: Build and verify portable candidate
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: node scripts/release-verify.mjs build "$env:EXPECTED_COMMIT"
+      - name: Upload exactly the reviewed files
+        if: ${{ inputs.upload_review_artifact == true }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rinne-portable-review-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            release/Multi-Agent-Workflow-Portable.exe
+            release/package-review.json
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

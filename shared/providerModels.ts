@@ -37,6 +37,12 @@ export function configuredModelPickerSources(providers: ProviderConfig[]): Model
     });
 }
 
+/** Compare the configured destination, not just the host: paths can select different proxy tenants. */
+export function sameCredentialRoute(a: Pick<ProviderConfig, 'connectionType' | 'apiBaseUrl'>, b: Pick<ProviderConfig, 'connectionType' | 'apiBaseUrl'>): boolean {
+  const endpoint = (url?: string) => (url || '').trim().replace(/\/+$/, '');
+  return (a.connectionType || 'cli') === (b.connectionType || 'cli') && endpoint(a.apiBaseUrl) === endpoint(b.apiBaseUrl);
+}
+
 export function isLoopbackApi(baseUrl?: string): boolean {
   try {
     const url = new URL(baseUrl || '');

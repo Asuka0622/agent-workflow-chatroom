@@ -43,3 +43,19 @@ test('connection tests send only the probe and require OK from each API format',
     assert.match(denied.message,/密钥/);
   }
 });
+
+
+test('credentialed API adapters pin every request to the selected endpoint', async t => {
+  const requests: RequestInit[] = [];
+  t.mock.method(globalThis, 'fetch', (_input: unknown, init: RequestInit) => {
+    requests.push(init);
+    return Promise.resolve(Response.json({}));
+  });
+  for (const connectionType of ['openai_api', 'azure_openai', 'anthropic_api', 'gemini_api'] as const) {
+    await testProviderConnection(fakeProvider('probe', 'ok', '', {
+      connectionType, apiBaseUrl: 'https://unit-fixture.invalid', model: 'fixture', apiKey: 'fixture-only',
+    }));
+  }
+  assert.equal(requests.length, 4);
+  assert.ok(requests.every(req => req.redirect === 'error'));
+});

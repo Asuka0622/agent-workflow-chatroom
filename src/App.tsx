@@ -11,6 +11,7 @@ import { Reply as ReplyIcon } from 'lucide-react';
 import { SelectionQuote } from './components/SelectionQuote';
 import { isQuote, makeQuote, quoteSource, replaceQuote, quoteDraft, type QuoteDraft } from './messageQuote';
 import { BookmarkButton, MessageSearch } from './components/MessageSearch';
+import { buildChatFeed } from './chatFeed';
 import { FeedNavigation } from './components/FeedNavigation';
 import { composerAction } from './composerAction';
 import { ComposerEnhance } from './components/ComposerEnhance';
@@ -155,6 +156,7 @@ import {
   diagnoseMessageError,
 } from './components/TroubleshootModal';
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
 const draftPrefix = 'ag:room-text:';
 const resumeKey = 'ag:resume-draft';
 function readDraft(key: string) {
@@ -1015,10 +1017,10 @@ export const App: React.FC = () => {
     return unsub;
   }, [activeRun?.id]);
 
-  const doneAssistantCount = useMemo(
-    () => (activeRun?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done').length,
-    [activeRun?.messages],
-  );
+  const messages = activeRun?.messages ?? EMPTY_MESSAGES;
+  const feed = useMemo(() => buildChatFeed(messages), [messages]);
+  const groupedMessages = useMemo(() => groupReplies(feed.visible), [feed]);
+  const { doneAssistantCount, hasStreamingMsg, isFreshRoom, lastRealMessage, messageCount, pending: pendingList } = feed;
   useEffect(() => {
     if (doneAssistantCount > 0) {
       void refreshMemberUsage();
@@ -2223,7 +2225,7 @@ export const App: React.FC = () => {
     const attachmentsToSend = workflowRequest?.attachments ?? (overrideContent !== undefined ? [] : pendingAttachments);
     if (!text && attachmentsToSend.length === 0) return;
     const quote = attachmentsToSend.find(isQuote);
-    if (quote && !quoteSource(quote, activeRun?.messages ?? [])) {
+    if (quote && !quoteSource(quote, feed.getMessage)) {
       flash(tr('原消息已不可用，请先移除引用', 'Remove the unavailable quote before sending'));
       return;
     }
@@ -3113,32 +3115,19 @@ export const App: React.FC = () => {
     }
   };
 
-  const messages = activeRun?.messages || [];
-  const hasStreamingMsg = useMemo(
-    () => messages.some((m) => m.role === 'assistant' && m.status === 'streaming'),
-    [messages],
-  );
   useEffect(() => {
     if (!hasStreamingMsg) return;
     setWakeNowTick(Date.now());
     const id = window.setInterval(() => setWakeNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [hasStreamingMsg]);
-  const realMessages = messages.filter((m) => m.role !== 'system');
 
   // Who a message goes to when nobody is picked or @-mentioned:
   // the members who replied after your last message, else the only online member.
   const impliedTargets: { ids: string[]; reason: 'last' | 'only' } | null = (() => {
     if (selectedTargets.length > 0) return null;
-    const lastUserIdx = realMessages.map((m) => m.role).lastIndexOf('user');
-    if (lastUserIdx >= 0) {
-      const repliers = realMessages
-        .slice(lastUserIdx + 1)
-        .filter((m) => m.role === 'assistant' && activeMemberIds.includes(m.senderId))
-        .map((m) => m.senderId);
-      const ids = Array.from(new Set(repliers));
-      if (ids.length > 0) return { ids, reason: 'last' };
-    }
+    const ids = feed.repliers.filter(id => activeMemberIds.includes(id));
+    if (ids.length > 0) return { ids, reason: 'last' };
     if (activeMemberIds.length === 1) return { ids: [...activeMemberIds], reason: 'only' };
     return null;
   })();
@@ -3149,10 +3138,6 @@ export const App: React.FC = () => {
     ? tr('选择接收人', 'Choose recipients')
     : recipientNames.join(isEn ? ', ' : '、');
   const recipientTitle = recipientLabel;
-  const systemNotices = messages.filter(
-    (m) => m.role === 'system' && !m.content.startsWith('欢迎来到'),
-  );
-  const isFreshRoom = realMessages.length === 0 && systemNotices.length === 0;
 
   const runWorkflow = activeRun?.workflow ?? workflow;
   // Keep approval in the order of the workflow that started this run.
@@ -3183,7 +3168,6 @@ export const App: React.FC = () => {
   ) : sidebarMembers;
 
   // Mascot mood follows the room: approval > error > working > nobody online > listening > done > idle
-  const lastRealMessage = realMessages[realMessages.length - 1];
   const rinneState: RinneState = isWaitingApproval
     ? 'approval'
     : activeRun?.status === 'failed' || lastRealMessage?.status === 'error'
@@ -3281,7 +3265,7 @@ export const App: React.FC = () => {
       createdAt: activeRun?.createdAt,
       workspace: repo.split(/[\\/]/).pop() || 'workspace',
       statusLabel: statusLabel[activeRun?.status || 'idle'] || tr('待启动', 'Ready'),
-      messageCount: realMessages.length,
+      messageCount,
       requirement: activeRun?.requirement,
     };
   })();
@@ -3639,7 +3623,7 @@ export const App: React.FC = () => {
                     setRenamingRoomId(r.id);
                     setRoomTitleDraft(r.title);
                   };
-                  const count = current ? realMessages.length : messageCounts.get(r.id) ?? 0;
+                  const count = current ? messageCount : messageCounts.get(r.id) ?? 0;
                   const status = {
                     idle: tr('待命', 'Idle'), running: tr('运行中', 'Running'),
                     waiting_approval: tr('待拍板', 'Approval'), completed: tr('已完成', 'Done'),
@@ -4669,7 +4653,7 @@ export const App: React.FC = () => {
                 <span>{issueLabel(activeRun?.id)}</span>
                 <span className="jr-rh-title">{tl(activeRun?.title)}</span>
                 <span className="jr-rh-count">
-                  {isEn ? `${realMessages.length} messages` : `${realMessages.length} 条消息`}
+                  {isEn ? `${messageCount} messages` : `${messageCount} 条消息`}
                 </span>
                 <button
                   type="button"
@@ -4760,7 +4744,7 @@ export const App: React.FC = () => {
                             <div className="msg-attachments">
                               {msg.attachments.map((att) =>
                                 isQuote(att) ? (() => {
-                                  const source = quoteSource(att, messages);
+                                  const source = quoteSource(att, feed.getMessage);
                                   const preview = source && (att.id.startsWith('excerpt:')
                                     ? (att.textContent ? att : undefined) : makeQuote(source, att.name));
                                   return <button type="button" className="chat-quote-source" key={att.id}
@@ -4799,7 +4783,7 @@ export const App: React.FC = () => {
                   const liveProfile = memberProfileMap[msg.senderId];
                   const displaySenderName = authorLabel(msg,liveProfile?.name || msg.senderName);
                   const issue=<RecordIssue msg={msg} room={activeRun?.id} member={displaySenderName}
-                    details={activeRun?.messages.find(m=>m.id===msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
+                    details={feed.getMessage(msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
                     onToast={flash} onView={()=>setShowTroubleshoot(true)}/>;
                   const displayAvatar = liveProfile?.avatar ?? msg.avatar;
                   const displayColor = liveProfile?.color || msg.accentColor || '#18181b';
@@ -4853,7 +4837,7 @@ export const App: React.FC = () => {
                           <MarkdownView content={msg.content} />
                         </FoldableContent>}
                         {msg.content.includes('workspace-edit') && activeRun && <SuggestedEdits room={activeRun.id} msg={msg}
-                          parent={activeRun.messages.find(parent=>parent.id===msg.replyTo)}/>}
+                          parent={feed.getMessage(msg.replyTo)}/>}
                         {msg.relayEnd && (
                           <div style={{fontSize:12,opacity:0.72,marginTop:10}}>
                             {msg.relayEnd === 'limit' ? tr('已达到本轮接力上限','Relay limit reached')
@@ -4986,13 +4970,8 @@ export const App: React.FC = () => {
                     </article>
                   );
                   };
-                  const visible = messages.filter(
-                    (m) =>
-                      !(m.role === 'system' && m.content.startsWith('欢迎来到')) &&
-                      m.status !== 'streaming',
-                  );
                   // several members answering the same message: one card, read one reply at a time
-                  return groupReplies(visible).map((item) =>
+                  return groupedMessages.map((item) =>
                     item.kind === 'msg' ? (
                       renderMsg(item.msg)
                     ) : (
@@ -5015,9 +4994,6 @@ export const App: React.FC = () => {
 
                 {/* Dedicated Live Waiting / Processing Tray (strictly separate from formal reply cards!) */}
                 {(() => {
-                  const pendingList = messages.filter(
-                    (m) => m.role === 'assistant' && !m.retracted && m.status === 'streaming',
-                  );
                   if (pendingList.length === 0) return null;
                   return (
                     <section className="live-pending-tray" role="status" aria-live="polite">
@@ -5043,7 +5019,7 @@ export const App: React.FC = () => {
                           const liveProfile = memberProfileMap[msg.senderId];
                           const displaySenderName = authorLabel(msg,liveProfile?.name || msg.senderName);
                           const issue=<RecordIssue msg={msg} room={activeRun?.id} member={displaySenderName}
-                    details={activeRun?.messages.find(m=>m.id===msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
+                    details={feed.getMessage(msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
                     onToast={flash} onView={()=>setShowTroubleshoot(true)}/>;
                   const displayAvatar = liveProfile?.avatar ?? msg.avatar;
                           const displayColor = liveProfile?.color || msg.accentColor || '#18181b';
@@ -5567,7 +5543,7 @@ export const App: React.FC = () => {
         </div>
 
         <SelectionQuote feed={feedRef} notify={flash} onQuote={(id, text, instruction) => {
-          const msg = messages.find(m => m.id === id);
+          const msg = feed.getMessage(id);
           if (!msg || msg.retracted || msg.status === 'streaming') return;
           const sender = msg.role === 'user' ? tr('我', 'Me') : authorLabel(msg,memberProfileMap[msg.senderId]?.name || msg.senderName);
           beginQuote(msg, sender, text, instruction);

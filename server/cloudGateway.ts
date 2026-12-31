@@ -2,6 +2,7 @@ import express from 'express';
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {createServer} from 'node:http';
 import type {ChatMessage} from '../shared/types.js';
+import {MANAGED_GATEWAY_PORT} from '../shared/cloudTransport.js';
 
 export type Member={id:string;name:string;manual:boolean;canEdit?:boolean};
 type JobStatus='pending'|'running'|'review'|'done'|'failed'|'denied'|'unknown';
@@ -11,6 +12,8 @@ type CloseReason='disconnect'|'expired'|'scope';
 type GatewayOptions={
   /** Revalidate local authorization without trusting any request data. */
   authorized?:()=>boolean;
+  /** Managed sessions use a reserved fixed port and a separate reachability credential. */
+  managed?:boolean;
   onClose?:(reason:CloseReason)=>void;
   sessionMs?:number;
   acknowledgementMs?:number;
@@ -41,6 +44,12 @@ export async function openGateway(members:Member[],auto:boolean,dispatch:Dispatc
   const token=randomBytes(32).toString('base64url');
   const bearer=Buffer.from('Bearer '+token);
   const session=randomUUID();
+  // The probe grants no task or member-list access. Local confirmation compares
+  // what the intended external client actually received, without probing any URL.
+  const checkToken=options.managed?randomBytes(24).toString('base64url'):undefined;
+  const checkBearer=checkToken?Buffer.from('Bearer '+checkToken):undefined;
+  const receipt=checkToken?randomBytes(6).toString('hex').toUpperCase():undefined;
+  let checkSeen=false,routeConfirmed=false;
   const jobs=new Map<string,Job>();
   const byKey=new Map<string,Job>();
   const lifetime=options.sessionMs??30*60_000;
@@ -132,7 +141,13 @@ export async function openGateway(members:Member[],auto:boolean,dispatch:Dispatc
   app.use((req,res,next)=>{
     res.set('Cache-Control','no-store');
     const candidate=Buffer.from(req.get('Authorization')||'');
-    if(req.get('Origin')!==undefined||candidate.length!==bearer.length||!timingSafeEqual(candidate,bearer)||!active()){
+    if(req.get('Origin')===undefined && req.method==='GET' && req.originalUrl==='/members' &&
+       checkBearer && !routeConfirmed && candidate.length===checkBearer.length && timingSafeEqual(candidate,checkBearer) && active()){
+      checkSeen=true;
+      res.json({receipt});return;
+    }
+    if(req.get('Origin')!==undefined||(options.managed&&!routeConfirmed)||
+       candidate.length!==bearer.length||!timingSafeEqual(candidate,bearer)||!active()){
       res.sendStatus(403);return;
     }
     const now=Date.now();
@@ -205,7 +220,7 @@ export async function openGateway(members:Member[],auto:boolean,dispatch:Dispatc
 
   await new Promise<void>((ok,fail)=>{
     server.once('error',fail);
-    server.listen(0,'127.0.0.1',()=>{server.off('error',fail);ok()});
+    server.listen(options.managed?MANAGED_GATEWAY_PORT:0,'127.0.0.1',()=>{server.off('error',fail);ok()});
   });
   server.on('error',()=>close());
   const address=server.address();
@@ -214,6 +229,17 @@ export async function openGateway(members:Member[],auto:boolean,dispatch:Dispatc
   expiryTimer.unref();
 
   return {port:address.port,token,close,session,active,
+    routeCheck(){
+      if(!active()||!checkToken||routeConfirmed)throw Error('此连接无需检查或已失效');
+      return checkToken;
+    },
+    confirmRoute(value:unknown){
+      if(!active()||!checkSeen||!receipt||typeof value!=='string'||value.toUpperCase()!==receipt)
+        throw Error('未收到匹配的外部回执。请让可信助理重新执行连通性检查。');
+      routeConfirmed=true;
+    },
+    canInvite:()=>active()&&(!options.managed||routeConfirmed),
+    routeConfirmed:()=>routeConfirmed,
     snapshot(){
       if(active())refresh();
       return {session,members:allowed.map(m=>({...m})),auto,expires,lastSeen,

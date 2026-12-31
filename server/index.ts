@@ -1,5 +1,6 @@
 import {codeBuddyLimits,validateCodeBuddy} from './workBuddy.js';
 import {mountCloud} from './cloudAssistant.js';
+import {MANAGED_GATEWAY_PORT} from '../shared/cloudTransport.js';
 import {findLocalApps} from './desktopApps.js';
 import {personalBot} from './personalBot.js';
 import {checkReply,probePrompt} from './connectionProbe.js';
@@ -160,6 +161,12 @@ export interface StartedServer {
 export function createApp(options?: { distDir?: string; portHint?: number; host?: string }) {
   const app = express();
   app.disable('x-powered-by');
+  // Even an OS-assigned ephemeral port or independently mounted createApp() must
+  // never put the local control plane behind an existing managed-gateway route.
+  app.use((req,res,next)=>{
+    if(req.socket.localPort===MANAGED_GATEWAY_PORT){res.sendStatus(404);return}
+    next();
+  });
   const host = options?.host || '127.0.0.1';
 
   const statusOf = (err: unknown, fallback = 400) => errorStatus(err, fallback);
@@ -1611,7 +1618,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const committed = await updateProviders(list => {
         const idx = list.findIndex(p => p.id === req.params.id);
         if (idx < 0) throw new HttpError('未找到对应模型', 404);
-        const next = keepStoredApiKey({ ...list[idx], ...patch, id: list[idx].id }, list[idx]);
+        const next = keepStoredApiKey({ ...list[idx], ...patch, apiKey: patch.apiKey, id: list[idx].id }, list[idx]);
         if (checking && next.command === 'workbuddy-bundled') {
           validateCodeBuddy(next, limits?.[next.model || 'auto']);
         }
@@ -2956,6 +2963,7 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
   }
   const host = options.host || '127.0.0.1';
   const requestedPort = options.port ?? Number(process.env.PORT || 4310);
+  if(requestedPort===MANAGED_GATEWAY_PORT)return Promise.reject(Error('该端口仅供云端助理独立网关使用，请更换主服务端口'));
   const app = createApp({ distDir: options.distDir, portHint: requestedPort, host });
 
   return new Promise((resolve, reject) => {

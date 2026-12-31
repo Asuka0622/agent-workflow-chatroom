@@ -28,6 +28,8 @@ import { standbyCommand } from '../../shared/standby';
 import { DoubaoPanel } from './DoubaoPanel';
 import { Globe } from 'lucide-react';
 import { MemberAvatar } from './MemberAvatar';
+import { ConnectionGuide } from './ConnectionHelp';
+import { mcpHttpSetup } from '../connectionReadiness';
 
 interface InviteAgentModalProps {
   inventory?: Inventory;
@@ -108,59 +110,60 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
     >
   >({});
 
-  const origin = window.location.origin;
+  const origin = typeof window === 'undefined' ? '' : window.location.origin;
 
-  // /mcp is token protected: the config we hand out has to carry the token
-  const [mcpToken, setMcpToken] = useState('');
+  // An HTTP MCP token is for the user's trusted client only, not for display.
+  const [mcpAccess, setMcpAccess] = useState<{ token: string } | 'failed' | null>(null);
+  const [mcpRetry, setMcpRetry] = useState(0);
   React.useEffect(() => {
-    if (scenario !== 'mcp') return;
-    let alive = true;
-    fetch('/api/mcp/token')
+    setMcpAccess(null);
+    if (scenario !== 'mcp' || mcpMode !== 'http') return;
+    const aborter = new AbortController();
+    fetch('/api/mcp/token', { signal: aborter.signal, cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((j: { token?: string | null } | null) => {
-        if (alive && j?.token) setMcpToken(j.token);
+      .then((j: { required?: boolean; token?: unknown } | null) => {
+        if (aborter.signal.aborted) return;
+        if (j?.required === false) setMcpAccess({ token: '' });
+        else if (j?.required === true && typeof j.token === 'string' && j.token) setMcpAccess({ token: j.token });
+        else setMcpAccess('failed');
       })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [scenario]);
+      .catch(() => { if (!aborter.signal.aborted) setMcpAccess('failed'); });
+    return () => aborter.abort();
+  }, [scenario, mcpMode, mcpRetry]);
 
   const chatPrompt = useMemo(() => {
     const address = `--url ${JSON.stringify(origin)}`;
     const room = roomId ? ` --room ${JSON.stringify(roomId)}` : '';
-    const join = `chatroom join --model "<你的具体模型名>" ${address}${room} --json`;
+    const model = tr('你的具体模型名', 'your exact model name');
+    const join = `chatroom join --model "<${model}>" ${address}${room} --json`;
     if (joinMode === 'standby') {
       const wait = standbyCommand(origin, '<agentId>');
+      if (isEn) return [
+        'Join the local chatroom and start continuous standby.',
+        '1. Run ' + join + ' and keep the returned agent ID.',
+        '2. Replace <agentId> with that ID, then run this in the foreground: ' + wait,
+        '3. When you receive "handle_task", answer once and submit with chatroom reply --agent "<agentId>" --task "<taskId>" ' + address + ' --stdin',
+        'Return to step 2 after replying. End standby only on "stop".',
+      ].join('\n');
       return `请加入本地聊天室并开启持续待命。
 1. 运行 \`${join}\`，记住返回的 agentId。
 2. 把下列命令中的 <agentId> 换成刚返回的 ID，再**在当前工具调用里前台阻塞运行** \`${wait}\`（严禁放到后台异步执行，也不要先给我发总结结束本轮，否则新任务到来时后台进程领单即退出，你会漏接任务且心跳断开）。空等会自动续接。
 3. 接到 \`action: "handle_task"\` 后执行任务，并用 \`chatroom reply --agent "<agentId>" --task "<taskId>" ${address} --stdin\` 回传，回传完成后立刻再次前台阻塞运行第 2 步，直到收到 \`action: "stop"\` 再结束待命。`;
     }
+    if (isEn) return 'Register once in the local chatroom. Run ' + join + ' and tell me your model name and how it was registered.';
     return `请一次性加入本地聊天室。运行 \`${join}\`，告诉我你的模型名和最终绑定方式即可。`;
-  }, [origin, roomId, joinMode]);
+  }, [origin, roomId, joinMode, isEn, tr]);
 
   const bridgePrompt = useMemo(() => {
     if (!bridgeResult) return '';
     return `python "${bridgeResult.watchPyPath}"`;
   }, [bridgeResult]);
 
-  const mcpHttpUrl = `${origin}/mcp${mcpToken ? `?token=${encodeURIComponent(mcpToken)}` : ''}`;
-  const mcpHttpConfig = useMemo(
-    () =>
-      JSON.stringify(
-        {
-          mcpServers: {
-            'multi-agent-chatroom': {
-              url: mcpHttpUrl,
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    [mcpHttpUrl],
-  );
+  const mcpToken = mcpAccess && mcpAccess !== 'failed' ? mcpAccess.token : '';
+  const mcpCopyReady = mcpAccess !== null && mcpAccess !== 'failed';
+  const { clipboard: mcpHttpUrl, preview: mcpDisplayedUrl } = mcpHttpSetup(origin, mcpToken);
+  const mcpHttpConfig = (url: string) =>
+    JSON.stringify({ mcpServers: { 'multi-agent-chatroom': { url } } }, null, 2);
   const mcpStdioConfig = useMemo(
     () =>
       JSON.stringify(
@@ -276,16 +279,16 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   };
 
   const triggerBadge = (a: ConnectedAgent) => {
-    if (a.trigger?.type === 'cli') return `⚡ 自动拉起 CLI (${a.trigger.command})`;
-    if (a.trigger?.type === 'webhook') return '⚡ 自动回调 Webhook';
-    if (a.lastBridgeAt) return '📁 文件桥接';
-    return '待命（按需唤醒）';
+    if (a.trigger?.type === 'cli') return tr('已绑定 CLI', 'CLI bound');
+    if (a.trigger?.type === 'webhook') return tr('已配置 Webhook', 'Webhook configured');
+    if (a.lastBridgeAt) return tr('文件桥接', 'File bridge');
+    return a.listening ? tr('正在监听待命', 'Listening on standby') : tr('仅登记，需手动唤醒', 'Registered; manual wake required');
   };
 
   const desktop = agents.find(a => a.id === directOnlyId);
   const [botName,setBotName]=useState("");
   const menu = React.useRef<HTMLDivElement>(null);
-  const anchor = React.useRef(document.activeElement);
+  const anchor = React.useRef(typeof document === 'undefined' ? null : document.activeElement);
   React.useLayoutEffect(() => {
     if (scenario !== 'quick' || !menu.current) return;
     const el = menu.current;
@@ -296,10 +299,10 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
     };
     place();
     el.focus({preventScroll:true});
-    const observer = new ResizeObserver(place);
-    observer.observe(el);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place);
+    observer?.observe(el);
     window.addEventListener('resize', place);
-    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
+    return () => { observer?.disconnect(); window.removeEventListener('resize', place); };
   }, [scenario]);
   if (scenario === 'quick') return (
     <div className="invite-dismiss" onClick={onClose}
@@ -314,7 +317,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
           <small>{tr('工作模式 · 选模型','Work · Models')}</small><ChevronRight size={13}/>
         </button>
         {inventory?.apps.some(app=>app.name==='WorkBuddy')&&<button onClick={()=>{setInitialClient('WorkBuddy');setScenario('clients')}}>
-          <Monitor size={16}/>{tr('WorkBuddy 桌面版','WorkBuddy Desktop')}<small>{tr('自动接入','Auto connect')}</small><ChevronRight size={13}/>
+          <Monitor size={16}/>{tr('WorkBuddy 桌面版','WorkBuddy Desktop')}<small>{tr('已发现','Discovered')}</small><ChevronRight size={13}/>
         </button>}
         <button onClick={()=>{setInitialClient('');setScenario('clients')}}><Monitor size={16}/>{tr('桌面客户端','Desktop apps')}<small>{tr('添加 / 选模型','Add / models')}</small><ChevronRight size={13}/></button>
         {inventory?.apps.filter(a=>['Kimi','千问','Grok','Muse','Dot','Gerkbot','小豆'].includes(a.name)).map(a=>
@@ -328,23 +331,27 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
           return <div key={site} className="invite-site">
             <button onClick={() => ready ? onMention(agent.id,agent.name) : setScenario(site)}>
               <Globe size={16}/>{name}
-              <small>{ready ? tr('@ 点名','Mention') : state?.label || tr('连接','Connect')}</small>
+              <small>{ready ? tr('连接可用 · @','Connected · @') : state?.label || tr('连接','Connect')}</small>
               {!ready && <ChevronRight size={13}/>}
             </button>
             {ready && <button className="invite-settings" aria-label={name+tr('连接设置',' settings')} title={tr('连接设置','Connection settings')} onClick={()=>setScenario(site)}><ChevronRight size={15}/></button>}
           </div>;
         })}
         {discovering && !sources.length && <div role="status" className="invite-section">{tr('正在查找本机模型…','Looking for local models…')}</div>}
+        {sources.length > 0 && <div className="invite-section">{tr('可选连接（未验证发送）', 'Sources (send unverified)')}</div>}
         {sources.map(source=><button key={source.id} onClick={()=>onPick(source)}>
           {source.id.startsWith('api:') ? <Plug size={16}/> : <Terminal size={16}/>}
           <span title={source.label}>{source.label}</span>
           <small>{tr('选模型','Models')}</small><ChevronRight size={13}/>
         </button>)}
-        {providers.length>0 && <div className="invite-section">{tr('已加入','Joined')}</div>}
+        {providers.length>0 && <div className="invite-section">{tr('已加入 · 可点名','Joined · Can mention')}</div>}
         {providers.map(p=><button key={p.id} onClick={()=>onMention(p.id,p.shortName)}>
           {p.connectionType && p.connectionType!=='cli' ? <Plug size={16}/> : <Terminal size={16}/>}
           <span title={memberLabel(p.shortName,providerSource(p),isEn)}>{memberLabel(p.shortName,providerSource(p),isEn)}</span><small>{tr('@ 点名','Mention')}</small>
         </button>)}
+        {providers.length > 0 && <div className="invite-section">
+          {tr('验证发送：先单独 @ 一条纯文本。', 'To verify: mention one member with text only.')}
+        </div>}
         <div className="invite-divider"/>
         {onOpenProviders && <button onClick={onOpenProviders}><Plug size={16}/>{tr('模型池','Model pool')}<small>API / CLI</small><ChevronRight size={13}/></button>}
         <button onClick={() => setScenario('chat')}><Terminal size={16}/>{tr('手动接入','Manual setup')}<small>IDE / MCP</small><ChevronRight size={13}/></button>
@@ -375,13 +382,13 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {copiedKey === "failed" && <p role="alert">{tr("复制失败，请手动选择并复制。","Copy failed. Select and copy manually.")}</p>}
+          {copiedKey === "failed" && <p role="alert">{tr("复制失败，请检查浏览器剪贴板权限。","Copy failed. Check the browser's clipboard permission.")}</p>}
+          <ConnectionGuide route={web ? 'web' : scenario === 'clients' || scenario === 'bot' ? 'desktop' : 'manual'} />
           {scenario==='bot'?<PersonalBot initialName={botName} room={roomId} inventory={inventory} onJoined={onJoined} openClient={name=>{setInitialClient(name);setScenario('clients')}} openBridge={()=>setScenario('mcp')} openPool={onOpenProviders}/>:scenario==='clients'?<DesktopClients onBot={name=>{setBotName(name);setScenario('bot')}} initialClient={initialClient} inventory={inventory} desktop={desktop} room={roomId} onJoined={onJoined} onBack={()=>setScenario('chat')}/>:web ? <DoubaoPanel key={scenario+roomId} room={roomId} site={scenario} /> : <>
-          <div className="invite-scenario-grid" role="tablist" aria-label={tr('选择接入场景', 'Select connection mode')}>
+          <div className="invite-scenario-grid" role="group" aria-label={tr('选择接入场景', 'Select connection mode')}>
             <button
               type="button"
-              role="tab"
-              aria-selected={scenario === 'chat'}
+              aria-pressed={scenario === 'chat'}
               className={`invite-scenario-card ${scenario === 'chat' ? 'active' : ''}`}
               onClick={() => setScenario('chat')}
             >
@@ -394,8 +401,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
 
             <button
               type="button"
-              role="tab"
-              aria-selected={scenario === 'bridge'}
+              aria-pressed={scenario === 'bridge'}
               className={`invite-scenario-card ${scenario === 'bridge' ? 'active' : ''}`}
               onClick={() => setScenario('bridge')}
             >
@@ -408,8 +414,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
 
             <button
               type="button"
-              role="tab"
-              aria-selected={scenario === 'mcp'}
+              aria-pressed={scenario === 'mcp'}
               className={`invite-scenario-card ${scenario === 'mcp' ? 'active' : ''}`}
               onClick={() => setScenario('mcp')}
             >
@@ -452,7 +457,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
 
               <div className="invite-primary-action-row">
                 <span className="invite-micro-hint">
-                  {tr('复制后粘贴到客户端，由它执行。','Paste the instructions into your client to run them.')}
+                  {tr('粘贴到信任的客户端。待命只使用本地心跳，处理任务可能消耗额度。','Paste into a trusted client. Standby uses local heartbeats; answering a task may use quota.')}
                 </span>
                 <button
                   type="button"
@@ -473,7 +478,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
               <div className="invite-step-head">
                 <strong style={{ fontSize: 12.5 }}>
                   {tr(
-                    '专为 AWS Quick 等逐轮对话桌面端设计（单轮直答 + 自动回执，不触发安全拦截）',
+                    '为 AWS Quick 等逐轮对话客户端提供单轮回执',
                     'Designed for turn-based desktop apps (one-shot prompt + file reply, zero polling)',
                   )}
                 </strong>
@@ -563,7 +568,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                 </>
               ) : (
                 <div className="invite-micro-hint">
-                  点「一键登记该成员」后会建好成员与本地回执目录；之后每次在群里 <code>@它</code> 提问，点「复制本轮问题发给对方」发过去即可——单轮直答、顺手写回回执文件，不要求常驻后台轮询，不会触发 AWS Quick 等客户端的安全拒绝。
+                  {tr('登记后会建好回执目录。先单独点名发一条纯文本，复制该轮问题到外部客户端，再写回或手动粘贴回复。', 'Registration creates a reply folder. Mention the member with one text message, copy the prompt into the external client, then write or paste its reply.')}
                 </div>
               )}
             </div>
@@ -607,34 +612,44 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                     }}
                   >
                     <span>
-                      {tr('端点地址：', 'Endpoint: ')}<code>{mcpHttpUrl}</code>
+                      {tr('端点地址：', 'Endpoint: ')}<code>{mcpDisplayedUrl}</code>
                     </span>
                     <button
                       type="button"
                       className="btn btn-sm"
+                      disabled={!mcpCopyReady}
                       onClick={() => void handleCopyText('mcp_url', mcpHttpUrl)}
                     >
                       {copiedKey === 'mcp_url' ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedKey === 'mcp_url' ? tr('已复制地址', 'Copied') : tr('复制地址', 'Copy URL')}
+                      {copiedKey === 'mcp_url' ? tr('已复制地址', 'Copied') : mcpToken ? tr('复制含令牌地址', 'Copy URL with token') : tr('复制地址', 'Copy URL')}
                     </button>
                   </div>
                   <pre className="invite-prompt-box" style={{ maxHeight: 132 }}>
-                    {mcpHttpConfig}
+                    {mcpHttpConfig(mcpDisplayedUrl)}
                   </pre>
+                  {!mcpCopyReady && <div className="invite-primary-action-row">
+                    <span role="status" className="invite-micro-hint">{mcpAccess === 'failed'
+                      ? tr('无法获取 MCP 连接凭证，检查本地服务后重试。', 'Could not get MCP credentials. Check the local service and retry.')
+                      : tr('正在获取 MCP 连接凭证…', 'Getting MCP credentials…')}</span>
+                    {mcpAccess === 'failed' && <button type="button" className="btn btn-sm" onClick={() => setMcpRetry(n => n + 1)}>
+                      {tr('重试', 'Retry')}
+                    </button>}
+                  </div>}
                   <div className="invite-primary-action-row">
                     <span className="invite-micro-hint">
                       {tr(
-                        '挂载后自动提供 6 个群聊工具，直接对它说「加入我的群聊」即可。',
-                        'Exposes 6 chatroom MCP tools — simply tell the client to join your chatroom.',
+                        '仅粘贴到你信任的 MCP 客户端。含令牌的地址或配置不要发到群聊或求助日志。',
+                        'Paste only into a trusted MCP client. Do not share URLs or settings containing the token in chat or support logs.',
                       )}
                     </span>
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={() => void handleCopyText('mcp_http', mcpHttpConfig)}
+                      disabled={!mcpCopyReady}
+                      onClick={() => void handleCopyText('mcp_http', mcpHttpConfig(mcpHttpUrl))}
                     >
                       {copiedKey === 'mcp_http' ? <Check size={14} /> : <Copy size={14} />}
-                      {copiedKey === 'mcp_http' ? tr('已复制 JSON', 'Copied JSON') : tr('一键复制 JSON 配置', 'Copy JSON Config')}
+                      {copiedKey === 'mcp_http' ? tr('已复制 JSON', 'Copied JSON') : mcpToken ? tr('复制含令牌的配置', 'Copy config with token') : tr('复制 JSON 配置', 'Copy JSON config')}
                     </button>
                   </div>
                 </>
@@ -673,8 +688,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
               <Link2 size={13} />
               <span>
                 {tr(
-                  `已接入成员管理（${onlineCount}/${agents.length} 就绪 · 改名 / 绑定 CLI / 移除）`,
-                  `Connected Members (${onlineCount}/${agents.length} ready · Rename / Bind CLI / Remove)`,
+                  `已接入成员管理（${onlineCount}/${agents.length} 已启用）`,
+                  `Connected Members (${onlineCount}/${agents.length} enabled)`,
                 )}
               </span>
             </button>
@@ -683,7 +698,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
               <div style={{ marginTop: 8 }}>
                 {agents.length === 0 ? (
                   <div className="invite-empty">
-                    还没有外部成员。复制上方指令发给对方后，它会自动出现在这里。
+                    {tr('还没有登记外部成员。完成上方的接入步骤后再测试发送。', 'No external members registered. Follow the setup steps above, then test sending.')}
                   </div>
                 ) : (
                   <div className="connected-list">
@@ -801,7 +816,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                                       <span
                                         className={`presence-dot ${!a.online ? 'offline' : a.busy ? 'working' : 'idle'}`}
                                       />
-                                      {!a.online ? '离线' : a.busy ? '工作中' : '在线 · 空闲'}
+                                      {!a.online ? tr('停用', 'Disabled') : a.busy ? tr('工作中', 'Working') : tr('已启用', 'Enabled')}
                                     </span>
                                   </div>
                                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>

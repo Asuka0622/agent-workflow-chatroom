@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {isIP} from 'node:net';
 
 const release='2026.12.2';
 const digest='6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264';
@@ -51,4 +52,21 @@ export function quickTunnel(file:string,port:number,onExit:()=>void){
     });
   });
   return {url,stop};
+}
+
+
+/** Invitation metadata only: never resolve, fetch or follow this URL in the local process. */
+export function managedOrigin(value:unknown):string{
+  const invalid=()=>new Error('请输入你控制的完整 HTTPS 公网域名，不含路径、端口、凭证、查询或片段');
+  // Check the raw spelling first: URL alone normalizes backslashes, empty delimiters,
+  // encoded hosts, and dot segments. Accept an optional single trailing slash.
+  if(typeof value!=='string'||value.length>262||!/^https:\/\/[a-z0-9.-]+\/?$/i.test(value)||/\s/.test(value))throw invalid();
+  let url:URL;
+  try{url=new URL(value)}catch{throw invalid()}
+  const host=url.hostname;
+  const labels=host.split('.');
+  if(host.length>253||isIP(host)||labels.length<2||labels.some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    ||!/[a-z]/.test(labels.at(-1)!)||/(^|\.)(?:localhost|local|internal|lan|home|arpa|onion|invalid|test|example)$/.test(host)
+    ||host.endsWith('.cfargotunnel.com'))throw invalid();
+  return url.origin;
 }
