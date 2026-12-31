@@ -1,3 +1,4 @@
+import { HttpError } from './httpErrors.js';
 import {sendClient} from './desktopClient.js';
 import {askBot} from './personalBot.js';
 import {isClientMember} from '../shared/relayMember.js';
@@ -21,7 +22,7 @@ import { normalizeTokenUsage } from './tokenEstimator.js';
 import { declaredCliModel, isCodexSetupName, modelFromCliArgs } from '../shared/providerModels.js';
 import { runProviderCli } from './cliRunner.js';
 import { loadSavedAgents, saveAgentsList } from './store.js';
-import { resolveMemberBridge } from './bridgePath.js';
+import { bridgeMemberName, BridgeOwnershipError, claimMemberBridge, resolveMemberBridge } from './bridgePath.js';
 
 export function inferRelayName(raw?: {
   relay?: string;
@@ -76,6 +77,8 @@ interface PendingDispatch {
 
 interface InternalAgent {
   info: ConnectedAgent;
+  /** In-memory only: only a successful ownership-checked join may release this member. */
+  bridgeQuarantined?: boolean;
   activeTask?: PendingDispatch;
   pendingDispatches: Map<string, PendingDispatch>;
 }
@@ -136,6 +139,7 @@ export class AgentHub extends EventEmitter {
   }
   private colorCursor = 0;
   private hydrated = false;
+  private ambiguousBridgeNames = new Set<string>();
   private bridgePollTimer: NodeJS.Timeout | null = null;
 
   getBridgeRootDir(): string {
@@ -145,7 +149,13 @@ export class AgentHub extends EventEmitter {
   }
 
   getAgentBridgeDir(agentId: string): string {
+    this.ensureHydrated();
+    this.assertUnambiguousBridge(agentId);
     return resolveMemberBridge(this.getBridgeRootDir(), agentId);
+  }
+
+  private assertUnambiguousBridge(agentId: string): void {
+    if (this.ambiguousBridgeNames.has(bridgeMemberName(agentId).toLowerCase())) throw new BridgeOwnershipError();
   }
 
   private ensureAgentBridgeDirs(agentId: string): {
@@ -155,7 +165,8 @@ export class AgentHub extends EventEmitter {
     doneDir: string;
     stopFile: string;
   } {
-    const baseDir = this.getAgentBridgeDir(agentId);
+    this.assertUnambiguousBridge(agentId);
+    const baseDir = claimMemberBridge(this.getBridgeRootDir(), agentId);
     const tasksDir = path.join(baseDir, 'tasks');
     const repliesDir = path.join(baseDir, 'replies');
     const doneDir = path.join(baseDir, 'done');
@@ -191,6 +202,8 @@ export class AgentHub extends EventEmitter {
     stopFile: string;
     watchPyPath: string;
   } {
+    this.ensureHydrated();
+    if (!this.agents.has(agentId)) throw new HttpError('成员未注册', 404);
     const dirs = this.ensureAgentBridgeDirs(agentId);
     const watchPyPath = path.join(dirs.baseDir, 'watch.py');
     if (!fs.existsSync(watchPyPath)) {
@@ -392,29 +405,46 @@ export class AgentHub extends EventEmitter {
   private ensureHydrated(): void {
     if (this.hydrated) return;
     const saved = loadSavedAgents();
+    // Preflight every saved ID before the first cleanup. Neither saved order nor an old README
+    // establishes which tasks belong to whom if this installation previously shared a directory.
+    const names = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const item of saved) {
+      if (!item?.id) continue;
+      const key = bridgeMemberName(item.id).toLowerCase();
+      if (names.has(key) && names.get(key) !== item.id) ambiguous.add(key);
+      names.set(key, item.id);
+    }
+    this.ambiguousBridgeNames = ambiguous;
     const restored = new Map<string, InternalAgent>();
     for (const item of saved) {
       if (!item?.id) continue;
-      const { tasksDir } = this.ensureAgentBridgeDirs(item.id);
-      // Clean stale task files left from prior server restarts so bridge agents don't waste tokens on dead tasks
+      let available = true;
+      let hasBridgeWatcher = false;
       try {
-        for (const f of fs.readdirSync(tasksDir)) {
-          if (f.endsWith('.json')) fs.unlinkSync(path.join(tasksDir, f));
-        }
-      } catch {
-        // ignore
+        const { baseDir, tasksDir } = this.ensureAgentBridgeDirs(item.id);
+        // Only clean transient tasks after positively establishing this member owns the folder.
+        try {
+          for (const f of fs.readdirSync(tasksDir)) {
+            if (f.endsWith('.json')) fs.unlinkSync(path.join(tasksDir, f));
+          }
+        } catch { /* stale files may still be locked */ }
+        hasBridgeWatcher = fs.existsSync(path.join(baseDir, 'watch.py'));
+      } catch (error) {
+        if (!(error instanceof BridgeOwnershipError)) throw error;
+        available = false; // keep the original record, offline; other members may still operate
       }
-      const hasBridgeWatcher = fs.existsSync(path.join(this.getAgentBridgeDir(item.id), 'watch.py'));
       const pinned = item.trigger?.type === 'cli'
         ? modelFromCliArgs(item.trigger.command, item.trigger.args || [])
         : undefined;
       const knownModel = pinned && isCodexSetupName(item.modelName || item.name) ? pinned : undefined;
       restored.set(item.id, {
+        bridgeQuarantined: !available,
         info: {
           ...item,
           ...(knownModel && { modelName: knownModel, name: formatDisplayName(knownModel, item.relayName) }),
           trigger: item.trigger || { type: 'manual' },
-          online: !item.id.startsWith('deskauto-') && !/^(doubao|deepseek)-web-/.test(item.id) && item.online !== false,
+          online: available && !item.id.startsWith('deskauto-') && !/^(doubao|deepseek)-web-/.test(item.id) && item.online !== false,
           busy: false,
           listening: false,
           lastBridgeAt: item.lastBridgeAt || (hasBridgeWatcher ? item.lastSeenAt : undefined),
@@ -446,7 +476,7 @@ export class AgentHub extends EventEmitter {
       entry.info.lastListenAt = undefined;
       entry.info.lastStandbyEnd = { at, reason: 'stopped' };
     }
-    this.writeBridgeStopFlag(agentId);
+    if (entry) this.writeBridgeStopFlag(agentId);
     this.wakeWaiters(agentId, 'stop');
     if (entry && !has) this.notify();
     return has;
@@ -593,7 +623,19 @@ export class AgentHub extends EventEmitter {
       id = stem;
       for (let suffix = 2; ; suffix++) {
         const existing = this.agents.get(id)?.info;
-        if (!existing) break;
+        if (!existing) {
+          try {
+            this.assertUnambiguousBridge(id);
+            resolveMemberBridge(this.getBridgeRootDir(), id);
+            break;
+          } catch (error) {
+            // An auto-named new member may use another free ID, never the occupied legacy folder.
+            // Keep this bounded even if the filesystem is unavailable or unreadable.
+            if (!(error instanceof BridgeOwnershipError) || suffix > 32) throw error;
+            id = `${stem}-${suffix}`;
+            continue;
+          }
+        }
         const sameModel = (existing.modelName || existing.name).toLowerCase() === rawModel.toLowerCase();
         const sameRelay = !relayName || !existing.relayName || relayName.toLowerCase() === existing.relayName.toLowerCase();
         if (sameModel && sameRelay) break;
@@ -606,6 +648,7 @@ export class AgentHub extends EventEmitter {
     const existing = this.agents.get(id);
 
     if (existing) {
+      existing.bridgeQuarantined = false; // ensureAgentBridgeDirs above has verified ownership
       const effectiveModel = rawModel || existing.info.modelName || existing.info.name;
       const effectiveRelay = relayName || existing.info.relayName || '';
       existing.info.modelName = effectiveModel;
@@ -663,6 +706,7 @@ export class AgentHub extends EventEmitter {
     const entry = this.agents.get(agentId);
     if (!entry) return null;
 
+    if (params.online && entry.bridgeQuarantined) throw new BridgeOwnershipError();
     const trigger = params.trigger || entry.info.trigger;
     const cliModel = trigger?.type === 'cli'
       ? (params.modelName && declaredCliModel(trigger.command, params.modelName)) ||
@@ -787,6 +831,7 @@ export class AgentHub extends EventEmitter {
       return this.dispatchTask(alias.relayParent,{...payload,relayProfile:alias.relayProfile},options);
     }
 
+    if (entry.bridgeQuarantined) throw new BridgeOwnershipError();
     const nativeClient=isClientMember(agentId);
     if(nativeClient && (!options?.clientDirect || payload.kind!=='chat'||!entry.info.online ||
       entry.info.roomId!==payload.roomId || entry.info.busy || entry.info.trigger?.type!==(agentId.startsWith('botapi-')?'webhook':'manual')))
@@ -1189,6 +1234,7 @@ export class AgentHub extends EventEmitter {
     if (!entry) {
       throw new Error('Agent 未注册，请先调用 POST /api/agent/join');
     }
+    if (entry.bridgeQuarantined) throw new BridgeOwnershipError();
     entry.info.online = true;
     entry.info.lastSeenAt = new Date().toISOString();
     const task = this.claimActiveTask(entry, 'pull');
@@ -1199,7 +1245,7 @@ export class AgentHub extends EventEmitter {
   reportProgress(agentId: string, update: string | AgentProgressReport): boolean {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
-    if (!entry) return false;
+    if (!entry || entry.bridgeQuarantined) return false;
     const report = typeof update === 'string' ? { message: update } : update;
     const dispatch = report.taskId ? entry.pendingDispatches.get(report.taskId) : entry.activeTask;
     if (report.taskId && !dispatch) return false;
@@ -1241,6 +1287,7 @@ export class AgentHub extends EventEmitter {
     if (!entry) {
       throw new Error(`未找到已接入成员：${agentId}`);
     }
+    if (entry.bridgeQuarantined) return false;
     entry.info.online = true;
     entry.info.lastSeenAt = new Date().toISOString();
 

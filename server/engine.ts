@@ -328,19 +328,22 @@ export class WorkflowEngine extends EventEmitter {
       return cached;
     }
     const disk = loadRun(runId);
-    if (disk) {
-      if (!Array.isArray(disk.messages)) disk.messages = [];
-      if (!Array.isArray(disk.materials)) disk.materials = [];
-      const recovery = recoverInterruptedRun(disk);
-      if (recovery) this.emitUpdate(disk, recovery);
-      this.runs.set(runId, disk);
-    }
+    return disk ? this.restoreRun(disk) : null;
+  }
+
+  private restoreRun(disk: WorkflowRun): WorkflowRun {
+    if (!Array.isArray(disk.messages)) disk.messages = [];
+    if (!Array.isArray(disk.materials)) disk.materials = [];
+    const recovery = recoverInterruptedRun(disk);
+    if (recovery) this.emitUpdate(disk, recovery);
+    this.runs.set(disk.id, disk);
     return disk;
   }
 
-  listRuns(): WorkflowRun[] {
-    const diskRuns = listRuns();
-    return diskRuns.map((r) => this.getRun(r.id) || r);
+  listRuns(onlyIds?: ReadonlySet<string>): WorkflowRun[] {
+    // Preserve on-disk discovery, ordering and corruption checks; hydrate a cold room
+    // from the validated snapshot already read by the listing, not a second file read.
+    return listRuns(onlyIds).map(disk => this.runs.get(disk.id) ?? this.restoreRun(disk));
   }
 
   addMaterial(

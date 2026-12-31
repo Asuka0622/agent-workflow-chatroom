@@ -1,4 +1,4 @@
-// node --test qa/tools/browser-smoke.mjs
+// npm run test:browser (after a production build and pinned browser setup)
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { replies, sent, withBrowserFixture } from './browser-fixture.mjs';

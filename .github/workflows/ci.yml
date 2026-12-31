@@ -37,3 +37,11 @@ jobs:
       - run: npm ci
       - name: Type checks, all offline tests, build and production HTTP
         run: npm run verify
+      - name: Install pinned Chromium QA tooling
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --prefix qa/browser --ignore-scripts
+          npm run test:browser:install -- --with-deps
+      - name: Production Chromium interaction and long history
+        if: runner.os == 'Linux'
+        run: npm run test:browser

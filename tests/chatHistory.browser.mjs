@@ -1,5 +1,5 @@
 // Optional, real browser acceptance; same isolated fixture and input variables as docs/browser-smoke.md.
-// After npm run build: node --test tests/chatHistory.browser.mjs
+// npm run test:browser (after a production build and pinned browser setup)
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withBrowserFixture } from '../qa/tools/browser-fixture.mjs';

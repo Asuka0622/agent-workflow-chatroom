@@ -23,6 +23,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tests/tsconfig.json && tsc -p tests/tsconfig.frontend.json",
     "test": "node --import tsx --test --test-timeout=60000 \"tests/*.test.ts\" \"tests/*.test.tsx\" \"tests/*.test.mjs\"",
     "test:production": "node --test tests/frontendProduction.mjs",
+    "test:browser:install": "node qa/browser/node_modules/playwright/cli.js install --only-shell chromium",
+    "test:browser": "node --test qa/tools/browser-smoke.mjs tests/chatHistory.browser.mjs",
     "verify": "npm run typecheck && npm test && npm run build && npm run test:production",
     "workbuddy:setup": "npm install --prefix .local-tools/codebuddy --ignore-scripts --no-audit --no-fund --save-exact @tencent-ai/codebuddy-code@2.192.0",
     "workbuddy:login": "node --import tsx scripts/workbuddy-login.cjs",

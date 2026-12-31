@@ -1,0 +1,8 @@
+{
+  "name": "rinne-browser-qa",
+  "private": true,
+  "description": "Optional, isolated Playwright tooling for production browser smoke tests",
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

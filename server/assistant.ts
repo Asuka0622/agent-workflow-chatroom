@@ -441,17 +441,27 @@ function pushNotice(state: AssistantState, content: string, kind: AssistantTurn[
  * One pass of the background loop: report watched rooms that changed (free) and run the daily tasks
  * that are due (one model call each). Returns once due tasks have finished.
  */
-export async function tickAssistant(runs: WorkflowRun[], now = new Date()): Promise<void> {
+export async function tickAssistant(source: WorkflowRun[] | AssistantRoomReader, now = new Date()): Promise<void> {
   let state = loadAssistant();
-  if (!state.watches.length && !state.schedules.length) return;
+  const due = current ? [] : dueSchedules(state, now);
+  if (!state.watches.length && !due.length) return;
+  // A daily digest needs all rooms; a watch only needs the rooms it names.
+  // Do not parse archived transcripts every five seconds while the assistant is idle.
+  const runs = typeof source !== 'function' ? source : source(
+    due.length ? undefined : new Set(state.watches.map(watch => watch.roomId)),
+  );
+  // A watch may clear its approval marker without a notice. Persist real watch
+  // changes, but do not rewrite the entire conversation for an unchanged poll.
+  const previousWatches = state.watches.length ? JSON.stringify(state.watches) : undefined;
   const notices = checkWatches(state, runs, now);
   for (const n of notices) {
     pushNotice(state, n, 'notice');
     assistantEvents.emit('notice', n);
   }
-  const due = current ? [] : dueSchedules(state, now);
   for (const d of due) markScheduleRan(d, now);
-  if (notices.length || due.length || state.watches.length) saveAssistant(state);
+  if (notices.length || due.length || (previousWatches !== undefined && previousWatches !== JSON.stringify(state.watches))) {
+    saveAssistant(state);
+  }
   if (notices.length) assistantEvents.emit('state', state);
 
   for (const task of due) {
@@ -485,16 +495,18 @@ export async function tickAssistant(runs: WorkflowRun[], now = new Date()): Prom
   }
 }
 
+type AssistantRoomReader = (onlyIds?: ReadonlySet<string>) => WorkflowRun[];
+
 let loop: NodeJS.Timeout | null = null;
 let ticking = false;
 
 /** Start checking watched rooms and daily tasks every few seconds (server start). */
-export function startAssistantLoop(getRuns: () => WorkflowRun[], everyMs = 5000): void {
+export function startAssistantLoop(getRuns: AssistantRoomReader, everyMs = 5000): void {
   if (loop) return;
   loop = setInterval(() => {
     if (ticking) return;
     ticking = true;
-    void tickAssistant(getRuns())
+    void tickAssistant(getRuns)
       .catch(() => undefined)
       .finally(() => {
         ticking = false;

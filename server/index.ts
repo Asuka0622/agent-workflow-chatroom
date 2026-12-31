@@ -2987,7 +2987,7 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
   const app = createApp({ distDir: options.distDir, portHint: requestedPort, host });
 
   return new Promise((resolve, reject) => {
-    startAssistantLoop(() => engine.listRuns());
+    startAssistantLoop((onlyIds) => engine.listRuns(onlyIds));
     // Express 5 also calls this callback when listening fails (port in use): reject so the caller can
     // fall back to another port, instead of crashing on a missing address
     const server = app.listen(requestedPort, host, (err?: Error) => {

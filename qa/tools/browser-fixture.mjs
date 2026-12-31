@@ -2,14 +2,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, rm, writeFile, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { currentBuild, sourceFingerprint } from '../../scripts/launcher-utils.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const qaRequire = createRequire(new URL('../browser/package.json', import.meta.url));
 const model = 'QA Offline Model';
 export const sent = {
   first: 'Offline browser first turn',
@@ -157,17 +160,14 @@ startServer({ distDir: ${JSON.stringify(dist)}, host: '127.0.0.1', port: 0 })
 export async function withBrowserFixture(t, fn, { seed } = {}) {
   const moduleSpec = process.env.RINNE_PLAYWRIGHT_MODULE;
   const browserPath = process.env.RINNE_CHROMIUM_PATH;
-  try {
-    await access(path.join(root, 'dist', 'index.html'));
-    await access(path.join(root, 'dist-server', 'server', 'index.js'));
-  } catch {
-    throw new Error('Missing production build. Run npm run build first.');
-  }
+  assert.ok(currentBuild(sourceFingerprint(root), root), 'Production build missing or stale; run npm run build.');
   let chromium;
   try {
-    ({ chromium } = await import(moduleSpec ? pathToFileURL(path.resolve(moduleSpec)).href : 'playwright'));
+    ({ chromium } = moduleSpec
+      ? await import(pathToFileURL(path.resolve(moduleSpec)).href)
+      : qaRequire('./node_modules/playwright'));
   } catch (err) {
-    throw new Error('Playwright is required; provide RINNE_PLAYWRIGHT_MODULE or install it separately. See docs/browser-smoke.md.', { cause: err });
+    throw new Error('Playwright is required. Run npm ci --prefix qa/browser --ignore-scripts. See docs/browser-smoke.md.', { cause: err });
   }
 
   const temp = await mkdtemp(path.join(os.tmpdir(), 'rinne-browser-smoke-'));
@@ -178,6 +178,7 @@ export async function withBrowserFixture(t, fn, { seed } = {}) {
     provider = await fixtureProvider();
     app = await startApp(temp, provider.origin, seed);
     browser = await chromium.launch({ headless: true, executablePath: browserPath || undefined, timeout: 12_000 });
+    t.diagnostic(`Chromium ${browser.version()} (${browserPath ? 'executable override' : 'Playwright-managed browser'})`);
     const failures = [];
     async function newContext(viewport) {
       const context = await browser.newContext({

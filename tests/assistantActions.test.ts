@@ -143,7 +143,14 @@ describe('RINNE acting for the user', () => {
     s.schedules = [{ id: 's2', time: '00:00', task: '总结过去 24 小时的进度', createdAt: ago(10) }];
     fs.writeFileSync(path.join(process.env.AGENT_WORKFLOW_DATA_DIR!, 'assistant.json'), JSON.stringify(s));
 
-    await tickAssistant(engine.listRuns());
+    let reads = 0;
+    const lazyRooms = (ids?: ReadonlySet<string>) => {
+      assert.equal(ids, undefined, 'a due digest still reads all rooms');
+      reads++;
+      return engine.listRuns(ids);
+    };
+    await tickAssistant(lazyRooms);
+    assert.equal(reads, 1);
     const after = loadAssistant();
     const t = lastTurn(after);
     assert.equal(t.kind, 'scheduled');
@@ -151,7 +158,8 @@ describe('RINNE acting for the user', () => {
     assert.match(t.content, /每天 00:00 · 总结过去 24 小时的进度/);
     assert.match(t.content, /「昨天的活」：你发了 1 条，sonnet 回了 1 条/);
     assert.equal(after.unread, 1);
-    await tickAssistant(engine.listRuns());
+    await tickAssistant(lazyRooms);
+    assert.equal(reads, 1, 'a schedule which already ran must not reload the rooms');
     assert.equal(loadAssistant().turns.length, after.turns.length, 'not twice in one day');
     updateAssistantSettings({ providerId: 'rinne' });
   });

@@ -48,6 +48,7 @@ npm run desktop:build -- --with-model # 校验或下载可选的本地提示词�
 | --- | --- | --- |
 | `npm test` | 运行全部根级 `tests/*.test.ts`、`*.test.tsx`、`*.test.mjs`，包括 React 静态渲染、扩展模拟和运费校验。 | 浏览器交互、桌面应用、真实服务通过。 |
 | `npm run verify` | CI 和本地共用：类型检查、离线测试、重新构建、启动生产入口并请求首页和延后加载的资源。 | 浏览器点击和输入已测试，或便携包已生成。 |
+| `npm run test:browser` | Linux CI 额外运行的[生产 Chromium 验收](browser-smoke.md)，真实点击、会话隔离、窄屏和长历史；模型为隔离的本机假服务。 | 在线模型、Electron、Windows 实机或公网中继通过。 |
 | Windows 便携候选包 | 从指定源码生成并核对候选包与清单；生产 HTTP 检查针对打包时的源码构建产物。 | EXE 已被实际启动、签名或可以正式发布。 |
 | Windows 11 真机 / 真实接入 | 记录实际平台、签名、交互现象及真实接入结果。 | 其他系统、模型或网络路径的结果。 |
 

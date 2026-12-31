@@ -467,14 +467,14 @@ export function loadRun(runId: string): WorkflowRun | null {
   return readRunSnapshot(getRunDir(runId), runId);
 }
 
-export function listRuns(): WorkflowRun[] {
+export function listRuns(onlyIds?: ReadonlySet<string>): WorkflowRun[] {
   ensureDirs();
   const { runsDir } = getPaths();
   if (!fs.existsSync(runsDir)) return [];
   const entries = fs.readdirSync(runsDir, { withFileTypes: true });
   const runs: WorkflowRun[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || (onlyIds && !onlyIds.has(entry.name))) continue;
     try {
       const run = loadRun(entry.name);
       if (run) runs.push(run);
