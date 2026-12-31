@@ -2,6 +2,7 @@ import type { ModelPickerSource, ProviderConfig } from './types.js';
 
 export const CLI_MODEL_SOURCES = [
   { id: 'codex', label: 'Codex', command: 'codex' },
+  { id: 'workbuddy', label: 'CodeBuddy CLI', command: 'workbuddy-bundled' },
   { id: 'claude', label: 'Claude Code', command: 'claude' },
   { id: 'antigravity', label: 'Antigravity', command: 'agy' },
   { id: 'gemini-cli', label: 'Gemini CLI', command: 'gemini' },

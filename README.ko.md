@@ -1,108 +1,30 @@
-<div align="center">
+# RINNE RELAY · 로컬 AI 그룹 채팅과 시각적 워크플로
 
-# RINNE RELAY (TIMELESS // STUDIO)
+[简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-**로컬 우선 멀티 에이전트 그룹 채팅방 및 비주얼 워크플로우 오케스트레이터**
+Windows x64와 Node.js 24를 권장합니다. 다음 명령을 실행하거나 Windows에서 `start.bat`을 여세요.
 
-<p>
-  <a href="./README.md">简体中文</a> ·
-  <a href="./README.en.md">English</a> ·
-  <a href="./README.zh-TW.md">繁體中文</a> ·
-  <a href="./README.ja.md">日本語</a> ·
-  <strong>한국어</strong>
-</p>
-
-</div>
-
-> 순수 로컬 우선 멀티 모델 협업 데스크톱 앱 및 비주얼 워크플로우 스튜디오 — `localhost`에만 엄격히 바인딩되며 클라우드 업로드가 전혀 없습니다. **Apple Liquid Glass** UI, **심플 / 프로** 듀얼 모드, 오리지널 마스코트 **Rinne(环音)**, 그리고 **Claude Canvas** 스타일의 분할 패널 DAG 오케스트레이터를 제공합니다.
-
-**Claude**, **DeepSeek**, **Doubao**, **Gemini / Antigravity(`agy`)**, **Codex / GPT**, **Ollama**, **WorkBuddy**, **AWS Quick**을 하나의 로컬 멀티 에이전트 스튜디오로 통합하세요. 병렬 `@멘션`, AI 간 자동 릴레이 및 토론, 12가지 실행 노드 기반 DAG 워크플로우, 로컬 코드 및 Git Diff 분할 편집은 물론 **0-토큰 킵얼라이브 롱폴링**, **내장 로컬 MCP**, **단발성 폴더 파일 브리지**로 외부 GUI 에이전트도 안정적으로 연결할 수 있습니다.
-
-> **구독 계정 연결 전 필독:** [사용 안내 및 플랫폼 정책(docs/USAGE.md)](docs/USAGE.md)에서 각 벤더의 구독·CLI 자동화 허용 범위를 먼저 확인하세요.
-
----
-
-## 최신 버전 주요 업데이트
-
-- **Apple Liquid Glass UI 및 컨트롤 센터**
-  - macOS Tahoe 감성의 3단계 반투명 유리 재질(라이트 / 다크 / 터미널 CRT 스킨), 클릭 파동 효과, 스프링 세그먼트 컨트롤, 테마·글꼴(`Sans / Serif / Mono`)·글자 크기·답변 표시·마스코트 설정을 한곳에 모은 컨트롤 센터를 제공합니다.
-- **전역 심플 / 프로 듀얼 모드**
-  - **심플 모드**: 깔끔한 그룹 채팅과 직관적인 단계 빌더(`단계 / 결과물`)에 집중해 초보자도 모델 선택, 병렬 분기, 사람 승인 게이트 추가 후 클릭 한 번으로 실행할 수 있습니다.
-  - **프로 모드**: 자유 드래그 ReactFlow 플로우차트(`플로우 / 단계 / 결과물`), 노드 인스펙터, 로컬 워크스페이스 및 Git Diff, 파일 수정 모드, 드라이런, 확장 워크벤치를 모두 제공합니다.
-- **실제 채팅방 스타일 「간단 요약 + 상세 펼치기」**
-  - 짧은 답변은 일반 채팅처럼 바로 표시되고, 긴 답변이나 코드·표·소제목이 포함된 응답은 2~3줄 핵심 요약 카드와 구조 배지로 깔끔하게 정리됩니다. **상세 펼치기**로 원문 Markdown을 바로 확인하거나, 채팅방 상단·설정에서 언제든 **요약 / 전체** 모드를 전환할 수 있습니다.
-- **통합 입력창·첨부파일 및 「워크플로우 ▾」 퀵 메뉴**
-  - 메인 채팅 입력창과 캔버스가 동일한 입력 텍스트 및 첨부 파이프라인(파일 업로드, 워크스페이스 파일 참조, 코드 스니펫, 드래그 앤 드롭, `Ctrl+V` 스크린샷 붙여넣기)을 공유합니다.
-  - 메인 입력창의 **워크플로우 ▾** 버튼에서 저장/내장 워크플로우 전환, 온라인 모델 자동 배정, 빈 캔버스 생성, 한 줄 AI 워크플로우 생성, 즉시 실행까지 한 번에 처리할 수 있습니다.
-- **즉시 해결 가능한 실행 전 검사(Preflight) 및 완료 피드백**
-  - 심플/프로 뷰 모두에서 실행 전 검사를 표시하며 문제별 **원클릭 해결책**을 제공합니다: 대기 중이 아닌 외부 에이전트는 **대기 명령 팝업 및 즉시 복사** 또는 온라인 멤버 교체, 잘못된 작업 폴더는 기본 경로 복구 및 방 설정 영구 저장(순수 대화 워크플로우는 비차단 경고), 문제 단계로 부드럽게 스크롤/포커스 이동을 지원합니다.
-  - 워크플로우 시작·검사 통과·전체 완료 시 성공 배너, 채팅방 완료 요약 카드, 토스트 알림, 원클릭 **결과물 보기 / Markdown 내보내기**를 제공합니다.
-- **실시간 이중 언어 앱 UI (`简体中文 / English`)**
-  - 상단 `[ 中 | EN ]` 토글로 새로고침 없이 앱 전체 언어를 즉시 전환하고 저장합니다.
-- **완료 피드와 실시간 대기 트레이 분리**
-  - 완료된 답변은 실제 도착 순서대로 정돈되며, 생성 중·대기 중인 응답은 하단 실시간 트레이에서 경과 타이머, 개별 취소, 멈춤 경고 및 수동 붙여넣기 복구를 제공합니다.
-- **비주얼 워크플로우 캔버스 2.0 및 캔버스 매니저**
-  - 자유 드래그 노드/엣지 연결, 네이티브 병렬 단계 그룹, 안전한 노드 직접 삭제, 실시간 진행 HUD, 토폴로지 가이드, AI 생성기, 2단계 삭제 확인을 지원하는 플로팅 캔버스/템플릿 매니저를 포함합니다.
-- **오리지널 마스코트 Rinne(环音)**
-  - 채팅방 상태(`대기 / 리스닝 / 작업 중 / 승인 대기 / 완료 / 오류 / 절전`)에 맞춰 고해상도 표정 아트워크가 실시간으로 바뀝니다.
-
----
-
-## 핵심 기능
-
-- **멀티 모델 그룹 채팅방**: 병렬 `@모델` / `@전체` 호출, AI 자동 릴레이 횟수 설정(`0 ~ ∞`), 네이티브 추론 강도 조절, 메시지별 토큰/할당량 추적, 실시간 접속·대기 상태 표시.
-- **12가지 실행 워크플로우 노드**: `AI 모델`, `병렬 분기`, `합의/투표 (consensus)`, `이중 모델 토론 (debate)`, `리뷰·수정 루프 (review_loop)`, `작업 입력 (human_input)`, `IF/ELSE 조건 분기 (condition)`, `사람 승인 게이트 (human_gate)`, `지연 대기 (delay)`, `워크스페이스 파일 읽기 (file_read)`, `로컬 파일 쓰기 (file_write)`, `Shell 명령 (shell)`, `HTTP / Webhook (http)`.
-- **로컬 워크스페이스 & Git 협업 브랜치**: 디렉터리 트리, 즉시 검색, 코드 뷰어 및 인라인 편집(`Ctrl+S`), 채팅 인용, 답변별 독립 Git worktree 및 협업 브랜치 Diff 병합/폐기.
-- **범용 에이전트 연결**: 공식 CLI(`claude`, `agy`, `codex`, `ollama`) 및 주요 API 직접 호출, 전역 `chatroom` CLI, 0-토큰 하트비트 롱폴링(`chatroom wait --heartbeat 15`), 폴더 파일 브리지, 내장 로컬 MCP 서버.
-- **워크벤치 확장 및 내장 진단 센터**: 멤버별 스킬(`/`) 3종 가져오기, MCP/CLI 플러그인, 전역 지식 베이스, 프롬프트 템플릿 및 스케줄, 연결 진단 도구.
-
----
-
-## 기술 스택
-
-- **프론트엔드**: React 19, TypeScript, Vite 6, `@xyflow/react`, `lucide-react`
-- **백엔드**: Node.js, Express 5, Server-Sent Events (SSE), MCP JSON-RPC (`127.0.0.1` 전용 바인딩)
-- **데스크톱**: Electron + `electron-builder` (Windows 무설치 포터블 패키지)
-- **CLI 하네스**: `bin/chatroom.cjs` → `cli/chatroom.ts`
-
----
-
-## 빠른 시작
-
-### 방법 1: 원클릭 초고속 로컬 배포 (추천 — 최속 레지스트리 자동 선택 및 병렬 빌드)
-
-```powershell
-# 1. 얕은 클론 (최신 커밋만 빠르게 다운로드)
-git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+```sh
+git clone https://github.com/Asuka0622/agent-workflow-chatroom.git
 cd agent-workflow-chatroom
-
-# 2. Windows에서는 start.bat 실행 (macOS / Linux는 ./start.sh)
-.\start.bat
+npm run start:fast
 ```
 
-### 방법 2: 수동 명령
+[127.0.0.1:4310](http://127.0.0.1:4310/)
 
-```powershell
-# 1. 의존성 설치 (데스크톱 패키저는 필요 시 온디맨드 로드)
-npm ci
+멤버 추가 화면에서 CLI, API, 웹 또는 데스크톱 앱을 선택하세요. 이름 옆의 연결 출처를 확인하고 먼저 한 명에게 @로 질문하세요. 여러 멤버가 동시에 답하거나 순서대로 검토할 수도 있습니다. CodeBuddy는 CLI의 설정값을 읽습니다. 더우바오 작업 모드에는 이전 동기화 목록이 보일 수 있습니다.
 
-# 2. 개발 모드 (백엔드 + Vite 개발 서버)
-npm run dev
+작업 폴더에서 파일을 선택하고 변경 내용을 비교한 뒤 적용하세요. 이미지와 첨부 파일 지원은 연결 방식에 따라 다릅니다. 요약에 표의 내용이 빠질 수 있으니 결정 전에 원문을 확인하세요.
 
-# 3. 병렬 빌드 및 로컬 서버 실행 (localhost)
+기본 서비스는 로컬에서 실행됩니다. 모델 호출 시 입력, 대화 기록과 파일이 전송될 수 있습니다. 클라우드 비서는 Windows x64용 실험 기능입니다. 처음에는 건별 승인을 권장합니다. 임시 주소 발급 중 429 오류가 발생해 Muse와 Dot의 실제 원격 작업은 아직 검증하지 못했습니다. 자체 중계 서버는 계획 단계입니다.
+
+## 명령 및 문서
+
+```sh
+npm run typecheck
 npm run build
-npm start
-
-# 4. 필요 시 Windows 데스크톱 앱 패키징 (release/win-unpacked/Multi-Agent-Workflow.exe)
-npm run desktop:dir
-
-# 5. 선택: 전역 `chatroom` CLI 링크
-npm link
-chatroom status
+npm run test:shipping
+npm test
 ```
 
----
-
-## 로컬 데이터 프라이버시
-
-모든 런타임 데이터(채팅방 기록, 멤버 프로필, API 키, 워크플로우 템플릿, 스킬/지식 베이스, 업로드 파일)는 사용자 로컬 기기에만 저장되며(데스크톱 모드 `%APPDATA%\agent-workflow\data`, 개발 모드 `./data`), `.gitignore`를 통해 Git에서 완전히 제외됩니다.
+[使用指南](docs/USAGE.md) · [Cloud Assistant](docs/cloud-assistant.md) · [Roadmap](docs/ROADMAP.md) · [Shipping V1](docs/shipping-v1.md)

@@ -1,3 +1,31 @@
+import { relevance } from './replyRanker.js';
+
+// Rank whole source sentences. No generation, no external calls.
+function keySentences(lines:string[],limit:number){
+  const seen=new Set<string>();
+  const choices:{text:string;score:number;index:number}[]=[];
+  for(const line of lines){
+    for(const text of line.split(/(?<=[。！？!?])\s*|(?<=\.)\s+/u)){
+      if(!text || seen.has(text) || text.length>limit)continue;
+      seen.add(text);
+      const score=relevance(text);
+      if(score<45)continue;
+      // Keep blockers and outstanding actions visible alongside successful steps.
+      const urgent=/未发送|未提交|失败|无法|尚未|未通过|风险|不要|不能|阻塞|请确认|需要你|请先|请重新|blocked|failed|not sent|please confirm/i.test(text);
+      choices.push({text,score:score+(urgent?500:0),index:choices.length});
+    }
+  }
+  const selected:typeof choices=[];
+  let remaining=limit;
+  for(const entry of choices.sort((a,b)=>b.score-a.score||b.index-a.index)){
+    if(entry.text.length>remaining || selected.some(s=>s.text.includes(entry.text)||entry.text.includes(s.text)))continue;
+    selected.push(entry);
+    remaining-=entry.text.length+1;
+    if(selected.length===3)break;
+  }
+  return selected.sort((a,b)=>a.index-b.index).map(x=>x.text).join('\n');
+}
+
 export interface ReplyBrief {
   /** True when the reply is long or structured enough to benefit from a concise chatroom card */
   shouldCollapse: boolean;
@@ -41,7 +69,7 @@ const isTableSeparator = (line: string): boolean =>
  * Extracts a concise, chatroom-friendly summary from a Markdown AI reply
  * so long responses appear compactly like a real group chat until expanded.
  */
-export function extractReplyBrief(raw: string): ReplyBrief {
+export function extractReplyBrief(raw: string, rank = true): ReplyBrief {
   const content = (raw || '').trim();
   const charCount = content.length;
   if (!content) {
@@ -146,6 +174,9 @@ export function extractReplyBrief(raw: string): ReplyBrief {
     hasTable ||
     headings.length >= 2;
 
+  if(rank && shouldCollapse && charCount<=100000){
+    summary=keySentences(proseLines,MAX_SUMMARY)||summary;
+  }
   return {
     shouldCollapse,
     summary,

@@ -28,6 +28,7 @@ import { api } from '../api';
 import { useI18n } from '../i18n';
 
 interface ProvidersModalProps {
+  onHealth?: (health:ProviderHealth[], clis:Record<string,string>)=>void;
   providers: ProviderConfig[];
   onClose: () => void;
   onOpenInvite?: () => void;
@@ -492,7 +493,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   onOpenInvite,
   onOpenModels,
   onOpenRules,
-  onSaved,
+  onSaved, onHealth,
 }) => {
   const { isEn, tr } = useI18n();
   const [draft, setDraft] = useState<ProviderConfig[]>(() =>
@@ -503,7 +504,9 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   );
   const initial = React.useRef(draft);
   const dirty = draft !== initial.current && JSON.stringify(draft) !== JSON.stringify(initial.current);
-  const [route, setRoute] = useState<'cli' | 'api'>('cli');
+  const [route, setRoute] = useState<'cli' | 'api' | 'desktop'>('cli');
+  const [inventory,setInventory]=useState<{state:string;apps:{name:string;source:string}[]}>();
+  const installedApps=inventory?.apps ?? [];
   const [expanded, setExpanded] = useState<string | null>(null);
   const [leave, setLeave] = useState<(() => void) | null>(null);
   const [saveError, setSaveError] = useState(false);
@@ -517,6 +520,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
     }
   }, [expanded]);
   const [health, setHealth] = useState<ProviderHealth[]>([]);
+  const [cliHints,setCliHints]=useState<Record<string,string>>({});
   const [localClis, setLocalClis] = useState<Record<string, string>>({});
   const [checking, setChecking] = useState(true);
   const [checkFailed, setCheckFailed] = useState(false);
@@ -539,7 +543,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
   const [terminalNotice, setTerminalNotice] = useState<Record<string, string>>({});
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<
-    Record<string, { testing?: boolean; ok?: boolean; message?: string }>
+    Record<string, { tested?: ProviderConfig; testing?: boolean; ok?: boolean; message?: string }>
   >({});
 
   const runHealthCheck = async () => {
@@ -550,11 +554,16 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
       const res = await api.checkProviders(true);
       if (id !== checkId.current) return;
       setHealth(res.health);
+      onHealth?.(res.health,res.localClis ?? {});
+      setCliHints(res.cliHints ?? {});
+      setInventory(res.desktopApps);
       setLocalClis(res.localClis ?? {});
     } catch {
       if (id !== checkId.current) return;
       setHealth([]);
       setLocalClis({});
+      setCliHints({});
+      setInventory(undefined);
       setCheckFailed(true);
     } finally {
       if (id === checkId.current) setChecking(false);
@@ -624,13 +633,13 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
       const res = await api.testProvider(provider);
       setTestResults((prev) => ({
         ...prev,
-        [provider.id]: { testing: false, ok: res.ok, message: res.message },
+        [provider.id]: { tested: provider, testing: false, ok: res.ok, message: res.message },
       }));
     } catch (err) {
       setTestResults((prev) => ({
         ...prev,
         [provider.id]: {
-          testing: false,
+          tested: provider, testing: false,
           ok: false,
           message: err instanceof Error ? err.message : String(err),
         },
@@ -735,6 +744,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
         : tr('保存后检测', 'Save to check');
       return <span className="health-pill">{label} · {status}</span>;
     }
+    if(h.installed && !h.version)return <span className="health-pill" title={h.resolvedPath}>{label} · {tr('待验证','Found, version unverified')}</span>;
     return (
       <span className={`health-pill ${h.installed ? 'ok' : 'miss'}`} title={[h.resolvedPath, h.version].filter(Boolean).join('\n')}>
         {h.installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
@@ -763,30 +773,51 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
         <div className="modal-body">
           <div className="pool-routes">
             <button aria-pressed={route === 'cli'} onClick={() => setRoute('cli')}>{tr('本机 CLI', 'Local CLI')}</button>
+            <button aria-pressed={route==='desktop'} onClick={()=>setRoute('desktop')}>
+              {tr('桌面客户端','Desktop apps')} {inventory?.state==='ok' ? installedApps.length : ''}
+            </button>
             <button aria-pressed={route === 'api'} onClick={() => setRoute('api')}>{tr('API 直连', 'Direct API')}</button>
             {onOpenInvite && <button onClick={() => requestLeave(onOpenInvite)}>{tr('邀请 AI 窗口', 'Invite AI')} <ArrowRight size={13}/></button>}
           </div>
+          {route==='desktop' ? <section className="pool-desktops">
+            {(checking || inventory?.state!=='ok' || !installedApps.length) && <p className="pool-hint" role="status">
+              {checking ? tr('检测中…','Checking…') : inventory?.state==='unsupported' ? tr('仅支持 Windows','Windows only')
+                : inventory?.state!=='ok' ? tr('检测失败，请重试','Could not scan. Try again.') : tr('未找到客户端','No apps found')}
+            </p>}
+            <ul>{installedApps.map(({name})=>
+              <li key={name}><strong>{name}</strong>
+                {name==='豆包' && <span className="health-pill">{tr('支持收发','Relay supported')}</span>}
+              </li>)}</ul>
+            <details className="pool-tools">
+              <summary>{tr('找不到应用？','Missing an app?')}</summary>
+              <p className="pool-hint">{tr('便携版可在开始菜单添加同名快捷方式，再点「检测环境」。','Add a Start menu shortcut with the app name, then scan again.')}</p>
+            </details>
+          </section> : <>
           {route === 'cli' ? <>
-          <div role={checkFailed ? 'alert' : 'status'} style={{ fontSize: 13, marginBottom: 10 }}>
-            {checking ? tr('正在检测本机命令…', 'Checking local commands…')
-              : checkFailed ? tr('环境检测失败，请确认本地服务正在运行后重试。', 'Environment check failed. Check the local server and retry.')
-              : detected.length ? tr(`本机已找到 ${detected.length} 个模型命令，登录状态需单独验证。`, `Found ${detected.length} local model commands. Sign-in is checked separately.`)
-              : tr('未在本机搜索路径中找到支持的模型命令。', 'No supported model commands found on the local search path.')}
-          </div>
-          {onOpenModels && (
-            <div className="model-picker-sources" aria-label={tr('模型入群入口', 'Model entry points')}>
-              {[...detected, ...CLI_MODEL_SOURCES.filter(source => !localClis[source.id])].map((source) => (
+          {(checking || checkFailed || !detected.length) && <p className="pool-hint" role="status">
+            {checking ? tr('检测中…','Checking…') : checkFailed ? tr('检测失败，请重试','Could not scan. Try again.') : tr('未找到本机 CLI','No local CLI found')}
+          </p>}
+          {onOpenModels && detected.length>0 && (
+            <div className="model-picker-sources" aria-label={tr('选择模型','Choose a model')}>
+              {detected.map(source =>
                 <button type="button" key={source.id} className="btn btn-sm" title={localClis[source.id]} onClick={() => requestLeave(() => onOpenModels(source))}>
-                  {localClis[source.id]
-                    ? <CheckCircle2 size={14} color="#16a34a" aria-label={tr('已找到本机命令', 'Command found')} />
-                    : <UserPlus size={13} />}
-                  {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
-                </button>
-              ))}
+                  {source.label}<ArrowRight size={13}/>
+                </button>)}
             </div>
           )}
+          {onOpenModels && !checking && detected.length<CLI_MODEL_SOURCES.length && <details className="pool-tools">
+            <summary>{tr('更多 CLI','More CLIs')}</summary>
+            <div className="model-picker-sources">
+              {CLI_MODEL_SOURCES.filter(source=>!localClis[source.id]).map(source=>
+                <button type="button" key={source.id} className="btn btn-sm" onClick={()=>requestLeave(()=>onOpenModels(source))}>
+                  <UserPlus size={13}/>{source.label}
+                </button>)}
+            </div>
+            {cliHints.antigravity && !localClis.antigravity && <p className="pool-hint">{tr('Antigravity 仅检测到桌面版。','Only the Antigravity desktop app was found.')}</p>}
+            {cliHints.copilot && !localClis.copilot && <p className="pool-hint">{tr('未找到独立的 Copilot CLI。','Standalone Copilot CLI not found.')}</p>}
+          </details>}
           <details className="pool-tools">
-            <summary>{tr('本机工具与终端设置', 'Local tools and terminal settings')}</summary>
+            <summary>{tr('工具与终端', 'Local tools and terminal settings')}</summary>
           <div
             style={{
               display: 'flex',
@@ -838,7 +869,6 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
 
           </details>
           </> : <>
-            <p className="pool-hint">{tr('选择模板后填写地址、模型名和密钥。密钥保存在本机，填写完成后可测试连接。', 'Choose a preset and enter the endpoint, model and key. Keys are stored locally. Test the connection when ready.')}</p>
             {onOpenModels && configuredModelPickerSources(providers).map(source =>
               <button key={source.id} className="btn btn-sm" onClick={() => requestLeave(() => onOpenModels(source))}>
                 {tr(`选择 ${source.label} 模型`, `Choose ${source.label} models`)}
@@ -859,7 +889,8 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             const isApi = connType !== 'cli';
             const saved = healthMap.get(p.id);
             const h = saved?.command === p.command ? saved : undefined;
-            const testState = testResults[p.id];
+            const lastTest = testResults[p.id];
+            const testState = lastTest?.testing || lastTest?.tested === p ? lastTest : undefined;
             const isLocalApi = p.connectionType === 'openai_api' && isLoopbackApi(p.apiBaseUrl);
             const apiReady = isApi && Boolean((p.apiKey?.trim() || isLocalApi) && p.model?.trim());
             const guide = getProviderGuide(p);
@@ -894,9 +925,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                           {connLabelMap[connType]}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        {p.subscriptionHint}
-                      </div>
+                      {expanded===p.id && p.subscriptionHint && <small>{p.subscriptionHint}</small>}
                     </div>
                   </div>
 
@@ -1096,7 +1125,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                           onClick={() => void handleTestApi(p)}
                         >
                           <PlugZap size={14} />
-                          {testState?.testing ? tr('测试中...', 'Testing...') : tr('测试连通性', 'Test Connection')}
+                          {testState?.testing ? tr('测试中...', 'Testing...') : tr('发送测试消息', 'Send test message')}
                         </button>
                       </div>
                     </div>
@@ -1271,7 +1300,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
                               onClick={() => void handleTestApi(p)}
                             >
                               <PlugZap size={11} />
-                              <span>{testState?.testing ? tr('测试中…', 'Testing…') : tr('测一下', 'Try it')}</span>
+                              <span>{testState?.testing ? tr('测试中…', 'Testing…') : tr('发送测试消息', 'Send test message')}</span>
                             </button>
                           )}
                         </div>
@@ -1394,6 +1423,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
               </div>
             );
           })}
+          </>}
         </div>
 
         <div className="modal-footer">
@@ -1401,7 +1431,7 @@ export const ProvidersModal: React.FC<ProvidersModalProps> = ({
             <span role="alert">{tr('要放弃未保存的修改吗？', 'Discard unsaved changes?')}</span>
             <button autoFocus className="btn btn-primary" onClick={() => setLeave(null)}>{tr('继续编辑', 'Keep editing')}</button>
             <button className="btn" onClick={leave}>{tr('放弃修改', 'Discard changes')}</button>
-          </> : <>
+          </> : route==='desktop' && !dirty ? <button className="btn" onClick={onClose}>{tr('完成','Done')}</button> : <>
           {saveError && <span role="alert">{tr('保存失败，请重试', 'Save failed. Try again.')}</span>}
           <button className="btn" onClick={() => requestLeave(onClose)} disabled={saving}>
             {tr('取消', 'Cancel')}

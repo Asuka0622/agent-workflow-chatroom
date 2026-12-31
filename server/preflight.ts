@@ -4,6 +4,7 @@
  * is the external agent online and on standby, is the subscription window used up, are shell / file /
  * http / condition steps filled in properly. The live check also sends each member one tiny prompt.
  */
+import {isLoopbackApi} from '../shared/providerModels.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -113,7 +114,7 @@ async function checkMember(
     notes.push({ level: 'error', text: '余额 / 积分已用完', issue: 'quota' });
   }
   if (isApiProvider(p)) {
-    if (!p.apiKey?.trim()) notes.push({ level: 'error', text: '没填 API Key', issue: 'api_config' });
+    if (!p.apiKey?.trim() && !(p.connectionType==="openai_api" && isLoopbackApi(p.apiBaseUrl))) notes.push({ level: 'error', text: '没填 API Key', issue: 'api_config' });
     if (!(model || p.model)?.trim()) notes.push({ level: 'error', text: '没填模型名', issue: 'api_config' });
     const level = worst(notes.map((n) => n.level));
     const topIssue = notes.find((n) => n.level === level && n.issue)?.issue ?? notes.find((n) => n.issue)?.issue;
@@ -127,7 +128,8 @@ async function checkMember(
     };
   }
   const health = await checkSingleCommand(p.id, p.command);
-  if (!health.installed) notes.push({ level: 'error', text: `本机没有找到命令「${p.command}」：没安装，或不在 PATH 里`, issue: 'cli_missing' });
+  if (health.lookupFailed) notes.push({level:'warn',text:'无法检查本机命令，请确认访问权限'});
+  else if (!health.installed) notes.push({ level: 'error', text: `本机没有找到命令「${p.command}」：没安装，或不在 PATH 里`, issue: 'cli_missing' });
   const level = worst(notes.map((n) => n.level));
   const topIssue = notes.find((n) => n.level === level && n.issue)?.issue ?? notes.find((n) => n.issue)?.issue;
   return {

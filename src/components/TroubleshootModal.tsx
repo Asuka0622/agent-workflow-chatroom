@@ -49,7 +49,11 @@ export interface ErrorDiagnosis {
   suggestProviders?: boolean;
 }
 
+import {isNetworkBlock} from '../failureBrief';
 export function diagnoseMessageError(content: string): ErrorDiagnosis {
+  if(isNetworkBlock(content))return {title:'网络受限',reason:'请求未到达 Anthropic。',steps:['检查服务是否支持当前网络，或更换可用模型。']};
+  if(/(?:HTTP\s+|"api_error_status"\s*:\s*|API Error:\s*)403\b/i.test(content))
+    return {title:'访问被拒',reason:'服务拒绝访问（HTTP 403）。',steps:['检查网络和模型访问权限。']};
   const lower = (content || '').toLowerCase();
   if (content.includes('服务重启前未完成') || lower.includes('econnreset') || lower.includes('socket hang up')) {
     return {
@@ -118,6 +122,7 @@ export function diagnoseMessageError(content: string): ErrorDiagnosis {
   };
 }
 
+import {IssueLog} from './IssueLog';
 interface TroubleshootModalProps {
   agents: ConnectedAgent[];
   run?: WorkflowRun | null;
@@ -188,6 +193,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <IssueLog onToast={onToast}/>
           <section className="diag-section" aria-labelledby="session-log-heading">
             <div className="diag-section-head">
               <h3 id="session-log-heading" className="diag-section-title">

@@ -1,5 +1,16 @@
+import {codeBuddyLimits,validateCodeBuddy} from './workBuddy.js';
+import {mountCloud} from './cloudAssistant.js';
+import {findLocalApps} from './desktopApps.js';
+import {personalBot} from './personalBot.js';
+import {checkReply,probePrompt} from './connectionProbe.js';
+import {searchWorkspace,centeredText} from './workspaceSearch.js';
+import {applySuggestedEdits} from './applySuggestedEdit.js';
+import {archiveText,roomCopy} from './portableFiles.js';
+import {checkClient,clientId,clientVerified} from './desktopClient.js';
+import { discoverDesktopApps } from './desktopApps.js';
 import { desktopBlock } from '../shared/desktopBlock.js';
 import cors from 'cors';
+import {isDesktopMember} from '../shared/relayMember.js';
 import { desktopStatus, recoverDesktop } from './doubaoDesktop.js';
 import { mountDoubao } from './doubao.js';
 import express from 'express';
@@ -42,7 +53,7 @@ import { discoverLocalMcpServers } from './mcpDiscover.js';
 import {
   autoDetectCliTriggerForModel,
   checkAllEnvironment,
-  discoverLocalClis,
+  discoverLocalClis, desktopCliHints,
   resolveCommandPath,
 } from './cliRunner.js';
 import { engine } from './engine.js';
@@ -216,12 +227,46 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   for (const site of ['doubao','deepseek'] as const) mountDoubao(app, agentHub, id => isSafeRunId(id) && !!engine.getRun(id),
     options?.distDir || path.resolve(process.cwd(), 'dist'), site);
 
+  mountCloud(app);
+  app.post('/api/desktop-clients/:action',async(req,res)=>{
+    if(!req.is('application/json')||req.get('X-Relay-UI')!=='1'||!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('origin')||'')){
+      res.sendStatus(403);return;
+    }
+    const {room,name,auto}=req.body||{};
+    const action=req.params.action;
+    if(typeof room!=='string'||!engine.getRun(room)||typeof name!=='string'||!['check','test','join','connect','bot','find'].includes(action)){
+      res.status(400).json({error:'请选择客户端和会话'});return;
+    }
+    try{
+      if(action==='find'){res.json({names:await findLocalApps(name)});return;}
+      if(action==='bot'){
+        const config=personalBot(room,name,req.body.url);
+        if(agentHub.getAgent(config.id))throw Error('此助理已在会话中，请直接点名或使用其他名称');
+        res.json(agentHub.join(config));return;
+      }
+      const inventory=await discoverDesktopApps();
+      if(name==='豆包'||!inventory.apps.some(app=>app.name===name))throw Error('未检测到该客户端，请重新扫描');
+      if(action!=='join'&&action!=='connect'){
+        res.json(await checkClient(name,room,action==='test'));return;
+      }
+
+      const id=clientId(name,room,auto===true);
+      if(agentHub.getAgent(id)?.busy)throw Error('成员正在处理任务');
+      if(action==='connect'){
+        if(name!=='WorkBuddy'||auto!==true||typeof req.body.bindingId!=='string')throw Error('请先检测 WorkBuddy 窗口');
+        await checkClient(name,room,true,req.body.bindingId);
+      }
+      if(auto===true&&!clientVerified(name,room))throw Error('请先验证收发');
+      res.json(agentHub.join({id,model:name,relay:auto===true?'桌面自动':'手动转发',roomId:room,trigger:{type:'manual'}}));
+    }catch(err){res.status(409).json({error:err instanceof Error?err.message:'检测失败'})}
+  });
+
   app.get('/api/doubao-desktop/status', async (_req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.json(await desktopStatus());
   });
 
-  app.post(['/api/doubao-desktop/models','/api/doubao-desktop/restore','/api/doubao-desktop/launch'], async (req,res)=>{
+  app.post(['/api/doubao-desktop/members','/api/doubao-desktop/test','/api/doubao-desktop/models','/api/doubao-desktop/move','/api/doubao-desktop/restore','/api/doubao-desktop/launch','/api/doubao-desktop/view'], async (req,res)=>{
     const origin=req.get('origin');
     if (!req.is('application/json') || req.get('X-Relay-UI')!=='1' ||
         (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -231,12 +276,36 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     if(!agent?.online || agent.busy) {
       res.status(409).json({error:'桌面成员离线或正在处理任务'}); return;
     }
+    if(req.path.endsWith('/members')){
+      const {mode,models}=req.body;
+      if(mode!=='work'&&mode!=='chat'){res.sendStatus(400);return;}
+      const state=await desktopStatus();
+      const allowed=state.mode===mode && state.models?.length?state.models:state.catalog?.[mode as 'chat'|'work']?.models||[];
+      try{res.json({profiles:agentHub.addProfiles(agent.id,mode,models,allowed)});}
+      catch(e){res.status(400).json({error:(e as Error).message});}
+      return;
+    }
+    if(req.path.endsWith('/test')){
+      const {room,mode,model,otherOnly}=req.body||{};
+      if(!room || room!==agent.roomId || !engine.getRun(room) || !['work','chat'].includes(mode)){
+        res.status(400).json({error:'请在原会话测试桌面成员'});return;
+      }
+      const start=Date.now();
+      try{
+        const reason=desktopBlock(await desktopStatus(false,true,true),otherOnly!==false);
+        if(reason)throw new HttpError(reason,409);
+        const answer=await agentHub.dispatchTask('doubao-desktop-local',{kind:'chat',roomId:room,repoPath:'',prompt:probePrompt},
+          {desktopOtherOnly:otherOnly!==false,desktopMode:mode,desktopModel:model});
+        res.json(checkReply(answer,start));
+      } catch(err){res.status(409).json({error:publicErrorMessage(err)});}
+      return;
+    }
     if(req.path.endsWith('/models')){
       res.json(await desktopStatus(true,req.body?.otherOnly!==false));
       return;
     }
     try {
-      res.json(await recoverDesktop(req.path.endsWith('/restore')?'restore':'launch'));
+      res.json(await recoverDesktop(req.path.endsWith('/view')?'view':req.path.endsWith('/move')?'move':req.path.endsWith('/restore')?'restore':'launch'));
     } catch(err) {
       res.status(409).json({error:err instanceof Error?err.message:'无法恢复豆包'});
     }
@@ -1432,6 +1501,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   });
 
   app.delete('/api/agents/:agentId', (req, res) => {
+    const pin=agentHub.getAgent(req.params.agentId)?.relayParent;
+    if(pin && agentHub.getAgent(pin)?.busy){res.status(409).json({error:'请等本轮回复完成再移除模型'});return;}
     res.json({ removed: agentHub.remove(req.params.agentId) });
   });
 
@@ -1499,8 +1570,21 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ providers: maskProviders(loadProviders()) });
   });
 
-  app.patch('/api/providers/:id', (req, res) => {
+  app.get('/api/providers/workbuddy/limits',async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    try{res.json(await codeBuddyLimits(req.query.refresh==='1'))}
+    catch(err){res.status(503).json({error:publicErrorMessage(err)})}
+  });
+
+  app.patch('/api/providers/:id', async (req, res) => {
     const patch = (req.body || {}) as Partial<ProviderConfig>;
+    const checking=patch.thinkingLevel!==undefined||patch.codeBuddyContext!==undefined;
+    const prior=checking?loadProviders().find(p=>p.id===req.params.id):undefined;
+    let limits;
+    if(prior?.command==='workbuddy-bundled'){
+      try{limits=await codeBuddyLimits()}
+      catch(err){res.status(503).json({error:publicErrorMessage(err)});return}
+    }
     const list = loadProviders();
     const idx = list.findIndex((p) => p.id === req.params.id);
     if (idx < 0) {
@@ -1508,6 +1592,10 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       return;
     }
     const next: ProviderConfig = keepStoredApiKey({ ...list[idx], ...patch, id: list[idx].id }, list[idx]);
+    if(checking&&next.command==='workbuddy-bundled'){
+      try{validateCodeBuddy(next,limits?.[next.model||'auto'])}
+      catch(err){res.status(400).json({error:publicErrorMessage(err)});return}
+    }
     if (patch.avatar !== undefined) {
       next.avatar = patch.avatar.trim() || undefined;
     }
@@ -1524,11 +1612,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.post('/api/providers/check', async (req, res) => {
     try {
       const providers = loadProviders();
-      const [health, localClis] = await Promise.all([
+      const [health, localClis, desktopApps] = await Promise.all([
         checkAllEnvironment(providers),
         req.body?.discover === true ? discoverLocalClis() : undefined,
+        req.body?.discover === true ? discoverDesktopApps() : undefined,
       ]);
-      res.json({ health, localClis });
+      res.json({ health, localClis, desktopApps, cliHints:localClis ? desktopCliHints() : undefined });
     } catch (err) {
       console.error('[rinne] 检查模型环境失败:', err);
       res.status(500).json({ error: '检查模型环境失败' });
@@ -1571,6 +1660,9 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       // Auto-running means executing whatever arrives here, so only the install / login commands the
       // user already saved in the model pool may be run; anything else has to be copied and pasted.
       const allowed = new Set<string>();
+      if(cleanCmd==='npm.cmd run workbuddy:login' && process.platform==='win32' && req.is('application/json') &&
+         /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('origin')||'') &&
+         fs.existsSync(path.resolve('scripts/workbuddy-login.cjs')))allowed.add(cleanCmd);
       for (const p of loadProviders()) {
         for (const candidate of [p.installCmd, p.loginCmd]) {
           const text = (candidate || '').trim();
@@ -1932,7 +2024,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       }
       // A stale client or cached status must not create a failed assistant turn.
       if (payload?.mode !== 'workflow' && Array.isArray(payload?.targetProviderIds) &&
-          payload.targetProviderIds.includes('doubao-desktop-local')) {
+          payload.targetProviderIds.some(isDesktopMember)) {
         const agent = agentHub.getAgent('doubao-desktop-local');
         if (!agent?.online || agent.busy) throw new HttpError('豆包桌面版离线或忙碌，消息未发送',409);
         const state = await desktopStatus(false,true,true);
@@ -2105,7 +2197,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     res.json({ run });
   });
 
-  app.get('/api/workspace/files', (req, res) => {
+  app.get('/api/workspace/files', async (req, res) => {
     const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
       ? req.query.cwd.trim()
       : process.cwd();
@@ -2137,6 +2229,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       '.cache',
     ]);
 
+    if(req.query.content==='1'){
+      res.setHeader('Cache-Control','no-store');
+      const result=await searchWorkspace(rootDir,q,IGNORE_DIRS,()=>res.destroyed);
+      if(!res.destroyed)res.json({rootDir,...result});
+      return;
+    }
     const files: Array<{
       relPath: string;
       absPath: string;
@@ -2183,7 +2281,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
     walk(rootDir, 0);
     files.sort((a, b) => a.relPath.localeCompare(b.relPath));
-    res.json({ rootDir, files: files.slice(0, 80) });
+    res.json({ rootDir, files: files.slice(0, 250) });
   });
 
   /** Safe path resolver guaranteeing target stays strictly within an authorized rootDir */
@@ -2577,7 +2675,37 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
-  app.post('/api/runs/:id/attach-local', (req, res) => {
+  app.post('/api/runs/:id/suggested-edit',(req,res)=>{
+    if(!req.is('application/json')||req.get('X-Relay-UI')!=='1'||!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('origin')||'')){
+      res.sendStatus(403);return;
+    }
+    const run=engine.getRun(req.params.id);
+    const {file,messageId,preview}=req.body||{};
+    if(!run||typeof messageId!=='string'){
+      res.status(400).json({error:'找不到对应的文件修改建议'});return;
+    }
+    try{
+      assertAuthorizedPath(run.repoPath,'工作区');
+      applySuggestedEdits(run,messageId,req.body.changes??[{file,preview}]);
+      res.json({ok:true});
+    }catch(err){res.status(409).json({error:publicErrorMessage(err)});}
+  });
+
+  app.get('/api/runs/:id/shared-files/:attachment',async(req,res)=>{
+    const run=engine.getRun(req.params.id);
+    const ref=run?.messages.filter(m=>m.role==='user'&&!m.retracted)
+      .flatMap(m=>m.attachments||[]).find(a=>a.id===req.params.attachment);
+    if(!run||!ref?.url){res.sendStatus(404);return;}
+    res.setHeader('Cache-Control','no-store');
+    try{
+      const data=fs.readFileSync(roomCopy(run.id,ref));
+      const textContent=ref.mimeType.startsWith('text/')||/\.(md|tsx?|jsx?|mjs|cjs|txt|json|csv|yaml|yml|xml|py|rs|java|go|css|html|sql|sh|log)$/i.test(ref.name)?
+        data.toString('utf8').slice(0,40000):await archiveText(ref.name,data);
+      res.json({attachment:{...ref,textContent}});
+    }catch{res.status(409).json({error:'附件副本已失效，请重新上传'});}
+  });
+
+  app.post('/api/runs/:id/attach-local', async (req, res) => {
     try {
       const run = engine.getRun(req.params.id);
       if (!run) {
@@ -2594,6 +2722,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         res.status(404).json({ error: '找不到指定的本地文件' });
         return;
       }
+      assertAuthorizedPath(fs.realpathSync(absPath),'文件实际路径');
       const stat = fs.statSync(absPath);
       if (!stat.isFile()) {
         res.status(400).json({ error: '只能引用单个文件' });
@@ -2621,15 +2750,13 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           name,
         );
 
-      let url: string | undefined;
-      let textContent: string | undefined;
-      if (isImg) {
-        const buf = fs.readFileSync(absPath);
-        const { storedName } = saveUploadedFile(run.id, name, buf);
-        url = `/api/runs/${encodeURIComponent(run.id)}/uploads/${encodeURIComponent(storedName)}`;
-      } else if (isText) {
-        textContent = fs.readFileSync(absPath, 'utf8').slice(0, 40000);
-      }
+      const buf=fs.readFileSync(absPath);
+      const term=typeof req.body.term==='string'?req.body.term.trim():'';
+      const textContent=isText?(term?centeredText(buf.toString('utf8'),term):buf.toString('utf8').slice(0,40000)):await archiveText(name,buf);
+      const {storedName,savedPath}=saveUploadedFile(run.id,name,buf);
+      const url='/api/runs/'+encodeURIComponent(run.id)+'/uploads/'+encodeURIComponent(storedName);
+      const relative=run.repoPath?path.relative(run.repoPath,absPath).split(path.sep).join('/'):'';
+      const workspaceFile=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:undefined;
 
       res.status(201).json({
         attachment: {
@@ -2637,7 +2764,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           name,
           size: stat.size,
           mimeType: imgMime[ext] || (isText ? 'text/plain' : 'application/octet-stream'),
-          savedPath: absPath,
+          savedPath,workspaceFile,
           url,
           textContent,
         },
@@ -2647,7 +2774,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     }
   });
 
-  app.post('/api/runs/:id/upload', (req, res) => {
+  app.post('/api/runs/:id/upload', async (req, res) => {
     try {
       const run = engine.getRun(req.params.id);
       if (!run) {
@@ -2665,6 +2792,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       const buffer = body.dataBase64
         ? Buffer.from(body.dataBase64, 'base64')
         : Buffer.from(body.textContent || '', 'utf8');
+      if(buffer.length>15*1024*1024)throw Error('文件超过 15 MB');
       const { storedName, savedPath } = saveUploadedFile(run.id, name, buffer);
       res.status(201).json({
         attachment: {
@@ -2674,7 +2802,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
           mimeType,
           savedPath,
           url: `/api/runs/${encodeURIComponent(run.id)}/uploads/${encodeURIComponent(storedName)}`,
-          textContent: body.textContent ? body.textContent.slice(0, 40000) : undefined,
+          textContent: body.textContent ? body.textContent.slice(0, 40000) : await archiveText(name,buffer),
         },
       });
     } catch (err) {
@@ -2848,6 +2976,7 @@ export function startServer(options: StartServerOptions = {}): Promise<StartedSe
         server,
         close: () =>
           new Promise<void>((res) => {
+            app.locals.closeCloud?.();
             workbenchScheduler.stop();
             server.close(() => res());
           }),

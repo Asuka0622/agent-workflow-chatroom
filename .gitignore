@@ -24,3 +24,6 @@ Thumbs.db
 
 # Compiled desktop relay
 /bin/DoubaoRelay*.exe
+
+# Optional project-local tools installed by npm run workbuddy:setup
+/.local-tools/

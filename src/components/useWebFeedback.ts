@@ -21,6 +21,7 @@ async function control({ site, room }: Target, action: 'status'|'wake') {
 export function useWebFeedback(agents: ConnectedAgent[], room: string, flash: (message:string)=>void) {
   const {tr} = useI18n();
   const targets = JSON.stringify(agents.flatMap(a => {
+    if(a.relayParent)return [];
     const site = /^(doubao|deepseek)-web-/.exec(a.id)?.[1];
     return site ? [{id:a.id,site,room:a.roomId || room}] : [];
   }));
@@ -127,5 +128,7 @@ export function useWebFeedback(agents: ConnectedAgent[], room: string, flash: (m
     const site=/^(doubao|deepseek)-web-/.exec(id)?.[1] as Site | undefined;
     if (site && room) return open({id,site,room});
   }
-  return {states,open,openMember};
+  const shared={...states};
+  for(const a of agents)if(a.relayParent && states[a.relayParent])shared[a.id]=states[a.relayParent];
+  return {states:shared,open,openMember};
 }

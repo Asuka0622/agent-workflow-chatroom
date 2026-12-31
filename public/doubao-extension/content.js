@@ -70,7 +70,7 @@ setInterval(async()=>{
     void claim(msg.previous)
   })
   async function claim(prior){
-    const job=await send({action:'claim',previous:prior})
+    const job=await send({action:'claim',previous:prior,filesV1:typeof relayAttachFiles==='function'})
     if(!job?.taskId) return
     previous=null
     active=job.taskId
@@ -160,6 +160,10 @@ setInterval(async()=>{
         const normalize = text => text.trim().replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/\n+/g,'\n')
         const value = () => (box.value ?? box.innerText).trim().replaceAll('\r\n','\n')
         if (value()) return report('blocked')
+    if(job.files?.length){
+      await report('uploading')
+      if(!await relayAttachFiles(job.files,box,valid,sameThread))return report('uploadFailed')
+    }
         if (box.tagName==='TEXTAREA') {
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(box,prompt)
           box.dispatchEvent(new Event('input',{bubbles:true}))

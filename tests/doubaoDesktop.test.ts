@@ -2,8 +2,9 @@ import {tmpRoot,waitForRun} from './helpers.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
+import {saveUploadedFile} from '../server/store.js';
 import {engine} from '../server/engine.js';
-import {agentHub} from '../server/agentHub.js';
+import {AgentHub,agentHub} from '../server/agentHub.js';
 import {desktopArgs,withDesktopCatalog} from '../server/doubaoDesktop.js';
 
 const desktop='doubao-desktop-local';
@@ -20,7 +21,13 @@ test('desktop isolation is on by default and independently selectable for chat a
 
 test('desktop adapter never routes input through the global keyboard, cursor or clipboard',()=>{
   const code=readFileSync('scripts/DoubaoRelay.cs','utf8');
-  assert.doesNotMatch(code,/SendInput|SetCursorPos|SetForegroundWindow|SwitchDesktop|SetFocus|Clipboard|mouse_event|keybd_event|SendKeys/);
+  assert.doesNotMatch(code,/SendInput|SetCursorPos|SetFocus|Clipboard|mouse_event|keybd_event|SendKeys/);
+  // The only foreground path is a separate, explicit user command.
+  assert.equal(code.match(/ViewWindow\(/g)?.length,2);
+  assert.ok(code.includes('if(args.Contains("--view")){ ViewWindow(hwnd); return 0; }'));
+  const background=code.slice(0,code.indexOf('static void ViewWindow'))+code.slice(code.indexOf('static int Main'));
+  assert.doesNotMatch(background,/SetForegroundWindow\(hwnd|\.SwitchDesktop\(/);
+  assert.equal(code.match(/\.SwitchDesktop\(/g)?.length,1);
   assert.match(code,/Draft\(editor\)!=prompt/);
   assert.match(code,/otherOnly && Desktop\(hwnd\)!="other"/);
 });
@@ -59,6 +66,19 @@ test('only explicit desktop mentions can start a work task and peer mentions can
   await engine.sendChatMessage(id,{content:'@'+name+' 只回复收到',targetProviderIds:[desktop]});
   await waitForRun(()=>engine.getRun(id),r=>r.status==='idle',5000);
   assert.equal(seen.at(-1)?.[1].prompt,'只回复收到');
+  const {storedName,savedPath}=saveUploadedFile(id,'图片.png',Buffer.from('abc'));
+  const attachment={id:'att_test',name:'图片.png',savedPath,size:3,mimeType:'image/png',url:'/api/runs/'+id+'/uploads/'+encodeURIComponent(storedName)};
+  const request={content:'@'+name,targetProviderIds:[desktop],attachments:[attachment],desktopMode:'work' as const};
+  await assert.rejects(engine.sendChatMessage(id,{...request,desktopMode:'chat'}),/工作模式/);
+  await assert.rejects(engine.sendChatMessage(id,{...request,attachments:[{...attachment,savedPath:'other.png'}]}),/重新上传/);
+  await engine.sendChatMessage(id,request);
+  await waitForRun(()=>engine.getRun(id),r=>r.status==='idle',5000);
+  const last=seen.at(-1)!;
+  // The desktop UI displays literal paths, not JSON-escaped Windows separators.
+  assert.ok(last[1].prompt.endsWith('["'+savedPath+'"]'));
+  assert.ok(!last[1].prompt.includes(String.fromCharCode(92).repeat(2)));
+  assert.match(last[1].prompt,/简要描述/);
+  assert.equal(last[1].recentHistory,undefined);
 });
 
 test('model catalog survives a closed picker and keeps chat and work lists separate',()=>{
@@ -72,4 +92,29 @@ test('model catalog survives a closed picker and keeps chat and work lists separ
   const saved=withDesktopCatalog({...blank,error:'unavailable'}).catalog;
   assert.deepEqual(saved?.work?.models,work);
   assert.deepEqual(saved?.chat?.models,chat);
+});
+
+test('two desktop models use one window in FIFO order with separate replies',async()=>{
+  const seen:string[]=[];
+  let active=0;
+  const hub=new AgentHub(async(text,mode,signal,log,otherOnly,model)=>{
+    assert.equal(++active,1);
+    seen.push(mode+' '+model);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    active--;
+    return text+' '+model;
+  });
+  hub.join({id:desktop,roomId:'desk',model:name,trigger:{type:'manual'}});
+  const [a,b]=hub.addProfiles(desktop,'work',['Alpha','Beta'],['Alpha','Beta']);
+  const task={kind:'chat' as const,roomId:'desk',repoPath:'',prompt:'hello'};
+  const options={desktopMode:'work' as const,desktopModel:'wrong'};
+  await assert.rejects(hub.dispatchTask(a.id,task,{desktopMode:'chat'}),/模式/);
+  await assert.rejects(hub.dispatchTask(a.id,{...task,roomId:'other'},options));
+  const pending=[a,b].map(p=>hub.dispatchTask(p.id,task,options));
+  assert.equal(hub.getAgent(a.id)?.busy,true);
+  assert.equal(hub.getAgent(b.id)?.busy,false);
+  assert.deepEqual(await Promise.all(pending),['hello Alpha','hello Beta']);
+  assert.deepEqual(seen,['work Alpha','work Beta']);
+  assert.equal(hub.getAgent(b.id)?.busy,false);
+  assert.equal(new AgentHub().getAgent(a.id)?.relayProfile?.model,'Alpha');
 });

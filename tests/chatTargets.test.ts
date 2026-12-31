@@ -13,3 +13,9 @@ test('direct mentions take precedence and preserve speaking order', () => {
   assert.deepEqual(chatTargets(['web', desktop], ['cli']), ['web', desktop]);
   assert.deepEqual(chatTargets(['web'], [desktop]), ['web']);
 });
+
+test('desktop model members also require a direct mention',()=>{
+  const id=desktop+'__pin_0123456789abcdef';
+  assert.deepEqual(chatTargets([], [id,'web']),['web']);
+  assert.deepEqual(chatTargets([id],[]),[id]);
+});

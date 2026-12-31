@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertSafeFileName } from './fileNames.js';
@@ -489,11 +489,11 @@ export function saveUploadedFile(
 ): { storedName: string; savedPath: string } {
   const dir = getUploadsDir(runId);
   const base = path.basename(originalName || 'file').replace(/[\\/:*?"<>|]+/g, '_');
-  const stamp = Date.now().toString(36);
+  const stamp = Date.now().toString(36)+randomBytes(6).toString('hex');
   // the slice can cut a name right after a dot or space, which Windows then refuses
   const storedName = `${stamp}_${base}`.slice(0, 120).replace(/[. ]+$/, '') || `${stamp}_file`;
   const savedPath = path.join(dir, storedName);
-  fs.writeFileSync(savedPath, buffer);
+  fs.writeFileSync(savedPath, buffer, {flag:'wx'});
   return { storedName, savedPath };
 }
 

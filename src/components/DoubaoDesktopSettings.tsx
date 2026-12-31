@@ -1,3 +1,4 @@
+import {RelayMembers} from './RelayMembers';
 import { desktopBlock } from '../desktopCheck';
 import React, {useEffect, useState} from 'react';
 import type {DesktopStatus, ChatSendPayload} from '../../shared/types';
@@ -11,7 +12,8 @@ export function DesktopRecovery({status,onStatus,disabled=false}:{
   const {tr}=useI18n();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const action=status?.editor==='closed'?'launch':status?.editor==='minimized'?'restore':null;
+  const action=status?.editor==='closed'?'launch':status?.editor==='minimized' && status.desktop==='other'?'restore':
+    status?.desktop==='current' && !status.error && (status.editor==='work'||status.editor==='chat'||status.editor==='minimized')?'move':null;
   if(!action && !busy)return null;
   const recover=async()=>{
     if(!action||busy)return;
@@ -30,16 +32,17 @@ export function DesktopRecovery({status,onStatus,disabled=false}:{
   };
   return <>
     <button className="btn btn-sm" type="button" disabled={busy||disabled} onClick={recover}
-      title={action==='launch'?tr('启动豆包，不会发送消息','Launch without sending'):tr('仅恢复窗口，不会发送消息','Restore only. No messages will be sent.')}>
-      {busy?tr('检查中…','Checking…'):action==='launch'?tr('启动豆包','Launch Doubao'):tr('还原窗口','Restore window')}
+      title={action==='move'?tr('仅移动窗口，保留运行设置','Move window without changing settings'):action==='launch'?tr('启动豆包，不会发送消息','Launch without sending'):tr('仅恢复窗口，不会发送消息','Restore only. No messages will be sent.')}>
+      {busy?tr('检查中…','Checking…'):action==='move'?tr('移到另一桌面','Move to another desktop'):action==='launch'?tr('启动（可能弹窗）','Launch (may appear)'):tr('后台还原','Restore in background')}
     </button>
     {error && <small role="alert">{error}</small>}
   </>;
 }
 
-export function DoubaoDesktopSettings({status,onStatus,mode,otherOnly,onMode,onOtherOnly,model,onModel}:{
+export function DoubaoDesktopSettings({profiles,status,onStatus,mode,otherOnly,onMode,onOtherOnly,model,onModel}:{
   status?:DesktopStatus; onStatus:(next:DesktopStatus)=>void;
   model:string; onModel:(model:string)=>void;
+  profiles?:import('../../shared/types').RelayProfile[];
   mode:Mode; otherOnly:boolean; onMode:(mode:Mode)=>void; onOtherOnly:(other:boolean)=>void;
 }) {
   const {tr,isEn}=useI18n();
@@ -72,7 +75,7 @@ export function DoubaoDesktopSettings({status,onStatus,mode,otherOnly,onMode,onO
   const syncReason = !status ? tr('正在检查窗口…','Checking window…')
     : desktopBlock(status,otherOnly,isEn) || (status.mode && status.mode!==target
       ? tr('请先在豆包切到对应模式','Switch to the selected mode in Doubao') : '');
-  const location=status?.desktop==='other'?tr('另一虚拟桌面','Other desktop'):
+  const location=status?.desktopNumber?tr('桌面 ','Desktop ')+status.desktopNumber:status?.desktop==='other'?tr('另一虚拟桌面','Other desktop'):
     status?.desktop==='current'?tr('当前桌面','Current desktop'):tr('桌面未知','Desktop unknown');
   const detail=!status?tr('正在检查窗口…','Checking window…'):desktopBlock(status,otherOnly,isEn)||tr('可后台接单','Available in background');
   return <div style={{display:'grid',padding:8,gap:7,fontSize:12,lineHeight:1.45}}>
@@ -100,7 +103,7 @@ export function DoubaoDesktopSettings({status,onStatus,mode,otherOnly,onMode,onO
       ? <small role="status">{syncReason}</small>
       : notice && <small role="status">{notice}</small>}
     <label style={{display:'grid',gap:4}}>
-      {tr('下次接单使用','Use for next task')}
+      {tr('发送模型','Use for next task')}
       <select style={{background:'var(--bg-elevated)',color:'inherit',padding:5,width:'100%',minWidth:0}}
         value={manual?'__manual':model}
         onChange={e=>{
@@ -119,12 +122,11 @@ export function DoubaoDesktopSettings({status,onStatus,mode,otherOnly,onMode,onO
       style={{minWidth:0,width:'100%',boxSizing:'border-box',padding:5,background:'var(--bg-elevated)',color:'inherit',border:'1px solid var(--border-strong)'}}
       onChange={e=>setDraft(e.target.value)}/>
       <button type="button" className="btn btn-sm" disabled={!draft.trim()} onClick={()=>{onModel(draft.trim());setManual(false)}}>{tr('保存选择','Save selection')}</button></>}
-    <small>{model?tr('发送前核对，切换失败将暂停。','A model mismatch pauses sending.'):
-      options.length ? tr('默认跟随桌面版','Follows desktop by default') : tr('也可在豆包展开模型菜单，自动读取选项。','Open the menu in Doubao to read the list.')}</small>
     <label style={{display:'flex',alignItems:'center',gap:5}}>
       <input type="checkbox" disabled={syncing} checked={otherOnly} onChange={e=>onOtherOnly(e.target.checked)}/>
-      {tr('仅在另一虚拟桌面运行','Only on another desktop')}
+      {tr('仅允许在另一桌面接单','Only on another desktop')}
     </label>
+    <RelayMembers key={target} profiles={profiles} mode={target} models={options}/>
     <DesktopRecovery status={status} onStatus={onStatus} disabled={syncing}/>
     <div role="status" style={{opacity:0.82}}>{status && location+' · '}{detail}</div>
   </div>;

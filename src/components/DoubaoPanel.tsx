@@ -1,3 +1,4 @@
+import {RelayMembers} from './RelayMembers';
 import React, { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 
@@ -63,8 +64,6 @@ export function DoubaoPanel({ room,site }: { room: string; site:'deepseek'|'doub
     <div className="invite-step-head"><strong>{name + tr(' 网页版', ' Web')}</strong>
       <span role="status">{state?.connected ? state.phase || (state.ready ? tr('可以发送', 'Ready') : tr('待登录 · 请在 Edge 打开网页', 'Waiting for sign-in')) : tr('未连接', 'Offline')}</span>
     </div>
-    <p>{tr('连接期间复用该成员的对话页。页面关闭、切换对话或有草稿时另开新页。点名两位成员并说「你俩聊聊」，它们会轮流发言。', 'Reuses the conversation while connected. A closed page, changed conversation or draft starts a fresh tab. Mention two members and ask them to talk to each other to alternate.')}</p>
-    {state?.ready && site === 'deepseek' && <p>在输入框的「思考」菜单切换深度思考。当前网页没有独立的模型菜单。</p>}
     {state?.ready && site === 'doubao' && <label>网页当前：{state.observed || "暂未读取"} · 下次接单　<select value={state.model || ''} onChange={async e=>{
       const model=e.target.value;
       try { await request(site,room,'model',model);setState(await request(site,room,'status')); }
@@ -92,7 +91,8 @@ export function DoubaoPanel({ room,site }: { room: string; site:'deepseek'|'doub
   </div>;
 }
 
-export function WebMemberSettings({site,room,thinking,onThinking,flash}:{
+export function WebMemberSettings({site,room,thinking,onThinking,flash,profiles}:{
+  profiles?:import('../../shared/types').RelayProfile[];
   site:'doubao'|'deepseek'; room:string; thinking?:string;
   onThinking:(level:'default'|'on'|'off')=>Promise<void>; flash:(s:string)=>void;
 }) {
@@ -122,7 +122,7 @@ export function WebMemberSettings({site,room,thinking,onThinking,flash}:{
        tr('连接后可调整设置','Connect to change settings')}
     </div>
   );
-  return <label style={{display:'grid',gap:5,padding:'6px 8px',fontSize:12}}>
+  return <><label style={{display:'grid',gap:5,padding:'6px 8px',fontSize:12}}>
     {!deep && <span role="status">{tr('网页当前：','On page: ')}<strong>{connected && status?.observed || tr('暂未读取','Unknown')}</strong></span>}
     {deep?tr('深度思考','Deep thinking'):tr('下次接单使用','Next task')}
     <select style={{width:'100%',minWidth:0,padding:5,borderRadius:6,color:'inherit',background:'var(--bg-elevated)',border:'1px solid var(--border-strong)'}}
@@ -148,5 +148,5 @@ export function WebMemberSettings({site,room,thinking,onThinking,flash}:{
     <small style={{opacity:.78,lineHeight:1.45}} role="status">{
       !deep && !status.models?.length ? tr('在豆包网页展开模型菜单，选项会自动同步。','Open the model menu in a new Doubao chat to sync options.') :
       tr('下次接单生效','Applies to the next task')}</small>
-  </label>;
+  </label><RelayMembers room={room} profiles={profiles} mode={deep?'thinking':'web'} models={deep?['off','on']:status.models||[]}/></>;
 }

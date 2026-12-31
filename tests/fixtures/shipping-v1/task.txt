@@ -1,0 +1,1 @@
+运费校验 V1。识别 badge.png 的颜色和图形，按 rules.docx 对应活动规则，列出 orders.csv 每单运费（分），修复计费与文案两处配置。请用两段 workspace-edit 代码块分别给出修改，每段包含一个 JSON 对象，字段为 file（相对路径）、before（原文）、after（替换文本）。只提建议，不直接改文件，不执行命令。缺少资料时请指出。

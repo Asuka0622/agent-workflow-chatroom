@@ -1,3 +1,6 @@
+import {sendClient} from './desktopClient.js';
+import {askBot} from './personalBot.js';
+import {isClientMember} from '../shared/relayMember.js';
 import { runDoubaoDesktop } from './doubaoDesktop.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -87,6 +90,40 @@ const AGENT_COLORS = [
 ];
 
 export class AgentHub extends EventEmitter {
+  constructor(private readonly desktopRunner:typeof runDoubaoDesktop=runDoubaoDesktop){super();}
+  private desktopTail?:Promise<void>;
+  private activeDesktop?:string;
+
+  addProfiles(id:string,mode:import('../shared/types').RelayProfile['mode'],models:string[],allowed:string[]) {
+    const parent=this.getAgent(id);
+    if(!parent?.online || parent.relayParent || parent.busy)throw new Error('成员离线或正在处理消息');
+    if(!Array.isArray(models)||!models.length||models.some(m=>typeof m!=='string'||!allowed.includes(m)||!m.trim()||/[@\x00-\x1f]/.test(m)))throw new Error('请重新同步模型列表');
+    if(mode==='web'?!id.startsWith('doubao-web-'):mode==='thinking'?!id.startsWith('deepseek-web-'):id!=='doubao-desktop-local')
+      throw new Error('模型与接入端不匹配');
+    const rows=[...(parent.relayProfiles||[])];
+    for(const model of new Set(models)){
+      if(rows.some(row=>row.mode===mode&&row.model===model))continue;
+      rows.push({id:id+'__pin_'+crypto.randomBytes(8).toString('hex'),mode,model});
+    }
+    if(rows.length>32)throw new Error('请先移除不用的模型成员');
+    this.agents.get(id)!.info.relayProfiles=rows;
+    this.notify();
+    return rows;
+  }
+
+  private expand(entry:InternalAgent):ConnectedAgent[]{
+    const a=entry.info;
+    return [{...a},...(a.relayProfiles||[]).map(p=>{
+      const isDeep=p.mode==='thinking';
+      const title=isDeep?(p.model==='on'?'深度思考':'普通对话'):p.model;
+      const label={work:'桌面工作',chat:'桌面对话',web:'豆包网页',thinking:'DeepSeek 网页'}[p.mode];
+      const name=title+' ('+label+')';
+      const busy=a.busy && (this.activeDesktop===p.id || entry.activeTask?.task.relayProfile?.id===p.id);
+      return {...a,id:p.id,name,modelName:title,relayName:label,relayParent:a.id,relayProfile:p,relayProfiles:undefined,
+        thinkingLevel:isDeep?(p.model==='on'?'on' as const:'off' as const):undefined,thinkingOptions:[],
+        busy,activeTaskId:busy?a.activeTaskId:undefined};
+    })];
+  }
   private agents = new Map<string, InternalAgent>();
   private waiters = new Map<string, Set<(reason: 'task' | 'stop') => void>>();
   /** Standby with no task for this long is ended at the next wait (CHATROOM_STANDBY_IDLE_HOURS, default 4h). */
@@ -374,7 +411,7 @@ export class AgentHub extends EventEmitter {
           ...item,
           ...(knownModel && { modelName: knownModel, name: formatDisplayName(knownModel, item.relayName) }),
           trigger: item.trigger || { type: 'manual' },
-          online: !/^(doubao|deepseek)-web-/.test(item.id) && item.online !== false,
+          online: !item.id.startsWith('deskauto-') && !/^(doubao|deepseek)-web-/.test(item.id) && item.online !== false,
           busy: false,
           listening: false,
           lastBridgeAt: item.lastBridgeAt || (hasBridgeWatcher ? item.lastSeenAt : undefined),
@@ -439,7 +476,8 @@ export class AgentHub extends EventEmitter {
   getConnectionHint(agentId: string): 'listening' | 'reconnecting' | 'bridge' | 'auto' | 'manual' {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
-    if (!entry) return 'manual';
+    if (!entry) {const parent=this.getAgent(agentId)?.relayParent;return parent?this.getConnectionHint(parent):'manual';}
+    if(isClientMember(agentId))return /^(deskauto|botapi)-/.test(agentId)?'auto':'manual';
     if(agentId==='doubao-desktop-local')return 'auto';
     if (this.isListening(agentId)) return 'listening';
     if (entry.info.trigger && entry.info.trigger.type !== 'manual') return 'auto';
@@ -502,20 +540,20 @@ export class AgentHub extends EventEmitter {
   listAgents(): ConnectedAgent[] {
     this.ensureHydrated();
     return Array.from(this.agents.values())
-      .map((a) => ({ ...a.info }))
+      .flatMap(a=>this.expand(a))
       .sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt.localeCompare(a.lastSeenAt));
   }
 
   getAgent(agentId: string): ConnectedAgent | undefined {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
-    return entry ? { ...entry.info } : undefined;
+    return entry ? { ...entry.info } : agentId.includes('__pin_')?this.listAgents().find(a=>a.id===agentId):undefined;
   }
 
   isOnline(agentId: string): boolean {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
-    return Boolean(entry && entry.info.online);
+    return Boolean(entry?.info.online || (!entry && this.getAgent(agentId)?.online));
   }
 
   join(params: {
@@ -695,6 +733,13 @@ export class AgentHub extends EventEmitter {
 
   remove(agentId: string): boolean {
     this.ensureHydrated();
+    const parent=this.getAgent(agentId)?.relayParent;
+    if(parent){
+      const info=this.agents.get(parent)!.info;
+      if(info.busy)return false;
+      info.relayProfiles=info.relayProfiles?.filter(p=>p.id!==agentId);
+      this.notify();return true;
+    }
     this.leave(agentId);
     const deleted = this.agents.delete(agentId);
     if (deleted) this.notify();
@@ -713,6 +758,7 @@ export class AgentHub extends EventEmitter {
       signal?: AbortSignal;
       onLog?: (chunk: string) => void;
       onProgress?: (count: TaskProgressCount) => void;
+      clientDirect?:boolean;
       desktopMode?: 'work'|'chat';
       desktopModel?: string;
       desktopOtherOnly?: boolean;
@@ -730,9 +776,16 @@ export class AgentHub extends EventEmitter {
     this.ensureHydrated();
     const entry = this.agents.get(agentId);
     if (!entry) {
-      throw new Error(`未找到已接入成员：${agentId}`);
+      const alias=this.getAgent(agentId);
+      if(!alias?.relayParent || !alias.relayProfile || payload.kind!=='chat' || !alias.online || payload.roomId!==alias.roomId)
+        throw new Error('模型成员未连接当前会话');
+      return this.dispatchTask(alias.relayParent,{...payload,relayProfile:alias.relayProfile},options);
     }
 
+    const nativeClient=isClientMember(agentId);
+    if(nativeClient && (!options?.clientDirect || payload.kind!=='chat'||!entry.info.online ||
+      entry.info.roomId!==payload.roomId || entry.info.busy || entry.info.trigger?.type!==(agentId.startsWith('botapi-')?'webhook':'manual')))
+      throw Error('请在原会话直接点名空闲的助理或客户端');
     const webMember = /^(doubao|deepseek)-web-/.test(agentId);
     if (webMember && !entry.info.online) throw new Error('网页未连接，请右键成员打开网页版后重新发送');
     if (webMember && (payload.kind !== 'chat' || payload.roomId !== entry.info.roomId ||
@@ -740,7 +793,7 @@ export class AgentHub extends EventEmitter {
       throw new Error('请在当前聊天室连接网页成员，仅支持文本对话');
     }
     const trigger = entry.info.trigger || { type: 'manual' };
-    const thinkingLevel = entry.info.thinkingLevel || 'default';
+    const thinkingLevel = payload.relayProfile?.mode==='thinking' ? (payload.relayProfile.model==='on'?'on':'off') : entry.info.thinkingLevel || 'default';
     const thinkingHintMap: Record<ThinkingLevel, string> = {
       default: '',
       off: '\n\n【思考模式：关闭思考】请直接给出简洁结果，不要展开冗长推理。',
@@ -753,7 +806,7 @@ export class AgentHub extends EventEmitter {
       max: '\n\n【思考深度：Max】请做最全面彻底的深度推理与严格验证。',
     };
     const promptWithThinking =
-      !webMember && thinkingHintMap[thinkingLevel]
+      !nativeClient && !webMember && thinkingHintMap[thinkingLevel]
         ? `${payload.prompt}${thinkingHintMap[thinkingLevel]}`
         : payload.prompt;
 
@@ -766,17 +819,46 @@ export class AgentHub extends EventEmitter {
       prompt: promptWithThinking,
     };
 
+    if(nativeClient && /^(deskauto|botapi)-/.test(agentId)){
+      entry.info.busy=true;
+      entry.info.activeTaskId=task.taskId;
+      this.notify();
+      try{
+        if(trigger.type==='webhook')return await askBot(trigger.url,payload.prompt,options?.signal);
+        return await sendClient(agentId,payload.roomId,payload.prompt,options?.signal);
+      }
+      finally{entry.info.busy=false;entry.info.activeTaskId=undefined;this.notify();}
+    }
     if(agentId==='doubao-desktop-local'){
       if(!options?.desktopMode || payload.kind!=='chat'||payload.roomId!==entry.info.roomId||!entry.info.online)throw new Error('请在当前房间直接点名豆包桌面版');
-      if(entry.info.busy)throw new Error('豆包桌面版正在处理另一条消息');
+      const pin=payload.relayProfile;
+      if(pin && pin.mode!==options.desktopMode)throw new Error('桌面模式不匹配，未发送');
+      const previous=this.desktopTail;
+      let release!:()=>void;
+      const current=new Promise<void>(done=>{release=done;});
+      this.desktopTail=current;
+      try{
+        if(previous){
+          options.onLog?.('等待豆包完成上一条消息');
+          await previous;
+        }
+        options.signal?.throwIfAborted();
+        if(!entry.info.online || this.agents.get(agentId)!==entry || entry.info.roomId!==payload.roomId ||
+          (pin && !entry.info.relayProfiles?.some(p=>p.id===pin.id)))throw new Error('桌面成员已离线');
+        this.activeDesktop=pin?.id;
       entry.info.busy=true;
       entry.info.activeTaskId=task.taskId;
       this.notify();
       try{
         options.onLog?.(options.desktopMode==='work'?'正在打开豆包工作任务':'正在打开豆包新对话');
-        return await runDoubaoDesktop(payload.prompt,options.desktopMode,options.signal,options.onLog,options.desktopOtherOnly,options.desktopModel);
+        return await this.desktopRunner(payload.prompt,options.desktopMode,options.signal,options.onLog,options.desktopOtherOnly,pin?.model || options.desktopModel);
       }finally{
         entry.info.busy=false;entry.info.activeTaskId=undefined;entry.info.lastSeenAt=new Date().toISOString();this.notify();
+      }
+      }finally{
+        this.activeDesktop=undefined;
+        if(this.desktopTail===current)this.desktopTail=undefined;
+        release();
       }
     }
 
@@ -849,7 +931,7 @@ export class AgentHub extends EventEmitter {
     // Mode 3: On-demand manual wake (for GUI chat agents like WorkBuddy / Cursor / Antigravity)
     // Task is queued cleanly without requiring any background polling!
     const timeoutMs = Math.max(120, options?.timeoutSec ?? (webMember ? 900 : 1800)) * 1000;
-    if (options?.onProgress) {
+    if (!nativeClient && options?.onProgress) {
       const progressFilePath = path.join(this.getAgentBridgeDir(agentId), 'replies', `${task.taskId}.progress.json`);
       task.progressFilePath = progressFilePath;
       task.prompt += [
@@ -933,14 +1015,14 @@ export class AgentHub extends EventEmitter {
       if (!entry.activeTask) entry.activeTask = dispatch;
       entry.info.busy = true;
       entry.info.activeTaskId = entry.activeTask.task.taskId;
-      const taskFilePath = this.writeBridgeTaskFile(agentId, task);
+      const taskFilePath = nativeClient ? '' : this.writeBridgeTaskFile(agentId, task);
       const replyMdPath = path.join(
         this.getAgentBridgeDir(agentId),
         'replies',
         `${task.taskId}.md`,
       );
       const history = trimHistoryForChat(payload.recentHistory || '', 6000);
-      const directPrompt = [
+      const directPrompt = nativeClient ? payload.prompt : [
         '你在一个多成员协作聊天室里，下面先是最近的群聊记录（你之前没看过，请先读完），然后是现在要你处理的事。仅本次单轮回答即可，不需要后台待命、也不需要轮询任何目录。',
         ...(history ? ['', '【最近群聊记录】', history] : []),
         '',
@@ -960,6 +1042,7 @@ export class AgentHub extends EventEmitter {
       options?.onLog?.(
         !ready
           ? `[排队中] 任务 ${task.taskId} 等待「${entry.info.name}」完成上一条任务。\n`
+          : nativeClient ? '等待手动粘贴回复'
           : webMember ? '[网页版] 等待浏览器扩展接单。\n'
           : hasListener
             ? `[实时监听直达] 任务 ${task.taskId} 已推送给正在待命的「${entry.info.name}」。\n`

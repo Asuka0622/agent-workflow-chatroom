@@ -45,6 +45,9 @@ export type ProviderConnectionType =
   | 'anthropic_api'
   | 'gemini_api';
 
+export type CodeBuddyLimits={efforts:ThinkingLevel[];maxInputTokens?:number;contextOptions:number[];defaultContext?:number};
+export type CodeBuddyContext='auto'|'max'|number;
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -56,6 +59,7 @@ export interface ProviderConfig {
   avatar?: string;
   offline?: boolean;
   thinkingLevel?: ThinkingLevel;
+  codeBuddyContext?: CodeBuddyContext;
   accentColor: string;
   connectionType?: ProviderConnectionType;
   subscriptionHint: string;
@@ -283,6 +287,7 @@ export interface RunEvent {
 }
 
 export interface ChatAttachment {
+  workspaceFile?:string;
   id: string;
   name: string;
   size: number;
@@ -346,6 +351,7 @@ export interface MemberUsageRecord {
 }
 
 export interface ChatMessage {
+  memberSource?: import('./memberSource.js').MemberSource;
   publicRecipientIds?: string[];
   relayEnd?: 'off' | 'limit' | 'quiet' | 'failed';
   id: string;
@@ -430,6 +436,7 @@ export interface CreateRunPayload {
 }
 
 export interface DesktopStatus {
+  desktopNumber?: number;
   catalog?: Partial<Record<'chat'|'work',{models:string[];at:number}>>;
   mode?: 'work'|'chat';
   currentModel?: string;
@@ -470,7 +477,15 @@ export type AgentTrigger =
   | { type: 'cli'; command: string; args?: string[]; inputMode?: 'stdin' | 'arg' }
   | { type: 'webhook'; url: string };
 
+export interface RelayProfile {
+  id:string;
+  model:string;
+  mode:'work'|'chat'|'web'|'thinking';
+}
 export interface ConnectedAgent {
+  relayProfiles?:RelayProfile[];
+  relayParent?:string;
+  relayProfile?:RelayProfile;
   id: string;
   name: string;
   modelName?: string;
@@ -501,6 +516,8 @@ export interface ConnectedAgent {
 }
 
 export interface AgentTask {
+  webFiles?:ChatAttachment[];
+  relayProfile?: RelayProfile;
   taskId: string;
   agentId: string;
   roomId: string;

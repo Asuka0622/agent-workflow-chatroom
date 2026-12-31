@@ -56,3 +56,18 @@ export const safe = true;
     assert.match(b.summary, /typescript/);
   });
 });
+
+test('local ranker keeps late blockers and requests in source order',()=>{
+  const preface='好的，我先看看。下面给你介绍具体的执行过程。'.repeat(9);
+  const text=preface+'文档导出成功。仍有两项测试失败。请确认是否回滚。';
+  const brief=extractReplyBrief(text);
+  assert.equal(brief.summary,'文档导出成功。\n仍有两项测试失败。\n请确认是否回滚。');
+  assert.ok(extractReplyBrief(text,false).summary.startsWith('好的'));
+  assert.equal(extractReplyBrief(preface+'豆包未发送本条消息。请先完成真人验证。').summary,'豆包未发送本条消息。\n请先完成真人验证。');
+  assert.equal(extractReplyBrief(preface+'The upload failed. Please confirm the new account.').summary,'The upload failed.\nPlease confirm the new account.');
+});
+test('brief does not treat code as results or repeat identical statements',()=>{
+  const reply=['背景说明','执行过程','~~~','~~~','已修复登录问题。','已修复登录问题。'].join('\n');
+  const brief=extractReplyBrief(reply+'\n'+String.fromCharCode(96).repeat(3)+'\n发送失败。\n'+String.fromCharCode(96).repeat(3));
+  assert.equal(brief.summary,'已修复登录问题。');
+});

@@ -13,7 +13,7 @@ export function desktopBlock(s: DesktopStatus, otherOnly: boolean, en = false): 
     reasons.push(s.models?.length ? t('请收起豆包的模型菜单', 'Close the Doubao model menu') :
       t('未找到输入框，请展开豆包窗口', 'Open the Doubao window to show its editor'));
   if (otherOnly && s.desktop !== 'other') {
-    reasons.push(t('已限制跨桌面运行，请用 Win + Tab 把豆包移到另一桌面，或在成员设置里取消此限制',
+    reasons.push(t('已限制跨桌面运行，请点「移到另一桌面」或用 Win + Tab 手动移动',
       'Other desktop only is enabled. Move Doubao with Win + Tab or change its member settings'));
   } else if (s.editor === 'foreground') {
     reasons.push(t('请切回聊天室，让豆包留在后台', 'Return to the chatroom and leave Doubao in the background'));

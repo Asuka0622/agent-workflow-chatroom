@@ -65,7 +65,7 @@ async function poll() {
         return
       }
     }
-    const next = await request(link,'poll',{pageAlive:tracked!=null && !closed,pageClosed:!!closed})
+    const next = await request(link,'poll',{filesV1:true,pageAlive:tracked!=null && !closed,pageClosed:!!closed})
     if ((await storage.get('link')).link?.key !== link.key) return
     await storage.remove('warning')
     if (next.focus) {
@@ -143,7 +143,15 @@ async function handle(msg,sender) {
     if (job.claimed || job.resume!==msg.previous || (!job.resume && sender.tab.active) || (await request(link,'check',{taskId})).ok !== true) return
     await storage.set({job:{...job,claimed:true,started:Date.now()}})
     if (job.resume) await request(link,'phase',{taskId,phase:job.resume==='launch'?'usingHome':'resumed'}).catch(()=>{})
-    return {taskId,prompt:job.prompt,thinking:job.thinking,model:job.model}
+    let files
+    if(job.fileCount){
+      if(msg.filesV1===true)files=(await request(link,'files',{taskId}).catch(()=>null))?.files
+      if(files?.length!==job.fileCount){
+        await request(link,'phase',{phase:'uploadFailed',taskId})
+        return
+      }
+    }
+    return {taskId,prompt:job.prompt,thinking:job.thinking,model:job.model,files}
   }
   if (msg.taskId !== taskId || !job.claimed) return
   if (msg.action==='sendFailed') return request(link,'sendFailed',{taskId})

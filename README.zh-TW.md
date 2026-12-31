@@ -1,108 +1,30 @@
-<div align="center">
+# RINNE RELAY · 本機多模型聊天室與視覺化工作流程
 
-# RINNE RELAY（環音協作工作台）
+[简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-**純本地多模型群聊協作與視覺化工作流編排桌面應用**
+建議使用 Windows x64 與 Node.js 24。執行以下指令，或在 Windows 雙擊 `start.bat`。
 
-<p>
-  <a href="./README.md">简体中文</a> ·
-  <a href="./README.en.md">English</a> ·
-  <strong>繁體中文</strong> ·
-  <a href="./README.ja.md">日本語</a> ·
-  <a href="./README.ko.md">한국어</a>
-</p>
-
-</div>
-
-> 純本地優先的多模型協作桌面應用與視覺化工作流工作室——嚴格僅綁定本機 `localhost`，零雲端上傳，內建 **Apple 液態毛玻璃**介面、**簡潔 / 專業**雙模式、原創看板娘 **Rinne（環音）**，以及 **Claude Canvas** 風格的分屏 DAG 工作流編排器。
-
-將 **Claude**、**DeepSeek**、**豆包（Doubao）**、**Gemini / Antigravity（`agy`）**、**Codex / GPT**、**Ollama**、**WorkBuddy** 與 **AWS Quick** 整合進同一個本地多 Agent 群聊工作室：並行 `@點名` 多模型、自動互聊接力或雙模型辯論、視覺化編排 12 類可執行節點工作流、分屏檢視與編輯本地程式碼及 Git Diff，並透過 **0 Token 保活長輪詢**、**內建本地 MCP** 或 **單次資料夾橋接**讓外部桌面 AI 隨時回應。
-
-> **接入訂閱帳號前請先閱讀：** [使用說明與平台規則](docs/USAGE.md)，了解各平台訂閱與 CLI 的自動化使用規範。
-
----
-
-## 最新版本亮點
-
-- **Apple 液態毛玻璃重構與外觀控制中心**
-  - 參考 macOS Tahoe 打造三層透明度校準的毛玻璃質感（支援淺色、深色與終端機 CRT 風格）、點擊水波紋、彈簧分段控制項，以及整合主題、風格、字體（`黑體 / 襯線 / 等寬`）、字級、回覆展示與看板娘開關的控制中心。
-- **全域「簡潔 / 專業」雙模式分離**
-  - **簡潔模式**：專注純淨群聊與線性/並行步驟流（`步驟 / 產出`），新手也能直覺選模型、新增並行分支與人工拍板節點並一鍵執行。
-  - **專業模式**：開放完整分屏工作台，包含自由拖曳 ReactFlow 流程圖（`流程圖 / 步驟 / 產出`）、節點檢查器、工作區 Git Diff、改檔模式、演練預跑與擴充工作台。
-- **真實聊天室風格「簡潔氣泡 + 展開詳情」**
-  - 短回覆如真實群聊般直接呈現；長回覆或包含程式碼/表格/多小節的內容自動提煉 2–3 行摘要與結構標籤，點擊「**展開詳情**」即可原地檢視完整 Markdown，並可一鍵切換「**簡潔氣泡 / 全文模式**」。
-- **主輸入框與畫布統一 + 「工作流 ▾」快捷面板**
-  - 主輸入框與分屏/全螢幕畫布共用同一套文字與附件管線（本地上傳、引用工作區檔案、程式碼片段、拖曳與 `Ctrl+V` 貼上截圖）。
-  - 主輸入框常駐「**工作流 ▾**」按鈕，展開即可切換已有工作流、一鍵自動配模型、新建空白畫布、AI 一句話建立流程或立即執行。
-- **可操作「執行前檢查」與全鏈路成功回饋**
-  - 簡潔步驟頁與專業流程圖皆會顯示執行前檢查，並提供一鍵修復：外部成員未待命/離線可直接「**彈出並複製保活指令**」或行內直接更換線上成員；無效工作區目錄可一鍵重設並永久儲存至目前聊天室（純對話流程不阻斷執行）。
-  - 涵蓋工作流啟動、檢查通過、全部完成的完整成功回饋（綠色成功卡片、聊天室完成總結、Toast 提示，一鍵檢視產出或匯出 Markdown）。
-- **即時雙語介面（`简体中文 / English`）**
-  - 頂欄 `[ 中 | EN ]` 一鍵無重新整理切換語言並自動記憶。
-- **正式訊息流與即時等待托盤分離**
-  - 正式訊息嚴格依實際回傳順序呈現；處理中與待接單成員統一顯示於底部即時托盤，附即時碼錶、單條取消、卡住提醒與手動貼上回覆備援。
-- **視覺化工作流畫布 2.0 與畫布管理員**
-  - 支援自由拖曳節點與連線、原生並行階段群組、人工拍板關卡、安全直刪節點、即時進度 HUD、拓撲建議、AI 生成流程與二次確認刪除的畫布/範本管理員。
-- **原創看板娘 Rinne（環音）**
-  - 多組高解析度透明立繪表情，隨聊天室狀態動態切換。
-
----
-
-## 核心功能
-
-- **多模型並行群聊**：`@模型` / `@全員` 並行發送、自動互聊接力（`0 ~ ∞`）、原生思考深度調整、Token 與額度追蹤、真實線上/待命狀態同步。
-- **12 類可執行節點**：`AI 模型節點`、`並行分支`、`彙整與投票`、`雙模型辯論`、`審查修復迴圈`、`需求輸入`、`條件分支 IF/ELSE`、`人工拍板關`、`延時等待`、`讀取工作區檔案`、`寫入本地檔案`、`Shell 命令`、`HTTP / Webhook`。
-- **本地工作區與 Git 協作**：目錄樹、搜尋、程式碼檢視與編輯（`Ctrl+S`）、獨立 Git worktree 與協作分支 Diff 合併/捨棄。
-- **多元 Agent 連線**：直連官方 CLI（`claude`、`agy`、`codex`、`ollama`）與各大 API、全局 `chatroom` CLI、0 Token 心跳長輪詢保活、資料夾單次橋接與內建本地 MCP 伺服器。
-- **擴充工作台與診斷中心**：按成員配置的技能（`/`）與三路匯入、MCP/CLI 外掛、全域知識庫、排程與連線診斷工具。
-
----
-
-## 技術棧
-
-- **前端**：React 19、TypeScript、Vite 6、`@xyflow/react`、`lucide-react`
-- **後端**：Node.js、Express 5、Server-Sent Events (SSE)、MCP JSON-RPC（嚴格綁定 `127.0.0.1`）
-- **桌面端**：Electron + `electron-builder`（Windows 免安裝版本）
-- **CLI 工具**：`bin/chatroom.cjs` → `cli/chatroom.ts`
-
----
-
-## 快速開始
-
-### 方式一：一鍵極速本地部署（推薦，自動測速優選映像源與並行建置）
-
-```powershell
-# 1. 淺複製倉庫（僅下載最新提交）
-git clone --depth 1 https://github.com/Asuka0622/agent-workflow-chatroom.git
+```sh
+git clone https://github.com/Asuka0622/agent-workflow-chatroom.git
 cd agent-workflow-chatroom
-
-# 2. Windows 雙擊或執行 start.bat（macOS / Linux 執行 ./start.sh）
-.\start.bat
+npm run start:fast
 ```
 
-### 方式二：手動步驟
+[127.0.0.1:4310](http://127.0.0.1:4310/)
 
-```powershell
-# 1. 安裝相依套件（預設略過桌面打包器與冗餘資源）
-npm ci
+從「新增成員」選擇 CLI、API、網頁版或桌面版。先核對成員名稱後方的來源，再單獨 @ 測試。多人可自由討論或依序審查。CodeBuddy 的參數來自 CLI，豆包工作模式可能顯示上次同步的清單。
 
-# 2. 開發模式（後端 + Vite 開發伺服器）
-npm run dev
+可從工作區選取檔案、預覽修改並核對差異。圖片與附件支援因接入方式而異。精簡回覆可能漏掉表格中的失敗項，做決定前請展開全文。
 
-# 3. 並行建置並啟動本地服務（localhost）
+主服務預設僅監聽本機。實際呼叫模型可能送出提示詞、對話與檔案。雲端助理為 Windows x64 實驗功能，建議先逐項授權。測試時申請臨時網址收到 429，Muse 和 Dot 公網派單尚待驗證。自建中繼仍在規劃。
+
+## 指令與文件
+
+```sh
+npm run typecheck
 npm run build
-npm start
-
-# 4. 按需打包 Windows 桌面端（release/win-unpacked/Multi-Agent-Workflow.exe）
-npm run desktop:dir
-
-# 5. 選用：連結全域 `chatroom` CLI
-npm link
-chatroom status
+npm run test:shipping
+npm test
 ```
 
----
-
-## 本地資料隱私
-
-所有執行期資料（聊天室記錄、成員設定、API Key、工作流範本、技能/知識庫與上傳檔案）僅儲存在本機（桌面版位於 `%APPDATA%\agent-workflow\data`，開發模式位於 `./data`），並透過 `.gitignore` 排除於版本控制之外。
+[使用指南](docs/USAGE.md) · [Cloud Assistant](docs/cloud-assistant.md) · [Roadmap](docs/ROADMAP.md) · [Shipping V1](docs/shipping-v1.md)

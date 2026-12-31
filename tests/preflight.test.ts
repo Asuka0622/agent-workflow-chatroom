@@ -8,11 +8,11 @@ import { saveProviders } from '../server/store.js';
 const api: ProviderConfig = {
   ...fakeProvider('nokey', 'ok'),
   connectionType: 'openai_api',
-  apiBaseUrl: 'http://127.0.0.1:9/v1',
+  apiBaseUrl: 'https://example.invalid/v1',
   apiKey: '',
   model: 'x',
 };
-saveProviders([fakeProvider('good', 'ok'), fakeProvider('flaky', 'e429'), fakeProvider('gone-cmd', 'ok', '', { command: 'definitely-not-a-command-xyz' }), api]);
+saveProviders([{...api,id:'local-api',apiBaseUrl:'http://127.0.0.1:9/v1'},fakeProvider('good', 'ok'), fakeProvider('flaky', 'e429'), fakeProvider('gone-cmd', 'ok', '', { command: 'definitely-not-a-command-xyz' }), api]);
 
 const llm = (id: string, providerId: string, extra: Partial<WorkflowNodeConfig> = {}) =>
   node(id, 'llm', ['user_requirement'], { providerId, ...extra });
@@ -20,6 +20,10 @@ const wf = (nodes: WorkflowNodeConfig[]): WorkflowDefinition => ({ id: 'w', name
 const nodeOf = (r: Awaited<ReturnType<typeof preflightWorkflow>>, id: string) => r.nodes.find((n) => n.nodeId === id)!;
 
 describe('workflow preflight', () => {
+  test('a local endpoint can be configured without a key',async()=>{
+    const r=await preflightWorkflow(wf([llm('local','local-api')]));
+    assert.equal(nodeOf(r,'local').level,'ok');
+  });
   test('free check: installed, missing member, missing command, missing key', async () => {
     const r = await preflightWorkflow(
       wf([llm('a', 'good'), llm('b', 'deleted-member'), llm('c', 'gone-cmd'), llm('d', 'nokey')]),

@@ -27,7 +27,7 @@
     void claim(msg.previous)
   })
   async function claim(prior){
-    const job=await send({action:'claim',previous:prior})
+    const job=await send({action:'claim',previous:prior,filesV1:typeof relayAttachFiles==='function'})
     if(!job?.taskId) return
     previous=null
     active=job.taskId
@@ -90,6 +90,10 @@
       toggle().click()
       await wait(600)
       if(!matches())return phase('mismatch')
+    }
+    if(job.files?.length){
+      await phase('uploading')
+      if(!await relayAttachFiles(job.files,box,valid,sameThread))return phase('uploadFailed')
     }
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(box,prompt)
     box.dispatchEvent(new Event('input',{bubbles:true}))

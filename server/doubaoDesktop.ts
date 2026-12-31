@@ -4,7 +4,7 @@ import { dataDirPath } from './store.js';
 import fs from 'node:fs';
 import type { DesktopStatus } from '../shared/types.js';
 
-function relayPath() {
+export function relayPath() {
   if (process.platform !== 'win32') throw new Error('豆包桌面自动接入仅支持 Windows');
   const resources = (process as NodeJS.Process & {resourcesPath?:string}).resourcesPath;
   const root = resources && __dirname.includes('app.asar') ? resources :
@@ -51,7 +51,7 @@ let probe: Promise<DesktopStatus> | undefined;
 export function desktopStatus(refresh=false, otherOnly=true, fresh=false): Promise<DesktopStatus> {
   if(refresh && (refreshing || sending))return Promise.resolve(withDesktopCatalog({desktop:'unknown',editor:'none',error:'桌面成员正在忙，请稍后同步'}));
   if (!fresh && !refresh && probe) return probe;
-  const args=['--probe'];
+  const args=['--probe','--number'];
   if(refresh) {
     refreshing=true;
     args.push('--models');
@@ -61,10 +61,12 @@ export function desktopStatus(refresh=false, otherOnly=true, fresh=false): Promi
     execFile(relayPath(), args, { windowsHide: true, timeout: 5500, encoding:'utf8' },(err,out,detail)=>{
       if (err) return reject(new Error(detail.trim() || '无法读取豆包桌面状态'));
       const [head,mode,currentModel,...models]=out.trimEnd().split(/\r?\n/);
-      const [desktop,editor]=head.split(' ');
+      const [desktop,second,third]=head.split(' ');
+      const editor=third || second;
+      const desktopNumber=third && /^[1-9]\d*$/.test(second)?Number(second):undefined;
       if (!/^(current|other|unknown)$/.test(desktop) || !/^(work|chat|none|draft|minimized|foreground|closed)$/.test(editor))
         return reject(new Error('无法识别豆包桌面状态'));
-      resolve({desktop,editor,mode:mode==='work'||mode==='chat'?mode:undefined,currentModel,models} as DesktopStatus);
+      resolve({desktop,desktopNumber,editor,mode:mode==='work'||mode==='chat'?mode:undefined,currentModel,models} as DesktopStatus);
     });
   }).catch((error:Error):DesktopStatus=>({desktop:'unknown',editor:'none',error:error.message})).then(withDesktopCatalog);
   probe=task;
@@ -87,11 +89,21 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SERIAL
 if (!(Get-Process -Name Doubao -ErrorAction SilentlyContinue)) { Start-Process -FilePath $exe }
 `;
 
-export async function recoverDesktop(action:'restore'|'launch'):Promise<DesktopStatus>{
+export async function recoverDesktop(action:'restore'|'launch'|'move'|'view'):Promise<DesktopStatus>{
   if(refreshing || sending)throw new Error('桌面成员正在忙，请稍后再试');
   refreshing=true;
   try {
-    if(action==='launch'){
+    const move=async()=>{
+      await new Promise<void>((resolve,reject)=>execFile(relayPath(),['--move-other'],
+        {windowsHide:true,timeout:8000,encoding:'utf8'},(err,_,detail)=>err?reject(new Error(detail.trim()||'移动失败，请用 Win + Tab 移动豆包')):resolve()));
+    };
+    if(action==='view'){
+      await new Promise<void>((resolve,reject)=>execFile(relayPath(),['--view'],
+        {windowsHide:true,timeout:7000,encoding:'utf8'},(err,_,detail)=>err?reject(new Error(detail.trim()||'请用 Win + Tab 查看豆包')):resolve()));
+      return await desktopStatus(false,true,true);
+    }
+    if(action==='move')await move();
+    else if(action==='launch'){
       const shell=path.join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
       await new Promise<void>((resolve,reject)=>execFile(shell,['-NoProfile','-NonInteractive','-Command',launchScript],
         {windowsHide:true,timeout:12000},err=>err?reject(new Error('无法验证或启动豆包，请手动启动客户端')):resolve()));
@@ -102,7 +114,13 @@ export async function recoverDesktop(action:'restore'|'launch'):Promise<DesktopS
     for(let i=0;i<10;i++){
       probe=undefined;
       const state=await desktopStatus();
-      if(!state.error && state.editor!=='closed' && (action==='launch'||state.editor!=='minimized'))return state;
+      if(!state.error && state.editor!=='closed' && (action!=='restore'||state.editor!=='minimized')){
+        if(action!=='move')return state;
+
+        const verified=state;
+        if(verified.desktop!=='other')throw new Error('未确认跨桌面移动，请用 Win + Tab 检查');
+        return verified;
+      }
       await new Promise(resolve=>setTimeout(resolve,400));
     }
     throw new Error('尚未确认豆包窗口状态，请稍后重新检查');

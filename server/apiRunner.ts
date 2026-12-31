@@ -1,16 +1,34 @@
+import {checkReply,probePrompt,requireReply} from './connectionProbe.js';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import type { ProviderConfig, TokenUsage } from '../shared/types.js';
 import { isLoopbackApi } from '../shared/providerModels.js';
 import type { RunCliResult } from './cliRunner.js';
 import { runProviderCli } from './cliRunner.js';
 import { normalizeTokenUsage } from './tokenEstimator.js';
 
+import type {BinaryPart} from './portableFiles.js';
+function openAiBody(prompt:string,files?:BinaryPart[]){
+  if(!files?.length)return prompt;
+  return [{type:'text',text:prompt},...files.map(f=>f.mimeType==='application/pdf'?
+    {type:'file',file:{filename:f.name,file_data:'data:application/pdf;base64,'+f.data}}:
+    {type:'image_url',image_url:{url:'data:'+f.mimeType+';base64,'+f.data}})];
+}
 export interface RunApiOptions {
+  files?:BinaryPart[];
   signal?: AbortSignal;
   onLog?: (chunk: string) => void;
 }
 
 function normalizeBaseUrl(raw: string, fallback: string): string {
   return (raw || fallback).trim().replace(/\/+$/, '');
+}
+
+function readContent(value:unknown):string {
+  if(typeof value==='string')return value.trim();
+  if(!Array.isArray(value))return '';
+  return value.filter(part=>part?.type==='text' && typeof part.text==='string').map(part=>part.text).join('').trim();
 }
 
 async function runOpenAiCompatible(
@@ -31,11 +49,11 @@ async function runOpenAiCompatible(
   const commandPreview = `POST ${url} (model: ${model})`;
   options.onLog?.(`[API] 正在请求 ${url}（模型：${model}）...\n`);
 
-  const messages: Array<{ role: string; content: string }> = [];
+  const messages: Array<{ role: string; content: ReturnType<typeof openAiBody> }> = [];
   if (provider.systemPrompt?.trim()) {
     messages.push({ role: 'system', content: provider.systemPrompt.trim() });
   }
-  messages.push({ role: 'user', content: prompt });
+  messages.push({ role: 'user', content: openAiBody(prompt,options.files) });
 
   const reqBody: Record<string, unknown> = {
     model,
@@ -79,7 +97,7 @@ async function runOpenAiCompatible(
   }
 
   const msg = data.choices?.[0]?.message;
-  const content = msg?.content?.trim() || '';
+  const content=readContent(msg?.content);
   const usage: TokenUsage = normalizeTokenUsage(
     data.usage,
     { inputText: prompt, outputText: content },
@@ -91,7 +109,7 @@ async function runOpenAiCompatible(
     );
   }
   return {
-    output: content || '（API 返回空内容）',
+    output: requireReply(content),
     exitCode: 0,
     commandPreview,
     usage,
@@ -135,7 +153,10 @@ async function runAnthropicApi(
   const body: Record<string, unknown> = {
     model,
     max_tokens: budget ? budget + 4096 : 4096,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{role:'user',content:options.files?.length?[
+      ...options.files.map(f=>({type:f.mimeType==='application/pdf'?'document':'image',
+        source:{type:'base64',media_type:f.mimeType,data:f.data}})),{type:'text',text:prompt}
+    ]:prompt}],
   };
   if (budget) {
     body.thinking = { type: 'enabled', budget_tokens: budget };
@@ -181,7 +202,7 @@ async function runAnthropicApi(
     );
   }
   return {
-    output: text || '（Anthropic API 返回空内容）',
+    output: requireReply(text),
     exitCode: 0,
     commandPreview,
     usage,
@@ -223,7 +244,7 @@ async function runGeminiApi(
       : undefined;
 
   const body: Record<string, unknown> = {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    contents: [{ role: 'user', parts: [{ text: prompt },...(options.files||[]).map(f=>({inlineData:{mimeType:f.mimeType,data:f.data}}))] }],
   };
   if (gBudget !== undefined) {
     body.generationConfig = { thinkingConfig: { thinkingBudget: gBudget } };
@@ -272,7 +293,7 @@ async function runGeminiApi(
     `[Gemini API] 请求完成（输入 ${usage.inputTokens} / 输出 ${usage.outputTokens} / 合计 ${usage.totalTokens} tokens）。\n`,
   );
   return {
-    output: text || '（Gemini API 返回空内容）',
+    output: requireReply(text),
     exitCode: 0,
     commandPreview,
     usage,
@@ -314,11 +335,11 @@ async function runAzureOpenAi(
   const commandPreview = `POST ${url} (Azure deployment: ${deployment || 'inline'})`;
   options.onLog?.(`[Azure OpenAI] 正在请求 ${url}...\n`);
 
-  const messages: Array<{ role: string; content: string }> = [];
+  const messages: Array<{ role: string; content: ReturnType<typeof openAiBody> }> = [];
   if (provider.systemPrompt?.trim()) {
     messages.push({ role: 'system', content: provider.systemPrompt.trim() });
   }
-  messages.push({ role: 'user', content: prompt });
+  messages.push({ role: 'user', content: openAiBody(prompt,options.files) });
 
   const reqBody: Record<string, unknown> = {
     messages,
@@ -354,7 +375,7 @@ async function runAzureOpenAi(
     throw new Error(`Azure OpenAI 返回非 JSON 内容：${rawText.slice(0, 400)}`);
   }
 
-  const content = data.choices?.[0]?.message?.content?.trim() || '';
+  const content=readContent(data.choices?.[0]?.message?.content);
   const usage: TokenUsage = normalizeTokenUsage(
     data.usage,
     { inputText: prompt, outputText: content },
@@ -366,7 +387,7 @@ async function runAzureOpenAi(
     );
   }
   return {
-    output: content || '（Azure OpenAI 返回空内容）',
+    output: requireReply(content),
     exitCode: 0,
     commandPreview,
     usage,
@@ -424,39 +445,24 @@ export async function testProviderConnection(
   provider: ProviderConfig,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const start = Date.now();
-  if (!isApiProvider(provider)) {
-    // subscription CLI: one real call proves it is installed, signed in and answering
-    try {
-      const res = await runProviderCli({ ...provider, timeoutSec: 90 }, '这是连通测试。请只回复两个字母：OK', { cwd: process.cwd() });
-      const secs = ((Date.now() - start) / 1000).toFixed(1);
-      return {
-        ok: true,
-        latencyMs: Date.now() - start,
-        message: `能用：${secs} 秒后回复「${res.output.trim().slice(0, 40)}」。回到聊天直接 @${provider.shortName} 就行。`,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const hint = /login|log in|auth|401|unauthori|not logged|登录/i.test(msg)
-        ? `看起来没有登录：点上面「登录」行的「终端运行」重新授权。`
-        : '';
-      return { ok: false, latencyMs: Date.now() - start, message: `${hint}${msg.slice(0, 300)}` };
-    }
-  }
+  let dir:string|undefined;
   try {
-    const res = await runProviderApi(
-      { ...provider, timeoutSec: 25 },
-      '请只回复两个字母：OK',
-    );
-    return {
-      ok: true,
-      latencyMs: Date.now() - start,
-      message: `连接成功（${Date.now() - start}ms）：${res.output.slice(0, 60)}`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - start,
-      message: err instanceof Error ? err.message : String(err),
-    };
+    if(isApiProvider(provider)){
+      const result=await runProviderApi({...provider,systemPrompt:'',timeoutSec:25},probePrompt);
+      return checkReply(result.output,start);
+    }
+    dir=await mkdtemp(path.join(tmpdir(),'rinne-check-'));
+    const codex=/(^|[\\/])codex(\.cmd|\.exe)?$/i.test(provider.command.trim()) && provider.args?.[0]==='exec';
+    const target=codex?{...provider,args:['exec','--ephemeral','--skip-git-repo-check','--sandbox','read-only','-'],inputMode:'stdin' as const}:provider;
+    const result=await runProviderCli({...target,timeoutSec:90,allowSubagents:false,allowComputerUse:false},probePrompt,
+      {cwd:dir,mcp:false,allowEdits:false,probe:true});
+    return checkReply(result.output,start);
+  } catch(err){
+    const msg=err instanceof Error?err.message:String(err);
+    const login=/login|log in|401|unauthori|not logged|登录/i.test(msg);
+    return {ok:false,latencyMs:Date.now()-start,message:login?
+      (isApiProvider(provider)?'请检查 API 密钥':'请先登录，再重试'):msg.slice(0,300)};
+  } finally {
+    if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
   }
 }

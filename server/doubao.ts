@@ -1,3 +1,5 @@
+import {checkReply,probePrompt} from './connectionProbe.js';
+import {binaryParts} from './portableFiles.js';
 import { openDoubaoEdge, focusWebWindow } from './doubaoEdge.js';
 import { randomBytes } from 'node:crypto';
 import type { Express } from 'express';
@@ -7,6 +9,8 @@ import { dataDirPath } from './store.js';
 import path from 'node:path';
 
 const phaseLabels = {
+  uploading:'正在上传附件到豆包',
+  uploadFailed:'未确认豆包附件上传，已停止发送，请检查网页或更新扩展',
   mismatch: '无法确认网页选项，已暂停发送，请取消本轮并检查网页设置',
   resumed: '正在原对话中继续',
   usingHome: '正在使用专用聊天页',
@@ -32,7 +36,7 @@ export function mountDoubao(app: Express, hub: AgentHub, roomExists: (id: string
   const name = deep ? 'DeepSeek' : '豆包';
   const phases = Object.fromEntries(Object.entries(phaseLabels).map(([key,value])=>[key,value.replaceAll('豆包',name)]));
   let invite: { room: string; code: string; until: number } | undefined;
-  let link: { room: string; id: string; key: string; last: number; ready: boolean; unavailable?: 'closed'|'stale'; observed?:string; observedAt?:number; models?: string[]; model?: string; task?: string; phase?: string } | undefined;
+  let link: { room: string; id: string; key: string; last: number; ready: boolean; unavailable?: 'closed'|'stale'; observed?:string; observedAt?:number; models?: string[]; model?: string; task?: string; files?:import('../shared/types.js').ChatAttachment[]; phase?: string } | undefined;
   let wake: { id: string; done: (ok: boolean) => void; result: Promise<boolean> } | undefined;
   function disconnect() {
     wake?.done(false);
@@ -122,6 +126,28 @@ export function mountDoubao(app: Express, hub: AgentHub, roomExists: (id: string
         folder: folder ||= extensionFolder() });
       return;
     }
+    if(action==='members'){
+      if(!current||!link?.ready||link.unavailable){res.status(409).json({error:'请先连接网页'});return;}
+      try{
+        const profiles=hub.addProfiles(link.id,deep?'thinking':'web',req.body.models,deep?['off','on']:link.models||[]);
+        res.json({profiles});
+      }catch(e){res.status(400).json({error:(e as Error).message});}
+      return;
+    }
+    if(action==='test'){
+      if(!link || !current || !link.ready || link.unavailable || link.phase===phases.verify){
+        res.status(409).json({error:current && link?.phase || '请先打开并登录网页版'});return;
+      }
+      const agent=hub.getAgent(link.id);
+      if(!agent?.online || agent.busy || agent.activeTaskId){res.status(409).json({error:'成员离线或忙碌'});return;}
+      const start=Date.now();
+      try {
+        const answer=await hub.dispatchTask(link.id,{kind:'chat',roomId:room,repoPath:'',prompt:probePrompt},
+          {timeoutSec:120});
+        res.json(checkReply(answer,start));
+      } catch(err){res.status(409).json({error:err instanceof Error?err.message:'测试未完成'});}
+      return;
+    }
     if (action === 'model' && current && link) {
       const model = req.body.model;
       if (model !== '' && !link.models?.includes(model)) { res.sendStatus(400); return; }
@@ -208,14 +234,25 @@ export function mountDoubao(app: Express, hub: AgentHub, roomExists: (id: string
       if (!link.task && agent.activeTaskId) {
         const task = hub.pullPendingTask(id);
         if (task && task.kind === 'chat' && task.roomId === room) {
+          link.files=task.webFiles;
+          if(link.files?.length && req.body.filesV1!==true){
+            hub.failWebTask(id,task.taskId,'请重载新版网页扩展后再传附件，本条未发送');
+            link.files=undefined;res.json({});return;
+          }
           link.task = task.taskId;
           link.phase = phases.opening;
-          res.json({ taskId: task.taskId, prompt: task.prompt, ...(deep ? {thinking: task.thinkingLevel || 'default'} : {}), ...(link.model ? {model:link.model} : {}) }); return;
+          const model=task.relayProfile?.mode==='web'?task.relayProfile.model:link.model;
+          res.json({ taskId: task.taskId, prompt: task.prompt, ...(link.files?.length?{fileCount:link.files.length}:{}), ...(deep ? {thinking: task.thinkingLevel || 'default'} : {}), ...(model ? {model} : {}) }); return;
         }
       }
       res.json({ taskId: link.task }); return;
     }
     if (!link.task || taskId !== link.task) { res.sendStatus(409); return; }
+    if(action==='files' && link.files?.length){
+      try{res.json({files:binaryParts(room,link.files)});}
+      catch{res.sendStatus(409)}
+      return;
+    }
     if (action==='sendFailed') {
       if (!hub.failWebTask(id,taskId,name+'提示消息未能发送，请检查网页后重试。未自动重发。')) { res.sendStatus(409); return; }
       link.task=undefined;
@@ -225,7 +262,7 @@ export function mountDoubao(app: Express, hub: AgentHub, roomExists: (id: string
     if (action === 'check') { res.json({ ok: true }); return; }
     if (action === 'phase' && typeof phase === 'string' && Object.hasOwn(phases, phase)) {
       const message = phases[phase as keyof typeof phases];
-      if (phase === 'receiptTimeout') {
+      if (phase === 'receiptTimeout'||phase==='uploadFailed') {
         if (!hub.failWebTask(id,taskId,message)) { res.sendStatus(409); return; }
         link.task = undefined;
         link.phase = '';

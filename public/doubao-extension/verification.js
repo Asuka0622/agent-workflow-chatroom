@@ -18,3 +18,41 @@ function relaySendFailed() {
     !el.childElementCount && /^(消息未能发送，请稍后重试|消息发送失败，请重试|Failed to send message[.,]? Please try again)[。！.!]?$/i.test(el.textContent.trim()) &&
     !el.closest('.ds-message,[data-testid=send_message],[data-testid=receive_message]') && relayVisible(el))
 }
+
+// Runs in the extension world. Require a real attachment preview before posting.
+async function relayAttachFiles(files,box,valid,sameThread){
+  if(!files?.length)return true
+  try{
+    let area=box.parentElement
+    let picker
+    for(let depth=0;area&&depth<8&&area!==document.body;depth++,area=area.parentElement){
+      const matches=[...area.querySelectorAll('input[type=file]:not(:disabled)')].filter(input=>{
+        if(files.length>1&&!input.multiple)return false
+        const accept=input.accept.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean)
+        return files.every(f=>!accept.length||accept.some(v=>v==='*/*'||(v.startsWith('.')?f.name.toLowerCase().endsWith(v):v.endsWith('/*')?f.mimeType.startsWith(v.slice(0,-1)):f.mimeType===v)))
+      })
+      if(matches.length===1){picker=matches[0];break}
+    }
+    if(!picker||picker.files.length||!area||new Set(files.map(f=>f.name)).size!==files.length)return false
+    const previews=()=>[...area.querySelectorAll('img[src^="blob:"],img[src^="data:image"],[data-testid*="attachment-item"]')].filter(e=>e.getClientRects().length)
+    const evidence=f=>area.innerText.includes(f.name)||[...area.querySelectorAll('[title],[alt]')].some(e=>e.getClientRects().length&&(e.title===f.name||e.alt===f.name))
+    const idle=()=>box.isConnected&&area.isConnected&&sameThread()&&!(box.value??box.innerText).trim()
+    if(previews().length||files.some(evidence)||!await valid()||!idle())return false
+    const dt=new DataTransfer()
+    for(const f of files){
+      const bytes=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))
+      dt.items.add(new File([bytes],f.name,{type:f.mimeType}))
+    }
+    picker.files=dt.files
+    picker.dispatchEvent(new Event('change',{bubbles:true}))
+    let stable=0
+    for(let i=0;i<80;i++){
+      await new Promise(r=>setTimeout(r,500))
+      if(!idle()||i%5===0&&!await valid()||/上传失败|不支持该|上传出错|upload failed|unsupported file/i.test(area.innerText))return false
+      const visible=files.every(evidence)||(files.every(f=>f.mimeType.startsWith('image/'))&&previews().length===files.length)
+      if(!visible||area.querySelector('progress,[role=progressbar],[aria-busy=true]')||/上传中|解析中|uploading/i.test(area.innerText)){stable=0;continue}
+      if(++stable>=3)return await valid()&&idle()
+    }
+  }catch{}
+  return false
+}

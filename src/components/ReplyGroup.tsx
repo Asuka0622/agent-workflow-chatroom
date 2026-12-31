@@ -60,10 +60,10 @@ export const FoldableContent: React.FC<{
     } else button.scrollIntoView({ block: 'nearest' });
   }, [open]);
 
-  const brief = useMemo(() => extractReplyBrief(content), [content]);
+  const brief = useMemo(() => disabled || !compact ? null : extractReplyBrief(content, !streaming), [content, disabled, compact, streaming]);
 
   // Full-text mode, error replies, or short natural chat replies render directly without extra chrome
-  if (disabled || !compact || !brief.shouldCollapse) {
+  if (!brief?.shouldCollapse) {
     return <div className="fold-content">{children}</div>;
   }
 
@@ -90,7 +90,7 @@ export const FoldableContent: React.FC<{
   if (!open) {
     return (
       <div className="chat-brief-card">
-        <div className="chat-brief-text">{brief.summary}</div>
+        <div className="chat-brief-text" style={{whiteSpace:"pre-line"}}>{brief.summary}</div>
         {(brief.headings.length >= 2 || brief.codeBlocks > 0 || brief.hasTable) && (
           <div className="chat-brief-tags">
             {brief.headings.length >= 2 &&

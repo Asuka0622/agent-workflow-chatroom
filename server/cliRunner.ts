@@ -1,3 +1,4 @@
+import {workBuddyEntry,workBuddyArgs,workBuddyEnv,codeBuddyLimits} from './workBuddy.js';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ClaudeLiveParser, CodexLiveParser, LineSplitter, type LiveUpdate } from './liveEvents.js';
 import type { AgentTrigger, MemberQuotaConfig, ProviderConfig, ProviderHealth, TokenUsage } from '../shared/types.js';
-import { CLI_MODEL_SOURCES, cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
+import { CLI_MODEL_SOURCES, isLoopbackApi, cliModelFlag, cliModelFlags, declaredCliModel } from '../shared/providerModels.js';
 import { dataDirPath, loadWorkbench, syncSubscriptionQuota } from './store.js';
 import { codexMcpOverrides, enabledMcpSpecs, writeClaudeMcpConfig, type McpServerSpec } from './mcpAttach.js';
 import { codexComputerUseOff } from './codexComputerUse.js';
@@ -26,6 +27,10 @@ function getExtraCliBinDirs(): string[] {
       path.join(appData, 'npm'),
       path.join(localAppData, 'pnpm'),
       path.join(home, 'scoop', 'shims'),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+      path.join(localAppData, 'Programs', 'Ollama'),
+      path.join(home, '.opencode', 'bin'),
+      path.join(home, '.bun', 'bin'),
     ].filter((d) => fs.existsSync(d));
   }
   return [
@@ -51,6 +56,7 @@ export function buildAugmentedEnv(): NodeJS.ProcessEnv {
 }
 
 export interface RunCliOptions {
+  probe?: boolean;
   cwd: string;
   signal?: AbortSignal;
   onLog?: (chunk: string) => void;
@@ -80,34 +86,50 @@ export interface RunCliResult {
   usage?: TokenUsage;
 }
 
+function isCliFile(file:string):boolean {
+  const info=fs.statSync(file,{throwIfNoEntry:false});
+  if(!info?.isFile())return false;
+  if(!IS_WIN) {
+    try { fs.accessSync(file,fs.constants.X_OK); return true; } catch { return false; }
+  }
+  // The VS Code launcher may offer to install Copilot. It isn't the CLI.
+  if (/[/\\]copilot-shim[/\\]copilot\.(exe|cmd|bat)$/i.test(file))return false;
+  if (/\.cmd$/i.test(file) && info.size<16384) {
+    const target=fs.readFileSync(file,'utf8').match(/"%dp0%[\\/](node_modules[\\/][^"\r\n%]+)"/i)?.[1];
+    if(target && !fs.statSync(path.resolve(path.dirname(file),target),{throwIfNoEntry:false})?.isFile())return false;
+  }
+  return true;
+}
+
+export function desktopCliHints():Record<string,string> {
+  if(!IS_WIN)return {};
+  const local=process.env.LOCALAPPDATA || path.join(os.homedir(),'AppData','Local');
+  const hints:Record<string,string>={};
+  if(fs.existsSync(path.join(local,'Programs','antigravity','Antigravity.exe'))) hints.antigravity='desktop';
+  if((process.env.PATH||'').split(';').some(dir=>{
+    const bin=dir.trim().replace(/^"|"$/g,'');
+    return path.isAbsolute(bin) && path.basename(bin).toLowerCase()==='copilot-shim' && fs.existsSync(path.join(bin,'copilot.exe'));
+  })) hints.copilot='launcher';
+  return hints;
+}
+
 export async function resolveCommandPath(cmd: string): Promise<string | undefined> {
-  const clean = (cmd || '').trim();
+  const clean = (cmd || '').trim().replace(/^"([^"]+)"$/, '$1');
   if (!clean) return undefined;
-  if (path.isAbsolute(clean)) {
-    return fs.statSync(clean, { throwIfNoEntry: false })?.isFile() ? clean : undefined;
-  }
-  // Check well-known user CLI bin folders first (works immediately after fresh install without restarting app)
-  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
-  for (const dir of getExtraCliBinDirs()) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, `${clean}${ext}`);
-      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-        return candidate;
-      }
-    }
-  }
-  // A restricted desktop process can read PATH even when it can't spawn where.exe.
-  // Prefer the runnable Windows shim over npm's extensionless Unix shell script.
+  if(clean==='workbuddy-bundled')return workBuddyEntry();
+  if (path.isAbsolute(clean)) return isCliFile(clean) ? clean : undefined;
   if (IS_WIN && path.basename(clean) === clean) {
-    const suffixes = path.extname(clean) ? [''] : (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
-    for (const entry of (process.env.PATH || '').split(';')) {
-      const dir = entry.trim().replace(/^"|"$/g, '');
-      if (!path.isAbsolute(dir)) continue;
-      for (const suffix of suffixes) {
-        const candidate = path.join(dir, clean + suffix);
-        if (fs.existsSync(candidate) && fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    const suffixes=path.extname(clean)?['']:(process.env.PATHEXT||'.COM;.EXE;.BAT;.CMD').split(';').filter(e=>/^\.(exe|bat|cmd|com)$/i.test(e));
+    let denied:unknown;
+    for(const entry of (buildAugmentedEnv().PATH||'').split(';')){
+      const dir=entry.trim().replace(/^"|"$/g,'');
+      if(!path.isAbsolute(dir))continue;
+      for(const suffix of suffixes){
+        const file=path.join(dir,clean+suffix);
+        try { if(isCliFile(file))return file; } catch(e){ denied=e; }
       }
     }
+    if(denied)throw denied;
     return undefined;
   }
   try {
@@ -368,7 +390,7 @@ export async function checkSingleCommand(
   }
   // spawn can throw synchronously (e.g. EPERM). A version is optional, and
   // a single denied probe must not invalidate the rest of the environment.
-  const version = await probeVersion(resolvedPath).catch(() => undefined);
+  const version = command==='workbuddy-bundled'?undefined:await probeVersion(resolvedPath).catch(() => undefined);
   return {
     id,
     command,
@@ -385,7 +407,7 @@ export async function checkAllEnvironment(
   const cliChecks = new Map<string, Promise<ProviderHealth>>();
   const checks = providers.map(async (p): Promise<ProviderHealth> => {
     if (p.connectionType && p.connectionType !== 'cli') {
-      const configured = Boolean(p.apiKey?.trim() && p.model?.trim());
+      const configured = Boolean((p.apiKey?.trim() || (p.connectionType==='openai_api' && isLoopbackApi(p.apiBaseUrl))) && p.model?.trim());
       return {
         id: p.id,
         command: p.connectionType,
@@ -806,12 +828,20 @@ export function runProviderCli(
 
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
   // message in the console code page (garbled GBK on Chinese Windows), which would look like a flaky failure.
-  return ensureCommandExists(provider.command).then(() => new Promise<RunCliResult>((resolve, reject) => {
-    const child = spawn(shellArg(provider.command, process.platform), args, {
-      cwd,
-      shell: IS_WIN,
+  const wb=provider.command==='workbuddy-bundled';
+  const ready=wb?workBuddyEntry():ensureCommandExists(provider.command).then(()=>undefined);
+  return ready.then(async entry=>{
+    const tuned=(provider.thinkingLevel&&provider.thinkingLevel!=='default')||(provider.codeBuddyContext&&provider.codeBuddyContext!=='auto');
+    const limits=entry&&tuned?(await codeBuddyLimits())[provider.model||'auto']:undefined;
+    return {entry,limits};
+  }).then(({entry,limits})=>new Promise<RunCliResult>((resolve, reject) => {
+    if(wb&&!entry)throw Error('未安装 CodeBuddy CLI，请先运行 npm run workbuddy:setup');
+    const child=spawn(entry?process.execPath:shellArg(provider.command, process.platform),
+      entry?workBuddyArgs(entry,provider.model||'auto',provider,limits):args,{
+      cwd:entry?os.tmpdir():cwd,
+      shell: !entry&&IS_WIN,
       windowsHide: true,
-      env: { ...buildAugmentedEnv(), ...extraEnv },
+      env:entry?workBuddyEnv():{ ...buildAugmentedEnv(), ...extraEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -924,7 +954,11 @@ export function runProviderCli(
       options.signal?.removeEventListener('abort', onAbort);
 
       for (const line of splitter.flush()) handleLine(line);
+      if(wb&&/Authentication required|Please use \/login/i.test(stderr+'\n'+stdout)){
+        reject(Error('CodeBuddy CLI 需要登录，请打开登录终端完成授权'));return;
+      }
       if (code === 0) {
+        if(options.probe && !stdout.trim()){reject(new Error('命令没有返回正文'));return;}
         let finalOutput = stdout.trim() || stderr.trim() || '（CLI 执行完成，无标准输出）';
         let parsedUsage: TokenUsage | undefined;
         if (codexLive) {

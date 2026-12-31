@@ -1,3 +1,5 @@
+import {workBuddyModels,workBuddyEnv,codeBuddyCatalog} from './workBuddy.js';
+import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { promisify, stripVTControlCharacters } from 'node:util';
@@ -60,6 +62,21 @@ export function parseCliModelTable(output: string, kind: 'antigravity' | 'ollama
     entries.set(model, catalogEntry(model, kind === 'ollama' ? model : label));
   }
   return [...entries.values()];
+}
+
+// Exact IDs from https://platform.claude.com/docs/en/models/overview.
+// A published ID is not proof of account access. Never relabel a CLI alias.
+const publishedClaudeModels = [
+  ['claude-opus-5-6', 'Claude Opus 5.6'],
+  ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
+] as const;
+
+export function claudeCatalog(entries: ModelCatalogEntry[]): ModelCatalogEntry[] {
+  const listed = new Map(entries.map(entry => [entry.model, entry]));
+  const additional = publishedClaudeModels
+    .filter(([id]) => !listed.has(id))
+    .map(([id, label]) => catalogEntry(id, label, '官方型号 · 当前 CLI 未列出，账号权限未验证'));
+  return [...additional, ...listed.values()];
 }
 
 interface ClaudeInitResult {
@@ -228,6 +245,15 @@ export async function readModelCatalog(source: ModelMemberSource): Promise<Catal
   if (!executable) throw new Error(`未找到 ${source.label}。安装并登录后再刷新。${
     source.base.installCmd && !source.base.installCmd.startsWith('#') ? ` 安装命令 ${source.base.installCmd}` : ''
   }`);
+  if(source.id==='workbuddy'){
+    const account=await codeBuddyCatalog(executable);
+    const entriesFor=(ids:string[])=>ids.map(id=>catalogEntry(id,'CodeBuddy · '+id));
+    if(account.ids.length)return {entries:entriesFor(account.ids),allowManual:false,notice:'来自 CodeBuddy 当前登录会话，和 WorkBuddy 桌面版可能不同。'};
+    const {stdout}=await execFileAsync(process.execPath,[executable,'--help'],{encoding:'utf8',timeout:catalogTimeout,windowsHide:true,cwd:os.tmpdir(),env:workBuddyEnv()});
+    const ids=workBuddyModels(stdout);
+    const entries=entriesFor(ids).map(e=>({...e,description:/^(default|fast|balanced|primary|deep)-model$/.test(e.model)?'自动选择策略':''}));
+    return {entries,allowManual:true,notice:(account.login?'请先登录，再刷新模型。':'暂时无法读取账号目录。')+'以下为 CodeBuddy CLI 内置候选项，未验证权限。'};
+  }
   if (['gemini-cli', 'copilot', 'qwen-code'].includes(source.id)) {
     return { entries: configured, allowManual: true, notice: `${source.base.docsHint}确认后在下方填写模型 ID。` };
   }
@@ -238,6 +264,9 @@ export async function readModelCatalog(source: ModelMemberSource): Promise<Catal
     const kind = source.id === 'ollama' || source.id === 'opencode' || source.id === 'cursor' ? source.id : 'antigravity';
     const entries = source.id === 'claude' ? await readClaudeCodeModels(executable)
       : parseCliModelTable(await readCommand(executable, [kind === 'ollama' ? 'list' : 'models']), kind);
+    if (source.id === 'claude') {
+      return { entries: claudeCatalog(entries), allowManual: true, command };
+    }
     if (entries.length) return { entries, allowManual: false, command };
     return {
       entries: [], allowManual: source.id !== 'ollama', command,
@@ -245,7 +274,7 @@ export async function readModelCatalog(source: ModelMemberSource): Promise<Catal
     };
   } catch {
     return {
-      entries: configured, allowManual: true, command,
+      entries: source.id === 'claude' ? claudeCatalog(configured) : configured, allowManual: true, command,
       notice: `无法读取 ${source.label} 的目录，请检查 CLI 登录或服务状态。也可填写已经确认可用的模型 ID。`,
     };
   }

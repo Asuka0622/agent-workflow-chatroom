@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import express from 'express';
 import { once } from 'node:events';
+import {saveUploadedFile} from '../server/store.js';
 import { AgentHub } from '../server/agentHub.js';
 import { mountDoubao } from '../server/doubao.js';
 
@@ -49,6 +50,17 @@ for(const site of ['doubao','deepseek'] as const) test(site+' pairing, settings,
     }
     assert.deepEqual(await (await post('poll')).json(),{waiting:true});
     assert.ok((await post('availability',{phase:'ready'})).ok);
+    { const probe=post('test',{room:'A'},'control');
+    let job:{taskId?:string;prompt?:string}={};
+    for(let n=0;n<20 && !job.taskId;n++){
+      await new Promise(resolve=>setTimeout(resolve,10));
+      job=await (await post('poll')).json() as typeof job;
+    }
+    assert.equal(job.prompt,'请只回复 OK');
+    assert.equal((await post('test',{room:'A'},'control')).status,409);
+    assert.ok((await post('reply',{taskId:job.taskId,content:'OK'})).ok);
+    assert.equal(((await (await probe).json()) as {ok:boolean}).ok,true);
+    }
     const readStatus = async () => (await (await post('status',{room:'A'},'control')).json()) as {ready:boolean;stale:boolean;closed:boolean};
     const clock = Date.now;
     const start = clock();
@@ -77,6 +89,21 @@ for(const site of ['doubao','deepseek'] as const) test(site+' pairing, settings,
     const task = {kind:'chat' as const,roomId:'A',prompt:'中文\n第二行',recentHistory:'private',repoPath:'secret'};
     await assert.rejects(hub.dispatchTask(id,{...task,roomId:'B'}));
     await assert.rejects(hub.dispatchTask(id,{...task,kind:'workflow'}));
+    {
+      const {storedName,savedPath}=saveUploadedFile('A','sample.bin',Buffer.from('abc'));
+      const webFiles=[{id:'file',name:'sample.bin',mimeType:'application/octet-stream',size:3,savedPath,url:'/api/runs/A/uploads/'+storedName}];
+      const promise=hub.dispatchTask(id,{...task,webFiles});
+      const job=await (await post('poll',{filesV1:true})).json() as {taskId:string;fileCount:number};
+      assert.equal(job.fileCount,1);
+      assert.equal((await post('files',{taskId:'wrong'})).status,409);
+      const bytes=await (await post('files',{taskId:job.taskId})).json();
+      assert.deepEqual(bytes,{files:[{name:'sample.bin',mimeType:'application/octet-stream',data:'YWJj'}]});
+      await post('reply',{taskId:job.taskId,content:'ok'});
+      await promise;
+      assert.equal((await post('files',{taskId:job.taskId})).status,409);
+      const old=assert.rejects(hub.dispatchTask(id,{...task,webFiles}),/新版网页扩展/);
+      await post('poll');await old;
+    }
     if(site==='deepseek')hub.updateAgent(id,{thinkingLevel:'on'});
     else {
       assert.ok((await post('models',{models:['快速','深度思考']})).ok);
@@ -87,6 +114,24 @@ for(const site of ['doubao','deepseek'] as const) test(site+' pairing, settings,
       assert.equal(observed.observed,'深度思考');
       assert.equal(observed.model,'快速');
       assert.deepEqual(observed.models,['快速','深度思考']);
+    }
+    {
+      const models=site==='deepseek'?['off','on']:['快速','深度思考'];
+      const add=()=>post('members',{room:'A',models},'control');
+      assert.equal((await post('members',{room:'A',models:['invalid']},'control')).status,400);
+      assert.ok((await add()).ok);
+      assert.ok((await add()).ok);
+      const pins=hub.getAgent(id)!.relayProfiles!;
+      assert.equal(pins.length,2);
+      const pending=pins.map(p=>hub.dispatchTask(p.id,task));
+      for(let i=0;i<2;i++){
+        const job=await (await post('poll')).json() as {taskId:string;model?:string;thinking?:string};
+        assert.equal(site==='deepseek'?job.thinking:job.model,models[i]);
+        assert.ok((await post('reply',{taskId:job.taskId,content:'reply'+i})).ok);
+        assert.equal(await pending[i],'reply'+i);
+      }
+      for(const p of pins)assert.ok(hub.remove(p.id));
+      assert.ok(hub.getAgent(id)?.online);
     }
     const first = hub.dispatchTask(id,task);
     const ac = new AbortController();

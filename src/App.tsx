@@ -1,4 +1,8 @@
-import { desktopBadge, desktopBlock, readDesktopStatus } from './desktopCheck';
+import { RelayTest } from './components/RelayTest';
+import { RecordIssue } from './components/IssueLog';
+import { desktopBadge, desktopBlock, readDesktopStatus, restoreForSend } from './desktopCheck';
+import {agentSource,providerSource,memberLabel,messageSource,type MemberSource} from '../shared/memberSource';
+import {isDesktopMember,isClientMember,directDesktopOnly} from '../shared/relayMember';
 import { directOnlyId, chatTargets } from './chatTargets';
 import { DesktopRecovery, DoubaoDesktopSettings } from './components/DoubaoDesktopSettings';
 import { WebMemberSettings } from './components/DoubaoPanel';
@@ -91,7 +95,8 @@ import type {
   WorkflowPresetTemplate,
   WorkflowRun,
 } from '../shared/types';
-import { isCodexSetupName, isCodexSetupProvider, isLoopbackApi, providerModelId } from '../shared/providerModels';
+import {CodeBuddySettings,capacityLabel} from './components/CodeBuddySettings';
+import { CLI_MODEL_SOURCES, configuredModelPickerSources, isCodexSetupName, isCodexSetupProvider, isLoopbackApi, providerModelId } from '../shared/providerModels';
 import {
   getNativeThinkingOptions,
   getThinkingFullLabel,
@@ -100,6 +105,7 @@ import {
 import { api, subscribeEventStream, subscribeAgents, subscribeAssistant, subscribeRun, WorkbenchConflictError } from './api';
 import { isSameWorkflowCanvas, useWorkflowPreflight, type WorkflowPreflightScope } from './useWorkflowPreflight';
 import { ApprovalModal } from './components/ApprovalModal';
+import {CloudAssistant} from './components/CloudAssistant';
 import { InviteAgentModal } from './components/InviteAgentModal';
 import { MarkdownView } from './components/MarkdownView';
 import { MemberAvatar } from './components/MemberAvatar';
@@ -128,6 +134,9 @@ import { AmbientStage } from './components/AmbientStage';
 import { BRAND } from './brand';
 import { RinneMascot, RINNE_LINES, RINNE_LINES_EN, type RinneState } from './components/RinneMascot';
 import { RinneAssistant } from './components/RinneAssistant';
+import { latestFailures, failureBrief, isNetworkBlock } from './failureBrief';
+import { SuggestedEdits } from './components/SuggestedEdits';
+import { VersionNotice } from './components/VersionNotice';
 import { FoldableContent, groupReplies, ReplyGroup } from './components/ReplyGroup';
 import { LiveProgress, StepsReview } from './components/LiveSteps';
 import {
@@ -265,7 +274,8 @@ interface WorkflowRunRequest extends WorkflowPreflightScope {
   attachments: ChatAttachment[];
 }
 
-function ReplyHeader({msg, children, quote, copied, onCopy, onArchive, onRerun}: {
+function ReplyHeader({msg, children, quote, copied, onCopy, onArchive, onRerun, issue}: {
+  issue:React.ReactNode;
   msg: ChatMessage;
   children: React.ReactNode;
   quote: React.ReactNode;
@@ -323,6 +333,7 @@ function ReplyHeader({msg, children, quote, copied, onCopy, onArchive, onRerun}:
       </div>
       <div id={id} hidden={!panel} className="reply-drawer">
         {panel === 'actions' && <div className="reply-extra">
+          {!failed && issue}
           <button type="button" className="turn-action-btn"
             title={tr('保存到全局资料库，供其他会话和模型参考','Share in the global knowledge base')}
             onClick={() => { setPanel(null); moreButton.current?.focus(); onArchive(); }}>
@@ -634,6 +645,7 @@ export const App: React.FC = () => {
   });
   const [isResizingCanvas, setIsResizingCanvas] = useState(false);
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchModalTab | null>(null);
+  const [showCloud,setShowCloud]=useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
@@ -658,9 +670,11 @@ export const App: React.FC = () => {
       return 'auto';
     }
   });
-  const [attachMenuMode, setAttachMenuMode] = useState<'closed' | 'menu' | 'workspace' | 'snippet'>('closed');
+  const [attachMenuMode, setAttachMenuMode] = useState<'closed' | 'menu' | 'workspace' | 'shared' | 'snippet'>('closed');
   const [wsFileQuery, setWsFileQuery] = useState('');
-  const [wsFiles, setWsFiles] = useState<Array<{ relPath: string; absPath: string; name: string; size: number; ext: string }>>([]);
+  const [searchBody,setSearchBody]=useState(false);
+  const [limitedSearch,setLimitedSearch]=useState(false);
+  const [wsFiles, setWsFiles] = useState<Array<{ line?:number;snippet?:string;relPath: string; absPath: string; name: string; size: number; ext: string }>>([]);
   const [loadingWsFiles, setLoadingWsFiles] = useState(false);
   const [snippetTitle, setSnippetTitle] = useState('');
   const [snippetText, setSnippetText] = useState('');
@@ -677,6 +691,21 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [runningQuickPluginId, setRunningQuickPluginId] = useState('');
   const [editingMember, setEditingMember] = useState<EditableMember | null>(null);
+  const [cbMember,setCbMember]=useState('');
+  const [cbLimits,setCbLimits]=useState<Awaited<ReturnType<typeof api.codeBuddyLimits>>>({});
+  const [cbError,setCbError]=useState('');
+  const [cbLoading,setCbLoading]=useState(false);
+  const [cbReload,setCbReload]=useState(0);
+  const needsLimits=!!cbMember||showThinkingMenu&&providers.some(p=>p.command==='workbuddy-bundled');
+  useEffect(()=>{
+    if(!needsLimits)return;
+    let active=true;
+    setCbLoading(true);setCbError('');
+    api.codeBuddyLimits(cbReload>0).then(data=>{if(active)setCbLimits(data)})
+      .catch(err=>{if(active){setCbLimits({});setCbError(err.message)}})
+      .finally(()=>{if(active)setCbLoading(false)});
+    return ()=>{active=false};
+  },[needsLimits,cbReload]);
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const [memberContextMenu, setMemberContextMenu] = useState<{
     x: number;
@@ -692,8 +721,10 @@ export const App: React.FC = () => {
       listening: boolean;
     };
     site?: 'doubao' | 'deepseek';
+    page?: 'settings' | 'manage';
     confirmDelete?: boolean;
   } | null>(null);
+  const menuAgent=connectedAgents.find(a=>a.id===memberContextMenu?.member.id);
   const [copiedId, setCopiedId] = useState('');
   const [expandedWakeIds, setExpandedWakeIds] = useState<Record<string, boolean>>({});
   const [manualReplyMsgId, setManualReplyMsgId] = useState<string | null>(null);
@@ -757,7 +788,8 @@ export const App: React.FC = () => {
     };
     window.addEventListener('click', close);
     const closeOutside = (event: Event) => {
-      if (!(event.target instanceof Element && event.target.closest('.member-context-menu'))) close();
+      // Ignore automatic scrolling in the conversation and unrelated panels.
+      if (event.target===document || (event.target instanceof Element && event.target.querySelector('.studio-member'))) close();
     };
     window.addEventListener('scroll', closeOutside, true);
     window.addEventListener('resize', close);
@@ -991,6 +1023,22 @@ export const App: React.FC = () => {
     setActiveRun(run);
   }, []);
 
+  const [localClis,setLocalClis] = useState<Record<string,string>>({});
+  const [inventory,setInventory]=useState<import('./components/DesktopClients').Inventory>();
+  const [discovering,setDiscovering] = useState(false);
+  useEffect(() => {
+    if (!showInvite) return;
+    let cancelled = false;
+    setDiscovering(true);
+    api.checkProviders(true).then(({localClis,health,desktopApps})=>{
+      if (cancelled) return;
+      setInventory(desktopApps);
+      setLocalClis(localClis ?? {});
+      setProviderHealth(Object.fromEntries(health.map(h=>[h.id,h])));
+    }).catch(()=>{ if (!cancelled) flash('检测失败，请在模型池重试'); })
+      .finally(()=>{ if (!cancelled) setDiscovering(false); });
+    return ()=>{ cancelled=true; };
+  }, [showInvite]);
   const refreshProviderHealth = useCallback(async () => {
     try {
       const { health } = await api.checkProviders();
@@ -1169,13 +1217,13 @@ export const App: React.FC = () => {
 
   // Only show actually connected / configured members in member list & @mentions!
   const onlineAgents = useMemo(
-    () => connectedAgents.filter((a) => a.online && !isCodexSetupName(a.modelName || a.name)),
-    [connectedAgents],
+    () => connectedAgents.filter((a) => a.online && !isCodexSetupName(a.modelName || a.name) && (!isClientMember(a.id)||a.roomId===activeRun?.id)),
+    [connectedAgents,activeRun?.id],
   );
 
   const offlineAgents = useMemo(
-    () => connectedAgents.filter((a) => !a.online && !isCodexSetupName(a.modelName || a.name)),
-    [connectedAgents],
+    () => connectedAgents.filter((a) => !a.online && !isCodexSetupName(a.modelName || a.name) && (!isClientMember(a.id)||a.roomId===activeRun?.id)),
+    [connectedAgents,activeRun?.id],
   );
 
   const configuredProviders = useMemo(() => {
@@ -1213,8 +1261,8 @@ export const App: React.FC = () => {
         presence: (busyMemberIds.has(a.id) ? 'working' : 'idle') as MemberPresence,
         listening: Boolean(a.listening),
         bridgeActive: Boolean(a.lastBridgeAt),
-        needsWake: a.id!=='doubao-desktop-local' && !/^(doubao|deepseek)-web-/.test(a.id) && (!a.trigger || a.trigger.type === 'manual') && !a.listening && !a.lastBridgeAt,
-        subtitle: a.id==='doubao-desktop-local'?'桌面自动收发':a.listening
+        needsWake: !directDesktopOnly(a.id) && !/^(doubao|deepseek)-web-/.test(a.id) && (!a.trigger || a.trigger.type === 'manual') && !a.listening && !a.lastBridgeAt,
+        subtitle: isClientMember(a.id)?(a.id.startsWith('botapi-')?'本机接口':a.id.includes('copy-')?'手动转发':'桌面自动收发'):isDesktopMember(a.id)?'桌面自动收发':a.listening
           ? '零耗长连接监听待命中（@后秒回）'
           : a.lastBridgeAt
             ? '文件夹桥接模式已连通（自动回执）'
@@ -1225,7 +1273,7 @@ export const App: React.FC = () => {
         thinkingOptions: getNativeThinkingOptions({
           modelName: a.modelName || a.name,
           id: a.id,
-          customOptions: a.thinkingOptions,
+          customOptions: a.thinkingOptions?.length?a.thinkingOptions:['default'],
         }),
         kind: 'agent' as const,
       })),
@@ -1243,6 +1291,7 @@ export const App: React.FC = () => {
           : `本地订阅 CLI · ${providerModelId(p) || p.command}`,
         thinkingLevel: p.thinkingLevel || ('default' as ThinkingLevel),
         thinkingOptions: getNativeThinkingOptions({
+          customOptions:p.command==='workbuddy-bundled'?['default',...(cbLimits[p.model||'']?.efforts||[])]:undefined,
           modelName: providerModelId(p) || p.shortName,
           id: p.id,
           command: p.command,
@@ -1250,9 +1299,17 @@ export const App: React.FC = () => {
         kind: 'provider' as const,
       })),
     ],
-    [onlineAgents, readyProviders, busyMemberIds],
+    [onlineAgents, readyProviders, busyMemberIds,cbLimits],
   );
 
+  const unverifiedWorkBuddy=useMemo(()=>{
+    const ids=new Set(providers.filter(p=>p.command==='workbuddy-bundled').map(p=>p.id));
+    for(const msg of activeRun?.messages||[]){
+      if(msg.role==='assistant'&&msg.status==='done'&&!msg.retracted&&msg.content.trim()&&!msg.content.includes('[模拟演练]'))ids.delete(msg.senderId);
+    }
+    return ids;
+  },[providers,activeRun?.messages]);
+  const failures=useMemo(()=>latestFailures(activeRun?.messages||[],isEn),[activeRun?.messages,isEn]);
   const sidebarMembers = useMemo(() => {
     const offlineList = [
       ...offlineAgents.map((a) => ({
@@ -1294,6 +1351,15 @@ export const App: React.FC = () => {
     };
     return [...activeMembers, ...offlineList].sort((a, b) => tierOf(a) - tierOf(b));
   }, [activeMembers, offlineAgents, offlineProviders]);
+
+  const memberSources=useMemo(()=>{
+    const map=new Map<string,MemberSource>();
+    for(const a of connectedAgents)map.set(a.id,agentSource(a));
+    for(const p of providers)map.set(p.id,providerSource(p));
+    return map;
+  },[connectedAgents,providers]);
+  const labelFor=useCallback((id:string,name:string)=>memberLabel(name,memberSources.get(id),isEn),[memberSources,isEn]);
+  const authorLabel=(msg:ChatMessage,name:string)=>memberLabel(name,messageSource(msg,memberSources.get(msg.senderId)),isEn);
 
   const memberProfileMap = useMemo(() => {
     const map: Record<string, EditableMember> = {};
@@ -1398,7 +1464,7 @@ export const App: React.FC = () => {
     [activeMembers],
   );
 
-  const broadcastIds = activeMemberIds.filter(id => id !== directOnlyId);
+  const broadcastIds = activeMemberIds.filter(id => !directDesktopOnly(id));
   const hasDirectOnly = broadcastIds.length !== activeMemberIds.length;
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -1408,12 +1474,12 @@ export const App: React.FC = () => {
       list.push({ id: '__all__', name: '全员', color: '#8a8a93', isAll: true });
     }
     for (const m of activeMembers) {
-      if (!q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)) {
+      if (!q || labelFor(m.id,m.name).toLowerCase().includes(q) || m.id.toLowerCase().includes(q)) {
         list.push(m);
       }
     }
     return list;
-  }, [mentionQuery, activeMembers]);
+  }, [mentionQuery, activeMembers,labelFor]);
 
   const detectMentionQuery = (text: string, cursorPos: number | null) => {
     const pos = cursorPos ?? text.length;
@@ -1661,16 +1727,36 @@ export const App: React.FC = () => {
     }
   };
 
-  const openWorkspaceFilePicker = async (query = '') => {
+  const roomFiles=useMemo(()=>[...new Map((activeRun?.messages||[]).filter(m=>m.role==='user'&&!m.retracted)
+    .flatMap(m=>m.attachments||[]).filter(a=>a.url&&a.savedPath).reverse().map(a=>[a.id,a])).values()],[activeRun?.messages]);
+  async function reuseFile(id:string){
+    if(uploadingFiles||!activeRun)return;
+    setUploadingFiles(true);
+    try{
+      const resp=await fetch('/api/runs/'+encodeURIComponent(activeRun.id)+'/shared-files/'+encodeURIComponent(id));
+      if(!resp.ok)throw Error(tr('副本不可用，请重新上传','Copy unavailable. Upload again.'));
+      const {attachment}=await resp.json() as {attachment:ChatAttachment};
+      if(activeRoomId.current!==activeRun.id)return;
+      setPendingAttachments(old=>old.some(a=>a.id===id)?old:[...old,attachment]);
+      setAttachMenuMode('closed');focusMainComposer();
+    }catch(err){flash(err instanceof Error?err.message:'读取失败')}
+    finally{setUploadingFiles(false)}
+  }
+  const workspaceSearch=useRef(0);
+  const openWorkspaceFilePicker = async (query = '',body=false) => {
+    const search=++workspaceSearch.current;
+    setSearchBody(body);setLimitedSearch(false);
     setAttachMenuMode('workspace');
     setLoadingWsFiles(true);
     try {
-      const res = await api.listWorkspaceFiles(repoPath, query);
-      setWsFiles(res.files);
+      if(body){await new Promise(resolve=>setTimeout(resolve,240));if(workspaceSearch.current!==search)return}
+      const res = await api.listWorkspaceFiles(repoPath, query,body);
+      if(workspaceSearch.current===search)setLimitedSearch(Boolean(res.limited));
+      if(workspaceSearch.current===search)setWsFiles(res.files);
     } catch {
-      setWsFiles([]);
+      if(workspaceSearch.current===search)setWsFiles([]);
     } finally {
-      setLoadingWsFiles(false);
+      if(workspaceSearch.current===search)setLoadingWsFiles(false);
     }
   };
 
@@ -1688,7 +1774,7 @@ export const App: React.FC = () => {
         setActiveRun(run);
         roomId = run.id;
       }
-      const { attachment } = await api.attachLocalFile(roomId, absPath);
+      const { attachment } = await api.attachLocalFile(roomId, absPath,searchBody?wsFileQuery:undefined);
       setPendingAttachments((prev) => [...prev, attachment]);
       setAttachMenuMode('closed');
       flash(`已引用工作区文件「${attachment.name}」`);
@@ -2041,14 +2127,24 @@ export const App: React.FC = () => {
         }
       }
     }
-    const desktop = activeMembers.find(m=>m.id==='doubao-desktop-local');
-    return Array.from(new Set(matchedIds)).filter(id=>id!=='doubao-desktop-local'||(desktop && hasMention(text,desktop.name))).sort((a,b)=>(positions.get(a)??Infinity)-(positions.get(b)??Infinity));
+    return Array.from(new Set(matchedIds)).filter(id=>!directDesktopOnly(id)||activeMembers.some(m=>m.id===id && hasMention(text,m.name))).sort((a,b)=>(positions.get(a)??Infinity)-(positions.get(b)??Infinity));
   };
 
   const typedRecipients = useMemo(() => mentionedRecipients(input.trim()), [input, activeMembers, activeMemberIds]);
   const explicitRecipients = chatTargets(typedRecipients, selectedTargets);
 
-  const targetsDesktop = explicitRecipients.includes(directOnlyId);
+  const targetsDesktop = explicitRecipients.some(isDesktopMember);
+  const hasBinary=pendingAttachments.some(a=>!a.textContent?.trim());
+  const sharedHint=[...new Set(explicitRecipients.map(id=>{
+    if(isDesktopMember(id))return '';
+    if(id.startsWith('bot'))return hasBinary?tr('助理需要文本附件','Text attachments required'):tr('助理 · 文本','Assistant · text');
+    if(isClientMember(id))return hasBinary?tr('桌面端需可提取的文字','Desktop requires text'):tr('桌面端 · 文本','Desktop · text');
+    const via=memberSources.get(id);
+    if(via==='web')return hasBinary?tr('网页 · 上传原文件','Web · upload'):tr('网页 · 文本','Web · text');
+    if(via==='api')return hasBinary?tr('API · 图片或 PDF','API · image or PDF'):tr('API · 文本','API · text');
+    if(via==='cli')return tr('CLI · 文件副本','CLI · file copy');
+    return '';
+  }).filter(Boolean))].join(' / ');
   const [desktopCheck, setDesktopCheck] = useState<Awaited<ReturnType<typeof readDesktopStatus>>>();
   const desktopRevision = useRef(0);
   const checkDesktop = useCallback(async () => {
@@ -2057,6 +2153,24 @@ export const App: React.FC = () => {
     if (revision === desktopRevision.current) setDesktopCheck(result);
     return result;
   }, [isEn]);
+  const [viewingDesktop,setViewingDesktop] = useState(false);
+  const viewLabel = viewingDesktop ? tr('正在打开…','Opening…') : desktopCheck?.editor==='closed'
+    ? tr('启动豆包','Launch Doubao') : tr('查看豆包','View Doubao');
+  async function viewDoubao(){
+    if(viewingDesktop)return;
+    setMemberContextMenu(null);
+    setViewingDesktop(true);
+    try {
+      const action=desktopCheck?.editor==='closed'?'launch':'view';
+      const response=await fetch('/api/doubao-desktop/'+action,{
+        method:'POST',headers:{'Content-Type':'application/json','X-Relay-UI':'1'},
+        body:'{}',signal:AbortSignal.timeout(24000)
+      });
+      const result=await response.json();
+      if(!response.ok)flash(result.error || tr('无法打开豆包','Cannot open Doubao'));
+    } catch {flash(tr('未确认打开，请检查豆包窗口','Check the Doubao window'))}
+    finally{setViewingDesktop(false);void checkDesktop()}
+  }
   const desktopOnline = activeMemberIds.includes(directOnlyId);
   const desktopMenuOpen = memberContextMenu?.member.id === directOnlyId;
   const acceptDesktopStatus = useCallback((next: Awaited<ReturnType<typeof readDesktopStatus>>) => {
@@ -2104,8 +2218,10 @@ export const App: React.FC = () => {
   }, []);
   const desktopWarning = desktopCheck && desktopBlock(desktopCheck, desktopOtherOnly, isEn);
   const directDesktop = targetsDesktop && explicitRecipients.length === 1;
-  const desktopRecipient = activeMembers.find(m=>m.id===directOnlyId);
-  const emptyDesktop = directDesktop && desktopRecipient && !removeMention(input,desktopRecipient.name).trim();
+  const desktopRecipient = activeMembers.find(m=>isDesktopMember(m.id)&&explicitRecipients.includes(m.id));
+  const desktopNeedsWork=explicitRecipients.some(id=>isDesktopMember(id) &&
+    (connectedAgents.find(a=>a.id===id)?.relayProfile?.mode ?? desktopMode)!=='work');
+  const emptyDesktop = directDesktop && !pendingAttachments.length && desktopRecipient && !removeMention(input,desktopRecipient.name).trim();
   const allowHere = directDesktop && desktopOtherOnly && desktopCheck?.desktop==='current' &&
     !desktopBlock(desktopCheck,false,isEn) && !editMode && !pendingAttachments.length && desktopMode!=='group' &&
     desktopRecipient && desktopRecipient.presence!=='working';
@@ -2151,7 +2267,7 @@ export const App: React.FC = () => {
     broadcastIds.length > 0 && broadcastIds.every(id => explicitRecipients.includes(id));
 
   const toggleAllTargets = () => {
-    const keep = explicitRecipients.filter(id => id === directOnlyId);
+    const keep = explicitRecipients.filter(id => directDesktopOnly(id));
     const body = removeRecipientTags(input, broadcastIds, keep);
     setSelectedTargets(allTargetsSelected ? keep : [...broadcastIds, ...keep]);
     setInput(allTargetsSelected ? body : '@全员 ' + body);
@@ -2286,15 +2402,29 @@ export const App: React.FC = () => {
       return;
     }
 
+    if(resolvedTargets.some(isClientMember) && (resolvedTargets.length!==1 || attachmentsToSend.some(a=>!a.textContent?.trim()) || editMode || mode!=='chat')){
+      flash(tr('该成员仅支持单独 @、文本和可提取文字的文件，已保留输入。','Mention one desktop client with text only. Draft kept.'));
+      return;
+    }
     if (currentDesktopOnce && (!allowHere || mode!=='chat' || overrideContent!==undefined || dryRun ||
-        resolvedTargets.length!==1 || resolvedTargets[0]!==directOnlyId)) return;
-    if (mode === 'chat' && !dryRun && resolvedTargets.includes(directOnlyId)) {
-      if (desktopRecipient && !removeMention(text,desktopRecipient.name).trim()) {
+        resolvedTargets.length!==1 || !isDesktopMember(resolvedTargets[0]))) return;
+    if (mode === 'chat' && !dryRun && resolvedTargets.some(isDesktopMember)) {
+      if (attachmentsToSend.some(a=>!a.textContent?.trim()) && desktopNeedsWork) {
+        flash(tr('请选择豆包工作模式后再发送附件','Choose Doubao Work mode to send attachments'));
+        return;
+      }
+      if (!attachmentsToSend.length && desktopRecipient && !removeMention(text,desktopRecipient.name).trim()) {
         flash(tr('请在 @ 后输入消息','Enter a message after the mention'));
         focusMainComposer();
         return;
       }
-      const status = await checkDesktop();
+      let status = await checkDesktop();
+      if(activeRoomId.current!==activeRun?.id)return;
+      if(!currentDesktopOnce && overrideContent===undefined && status.desktop==='other' && status.editor==='minimized'){
+        status=await restoreForSend(status,isEn);
+        if(activeRoomId.current!==activeRun?.id)return;
+        acceptDesktopStatus(status);
+      }
       if (activeRoomId.current !== activeRun?.id) return;
       if (currentDesktopOnce && status.desktop!=='current') {
         flash(tr('桌面位置已变化，请重新确认','Desktop changed. Review before sending.'));
@@ -2302,9 +2432,10 @@ export const App: React.FC = () => {
       }
       const reason = desktopBlock(status, desktopOtherOnly && !currentDesktopOnce, isEn);
       if (reason) {
-        flash(overrideContent === undefined
-          ? tr('豆包暂不可用，消息未发送，已保留输入内容', 'Doubao unavailable. Message not sent. Draft kept.')
-          : reason);
+        if (overrideContent === undefined && targetsDesktop) {
+          acceptDesktopStatus(status);
+          focusMainComposer();
+        } else flash(reason);
         return;
       }
       const latest = latestDraft.current;
@@ -3163,7 +3294,7 @@ export const App: React.FC = () => {
   })();
   const recipients = chatTargets(typedRecipients, selectedTargets, impliedTargets?.ids);
   const defaultRecipient = !explicitRecipients.length && recipients.length > 0;
-  const recipientNames = recipients.map(id => activeMembers.find(m => m.id === id)?.name || id);
+  const recipientNames = recipients.map(id => labelFor(id,activeMembers.find(m => m.id === id)?.name || id));
   const recipientLabel = !recipients.length
     ? tr('选择接收人', 'Choose recipients')
     : recipientNames.join(isEn ? ', ' : '、');
@@ -3197,7 +3328,7 @@ export const App: React.FC = () => {
   const workingCount = activeMembers.filter((m) => m.presence === 'working').length;
   const memberQuery = memberFilter?.trim().toLowerCase();
   const visibleMembers = memberQuery ? sidebarMembers.filter(m =>
-    [m.name, m.subtitle, m.kind === 'agent' ? connectedAgents.find(a => a.id === m.id)?.modelName : providers.find(p => p.id === m.id)?.model]
+    [labelFor(m.id,m.name), m.subtitle, m.kind === 'agent' ? connectedAgents.find(a => a.id === m.id)?.modelName : providers.find(p => p.id === m.id)?.model]
       .some(value => value?.toLowerCase().includes(memberQuery))
   ) : sidebarMembers;
 
@@ -3752,19 +3883,18 @@ export const App: React.FC = () => {
                 <span className="sb-section-count">{memberQuery ? visibleMembers.length + "/" + sidebarMembers.length : sidebarMembers.length}</span>
               </button>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                {!isSimpleMode && (
                   <button
                     type="button"
                     className="mini-icon-btn"
+                    aria-label={tr('问题记录与连接诊断','Issue log and diagnostics')}
                     title={tr(
-                      '会话日志与连接诊断',
+                      '问题记录与连接诊断',
                       'Session Logs & Connection Diagnostics',
                     )}
                     onClick={() => setShowTroubleshoot(true)}
                   >
                     <Wrench size={12} />
                   </button>
-                )}
                 <button
                   type="button"
                   className="mini-icon-btn"
@@ -3789,7 +3919,7 @@ export const App: React.FC = () => {
                       key={m.id}
                       type="button"
                       className={`member-compact-btn ${explicitRecipients.includes(m.id) ? 'active' : ''}`}
-                      title={`${m.name} (${m.listening ? tr('⚡ 监听待命', '⚡ Listening') : m.bridgeActive ? tr('📁 文件桥接', '📁 File-Bridge') : m.presence === 'working' ? tr('工作中', 'Working') : m.presence === 'offline' ? tr('离线', 'Offline') : m.needsWake ? tr('未监听 · 需唤醒', 'Not listening · Wake') : tr('就绪 · 可直连', 'Ready')})`}
+                      title={`${labelFor(m.id,m.name)} (${m.listening ? tr('⚡ 监听待命', '⚡ Listening') : m.bridgeActive ? tr('📁 文件桥接', '📁 File-Bridge') : m.presence === 'working' ? tr('工作中', 'Working') : m.presence === 'offline' ? tr('离线', 'Offline') : m.needsWake ? tr('未监听 · 需唤醒', 'Not listening · Wake') : unverifiedWorkBuddy.has(m.id)?tr('待验证','Unverified'):tr('就绪 · 可直连', 'Ready')})`}
                       onClick={() => {
                         if (m.presence !== 'offline') mentionMemberQuick(m.id, m.name);
                         else { toggleSidebarSection('members'); setExpandedMemberId(m.id); }
@@ -3832,13 +3962,14 @@ export const App: React.FC = () => {
                       const isOffline = m.presence === 'offline';
                       const isWorking = m.presence === 'working';
                       const active = !isOffline && explicitRecipients.includes(m.id);
+                      const cb=providers.find(p=>p.id===m.id&&p.command==='workbuddy-bundled');
                       const lvl = m.thinkingLevel || 'default';
                       const site = m.kind !== 'agent' ? undefined
                         : m.id.startsWith('doubao-web-') ? 'doubao'
                         : m.id.startsWith('deepseek-web-') ? 'deepseek' : undefined;
                       const openMemberMenu = (clientX: number, clientY: number) => {
-                        const menuW = 208;
-                        const menuH = (m.listening ? 272 : 240) + (m.id==='doubao-desktop-local' ? 360 : site ? 150 : 0);
+                        const menuW = 284;
+                        const menuH = 292;
                         const x = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
                         const y = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
                         setMemberContextMenu({
@@ -3858,8 +3989,11 @@ export const App: React.FC = () => {
                         });
                       };
                       const web = m.kind === 'agent' ? webFeedback.states[m.id] : undefined;
-                      const desktop = m.id===directOnlyId && !isWorking && !isOffline ? desktopBadge(desktopCheck,desktopOtherOnly,isEn) : undefined;
-                      const statusLabel = desktop ? desktop.label : web ? web.label : isWorking
+                      const desktop = isDesktopMember(m.id) && !isWorking && !isOffline ? desktopBadge(desktopCheck,desktopOtherOnly,isEn) : undefined;
+                      const failure=(m.kind==='provider'||/^(deskauto|botapi)-/.test(m.id)) && !isWorking && !isOffline ? failures.get(m.id) : undefined;
+                      const clientMode=isClientMember(m.id)&&!isOffline&&!isWorking?m.subtitle:undefined;
+                      const waitingForWorkBuddy=!isWorking&&!isOffline&&unverifiedWorkBuddy.has(m.id);
+                      const statusLabel = failure || (waitingForWorkBuddy?tr('待验证','Unverified'):'') || clientMode || (desktop ? desktop.label : web ? web.label : isWorking
                         ? tr('工作中', 'Working')
                         : isOffline
                           ? tr('离线', 'Offline')
@@ -3869,14 +4003,16 @@ export const App: React.FC = () => {
                               ? tr('文件桥接', 'File-Bridge')
                               : m.needsWake
                                 ? tr('需唤醒', 'Wake required')
-                                : tr('就绪', 'Ready');
-                      const dotClass = desktop ? desktop.dot : web ? web.dot : isWorking
+                                : tr('就绪', 'Ready'));
+                      const dotClass = failure || waitingForWorkBuddy ? 'standby' : desktop ? desktop.dot : web ? web.dot : isWorking
                         ? 'working'
                         : isOffline
                           ? 'offline'
                           : m.needsWake
                             ? 'standby'
                             : 'idle';
+                      const fullLabel = labelFor(m.id,m.name);
+                      const suffixAt = fullLabel.lastIndexOf(isEn?' (':'（');
                       const isExpanded = expandedMemberId === m.id;
                       const activateMember = () => {
                         if (isOffline) {
@@ -3975,7 +4111,7 @@ export const App: React.FC = () => {
                                 activateMember();
                               }
                             }}
-                            title={`${m.name}（${desktop?.detail || web?.detail || statusLabel}）· ${isOffline ? '单击预览' : '单击 @ 点名'} · 右键快捷操作 · 点右侧更多查看设置`}
+                            title={`${labelFor(m.id,m.name)}（${desktop?.detail || web?.detail || statusLabel}）· ${isOffline ? '单击预览' : '单击 @ 点名'} · 右键快捷操作 · 点右侧更多查看设置`}
                           >
                             <MemberAvatar
                               name={m.name}
@@ -3985,18 +4121,32 @@ export const App: React.FC = () => {
                               radius={8}
                             />
                             <div className="studio-member-body">
-                              <span className="studio-member-name">{m.name}</span>
+                              <span className="studio-member-name" title={fullLabel}>
+                                {suffixAt>0 ? <>{fullLabel.slice(0,suffixAt)}<span className="member-source-suffix">{fullLabel.slice(suffixAt)}</span></> : fullLabel}
+                              </span>
                               <div className="studio-member-sub">
-                                <span aria-live={web ? "polite" : undefined} className={`presence-text is-${dotClass}`}>
+                                <span aria-live={web || m.kind==="provider" ? "polite" : undefined} className={`presence-text is-${dotClass}`}>
                                   <span className={`presence-dot ${dotClass}`} />
                                   {statusLabel}{active && <span className="studio-at"> @</span>}
                                   {isOffline && <ChevronDown size={12} style={{transform: isExpanded ? "rotate(180deg)" : undefined}} />}
                                 </span>
+                                {cb?.codeBuddyContext&&cb.codeBuddyContext!=='auto'&&!isOffline&&<span className="member-effort-tag">{cb.codeBuddyContext==='max'?tr('上限','Max'):capacityLabel(cb.codeBuddyContext)}</span>}
                                 {lvl !== 'default' && !isOffline && (
                                   <span className="member-effort-tag">{getThinkingLabel(lvl)}</span>
                                 )}
                               </div>
                             </div>
+                            {cb&&<button type="button" className="mini-icon-btn cb-toggle"
+                              aria-label={m.name+tr(' 思考强度和上下文',' Effort and context')} aria-expanded={cbMember===m.id}
+                              title={tr('思考强度和上下文','Effort and context')}
+                              onClick={e=>{e.stopPropagation();setCbMember(current=>current===m.id?'':m.id)}}>
+                              <Settings2 size={15}/>
+                            </button>}
+                            {m.id===directOnlyId && !isOffline && <button type="button" className="mini-icon-btn member-view"
+                              aria-label={viewLabel} title={viewLabel} disabled={viewingDesktop}
+                              onClick={e=>{e.stopPropagation();void viewDoubao()}}>
+                              <Monitor size={15}/>
+                            </button>}
                             <button
                               type="button"
                               className="mini-icon-btn"
@@ -4017,6 +4167,9 @@ export const App: React.FC = () => {
 
                           </div>
 
+                          {cb&&cbMember===m.id&&<CodeBuddySettings key={cb.id+'-'+cb.thinkingLevel+'-'+cb.codeBuddyContext}
+                            provider={cb} limits={cbLimits[cb.model||'']} loading={cbLoading} error={cbError}
+                            reload={()=>setCbReload(n=>n+1)} onSaved={list=>{setProviders(list);setCbMember(current=>current===m.id?'':current);flash(tr('已保存，下条消息生效','Saved for the next message'))}}/>}
                           {isExpanded && (
                             <div ref={el => { if (el && el.dataset.revealed !== "1") { el.dataset.revealed = "1"; el.parentElement?.scrollIntoView({ block: "nearest" }); } }} className="member-quick-card">
                               <div className="mqc-meta">{web?.detail || m.subtitle}</div>
@@ -4157,7 +4310,7 @@ export const App: React.FC = () => {
                                       mentionMemberQuick(m.id, m.name);
                                     }}
                                   >
-                                    @点名 {m.name}
+                                    @点名 {labelFor(m.id,m.name)}
                                   </button>
                                 </div>
                               )}
@@ -4179,6 +4332,7 @@ export const App: React.FC = () => {
             onClick={() => setShowInvite(true)}>
             <UserPlus size={15} /><span>{tr('添加成员', 'Add member')}</span>
           </button>
+          <CloudAssistant key={activeRun?.id} room={activeRun?.id||""} members={activeMembers} open={showCloud} setOpen={setShowCloud}/>
           {!isSimpleMode && (
             <button type="button" className="sidebar-ghost-btn"
               title={tr('模型池（订阅 / API）', 'Model Pool (CLI / API)')} onClick={() => setShowProviders(true)}>
@@ -4654,6 +4808,7 @@ export const App: React.FC = () => {
           }} />
         )}
 
+        <VersionNotice hasDraft={!!input || !!pendingAttachments.length || !!roomDrafts.current.size || uploadingFiles || sendLaunching || isRunning}/>
         {/* Editorial Centered Conversation Feed */}
         <MessageSearch roomId={activeRun?.id || "fresh"} key={activeRun?.id || "fresh"} api={searchRef} feed={feedRef} messages={messages} enabled={!isFreshRoom && !canvasFullscreen}>
         <div id="conversation-feed" ref={feedRef} className="studio-feed">
@@ -4792,7 +4947,10 @@ export const App: React.FC = () => {
 
                   // Editorial borderless AI turn (Claude / Codex / Antigravity style!)
                   const liveProfile = memberProfileMap[msg.senderId];
-                  const displaySenderName = liveProfile?.name || msg.senderName;
+                  const displaySenderName = authorLabel(msg,liveProfile?.name || msg.senderName);
+                  const issue=<RecordIssue msg={msg} room={activeRun?.id} member={displaySenderName}
+                    details={activeRun?.messages.find(m=>m.id===msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
+                    onToast={flash} onView={()=>setShowTroubleshoot(true)}/>;
                   const displayAvatar = liveProfile?.avatar ?? msg.avatar;
                   const displayColor = liveProfile?.color || msg.accentColor || '#18181b';
 
@@ -4803,7 +4961,7 @@ export const App: React.FC = () => {
                       className={`studio-ai-turn ${msg.retracted ? 'is-retracted' : ''}`}
                       title={msg.retracted ? tr('这条回复已随你的消息一起撤回，后面的成员看不到它', 'Retracted with your message; later members do not see it') : undefined}
                     >
-                      <ReplyHeader msg={msg} quote={quoteAction(msg, displaySenderName)}
+                      <ReplyHeader msg={msg} issue={issue} quote={quoteAction(msg, displaySenderName)}
                         copied={copiedId === msg.id} onCopy={() => void handleCopyMsg(msg)}
                         onArchive={() => void handleArchiveMessageToKnowledge(msg)}
                         onRerun={msg.stageId && msg.stageId !== 'user_requirement' && runWorkflow?.nodes.some(node => node.id === msg.stageId)
@@ -4825,7 +4983,17 @@ export const App: React.FC = () => {
                         className={`studio-ai-content ${msg.status === 'error' && !msg.content.startsWith('已取消等待') ? 'is-error' : ''}`}
                       >
                         {msg.steps && msg.steps.length > 0 && <StepsReview steps={msg.steps} />}
-                        <FoldableContent
+                        {msg.status==='error' && !msg.content.startsWith('已取消等待') &&
+                          (msg.content.length>180 || isNetworkBlock(msg.content) || /"api_error_status"/.test(msg.content)) ? (
+                          <div className="reply-failure">
+                            <div>{failureBrief(msg.content,isEn).summary}</div>
+                            {isNetworkBlock(msg.content) && <div>{tr('请检查当前网络是否受支持，或更换可用模型。','Check network availability or choose another model.')}</div>}
+                            <details>
+                              <summary>{tr('错误详情','Error details')}</summary>
+                              <pre>{msg.content}</pre>
+                            </details>
+                          </div>
+                        ) : <FoldableContent
                           messageId={msg.id}
                           content={msg.content}
                           compact={chatReplyCompact}
@@ -4833,7 +5001,9 @@ export const App: React.FC = () => {
                           disabled={msg.status === 'error'}
                         >
                           <MarkdownView content={msg.content} />
-                        </FoldableContent>
+                        </FoldableContent>}
+                        {msg.content.includes('workspace-edit') && activeRun && <SuggestedEdits room={activeRun.id} msg={msg}
+                          parent={activeRun.messages.find(parent=>parent.id===msg.replyTo)}/>}
                         {msg.relayEnd && (
                           <div style={{fontSize:12,opacity:0.72,marginTop:10}}>
                             {msg.relayEnd === 'limit' ? tr('已达到本轮接力上限','Relay limit reached')
@@ -4888,6 +5058,7 @@ export const App: React.FC = () => {
                           </div>
                         )}
 
+                        {msg.status==='error' && !msg.content.startsWith('已取消等待') && !msg.retracted && <div className="issue-actions">{issue}</div>}
                         {msg.status === 'error' && (() => {
                           if (msg.content.startsWith('已取消等待')) return null;
                           if (/^(doubao|deepseek)-web-/.test(msg.senderId)) return (
@@ -4897,7 +5068,7 @@ export const App: React.FC = () => {
                               </button>
                             </div>
                           );
-                          if(msg.senderId==='doubao-desktop-local') return null;
+                          if(directDesktopOnly(msg.senderId) || isNetworkBlock(msg.content)) return null;
                           const diag = diagnoseMessageError(msg.content);
                           const isExternalAgent = connectedAgents.some((a) => a.id === msg.senderId);
                           return (
@@ -4982,7 +5153,7 @@ export const App: React.FC = () => {
                         memberOf={(m) => {
                           const live = memberProfileMap[m.senderId];
                           return {
-                            name: live?.name || m.senderName,
+                            name: authorLabel(m,live?.name || m.senderName),
                             avatar: live?.avatar ?? m.avatar,
                             color: live?.color || m.accentColor || '#18181b',
                           };
@@ -5020,13 +5191,17 @@ export const App: React.FC = () => {
                       <div className="lpt-list">
                         {pendingList.map((msg) => {
                           const liveProfile = memberProfileMap[msg.senderId];
-                          const displaySenderName = liveProfile?.name || msg.senderName;
-                          const displayAvatar = liveProfile?.avatar ?? msg.avatar;
+                          const displaySenderName = authorLabel(msg,liveProfile?.name || msg.senderName);
+                          const issue=<RecordIssue msg={msg} room={activeRun?.id} member={displaySenderName}
+                    details={activeRun?.messages.find(m=>m.id===msg.replyTo)?.attachments?.map(a=>a.mimeType).join(', ')}
+                    onToast={flash} onView={()=>setShowTroubleshoot(true)}/>;
+                  const displayAvatar = liveProfile?.avatar ?? msg.avatar;
                           const displayColor = liveProfile?.color || msg.accentColor || '#18181b';
                           const liveAgent = connectedAgents.find((a) => a.id === msg.senderId);
+                          const manualClient = /^(deskcopy|botcopy)-/.test(msg.senderId);
                           const webTask = /^(doubao|deepseek)-web-/.test(msg.senderId);
                           const isNowListening = Boolean(liveAgent?.listening);
-                          const isBridgeAgent =
+                          const isBridgeAgent = manualClient ||
                             Boolean(liveAgent?.lastBridgeAt) ||
                             Boolean(msg.stageTitle?.includes('文件桥接'));
                           const createdMs = new Date(msg.createdAt).getTime();
@@ -5064,7 +5239,7 @@ export const App: React.FC = () => {
                             (webFeedback.states[msg.senderId]?.verify && liveAgent?.activeTaskId===msg.bridgeTaskId));
                           const inReconnectGrace =
                             !isBridgeAgent && !isClaimed && lastListenAgeSec < 30 && elapsedSec < 8;
-                          const showWakeHelper =
+                          const showWakeHelper = manualClient ? !!msg.bridgeTaskId :
                             !webTask && Boolean(msg.wakePrompt) && !isNowListening && !inReconnectGrace;
                           const isStalledClaimed =
                             isClaimed && elapsedSec >= 45 && (!isBridgeAgent && !latestProgressLog || /^(doubao|deepseek)-web-/.test(msg.senderId));
@@ -5075,7 +5250,7 @@ export const App: React.FC = () => {
                           const wakeExpanded = Boolean(expandedWakeIds[msg.id]);
 
                           const phase = generating ? replyPhase(msg) : null;
-                          const statusText = webTask
+                          const statusText = manualClient?tr('等待粘贴回复','Waiting for manual reply'):webTask
                             ? verifying ? tr('等待真人验证','Verification required') : latestProgressLog || tr('等待网页扩展接单','Waiting for browser extension')
                             : latestProgressLog
                             ? latestProgressLog
@@ -5148,13 +5323,13 @@ export const App: React.FC = () => {
 
                                 <div className="lpt-actions">
                                   {webTask && !verifying && <button type="button" className="btn btn-ink btn-sm" onClick={()=>void webFeedback.openMember(msg.senderId)}>{tr('查看网页','Open page')}</button>}
-                                  {showWakeHelper && isBridgeAgent && (
+                                  {showWakeHelper && isBridgeAgent && (!manualClient || msg.bridgeDirectPrompt) && (
                                     <>
                                       <button
                                         type="button"
                                         className="btn btn-ink btn-sm wake-mini-btn"
                                         title={tr(
-                                          '复制单轮直答指令（直接包含本轮问题与回执文件路径，不含轮询/待命字眼）',
+                                          manualClient?'只复制本轮问题':'复制单轮直答指令（直接包含本轮问题与回执文件路径，不含轮询/待命字眼）',
                                           'Copy one-shot reply prompt (includes this question and reply file path)',
                                         )}
                                         onClick={async () => {
@@ -5378,7 +5553,7 @@ export const App: React.FC = () => {
 
                               {wakeExpanded && (
                                 <div className="wake-detail-drawer">
-                                  {showWakeHelper && (
+                                  {showWakeHelper && !manualClient && (
                                     <div className="wake-detail-note">
                                       {isBridgeAgent ? (
                                         <span>
@@ -5414,7 +5589,7 @@ export const App: React.FC = () => {
                                       </button>
                                     </div>
                                   )}
-                                  {showWakeHelper && (
+                                  {showWakeHelper && !manualClient && (
                                     <div className="wake-code">
                                       {isBridgeAgent && msg.bridgeDirectPrompt
                                         ? msg.bridgeDirectPrompt
@@ -5544,7 +5719,7 @@ export const App: React.FC = () => {
         <SelectionQuote feed={feedRef} notify={flash} onQuote={(id, text, instruction) => {
           const msg = messages.find(m => m.id === id);
           if (!msg || msg.retracted || msg.status === 'streaming') return;
-          const sender = msg.role === 'user' ? tr('我', 'Me') : memberProfileMap[msg.senderId]?.name || msg.senderName;
+          const sender = msg.role === 'user' ? tr('我', 'Me') : authorLabel(msg,memberProfileMap[msg.senderId]?.name || msg.senderName);
           beginQuote(msg, sender, text, instruction);
         }} />
         <FeedNavigation key={activeRun?.id || 'fresh'} feed={feedRef} messages={messages} fresh={isFreshRoom} />
@@ -5604,6 +5779,9 @@ export const App: React.FC = () => {
               <div className="attach-popover">
                 {attachMenuMode === 'menu' && (
                   <div className="attach-menu-list">
+                    {!!roomFiles.length&&<button className="attach-menu-item" type="button" onClick={()=>setAttachMenuMode('shared')}>
+                      <Paperclip size={14}/><div className="attach-menu-text"><span>{tr('会话附件','Shared files')} · {roomFiles.length}</span>
+                      <small>{tr('复用已发送的文件副本','Reuse a previously sent copy')}</small></div></button>}
                     <button
                       type="button"
                       className="attach-menu-item"
@@ -5628,7 +5806,7 @@ export const App: React.FC = () => {
                     >
                       <FileCode2 size={14} />
                       <div className="attach-menu-text">
-                        <span>{tr('引用工作区文件', 'Reference Workspace File')}</span>
+                        <span>{tr('引用工作区文件或代码树', 'Attach workspace file or tree')}</span>
                         <small>
                           {tr(
                             `从当前目录「${repoPath.split(/[/\\]/).filter(Boolean).pop() || repoPath}」快速选择`,
@@ -5651,6 +5829,12 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
+                {attachMenuMode==='shared'&&<div className="attach-subpanel">
+                  <div className="attach-subhead"><button className="mini-icon-btn" type="button" aria-label={tr('返回','Back')} onClick={()=>setAttachMenuMode('menu')}><ChevronLeft size={14}/></button>
+                    {tr('会话附件 · 最近发送在前','Shared files · newest first')}</div>
+                  <div className="attach-ws-list">{roomFiles.map(a=><button type="button" key={a.id} className="attach-ws-row" disabled={uploadingFiles||pendingAttachments.some(p=>p.id===a.id)} onClick={()=>void reuseFile(a.id)}>
+                    <span className="attach-ws-path">{a.workspaceFile||a.name}</span><span className="att-size">{formatFileSize(a.size)}</span>
+                  </button>)}</div></div>}
                 {attachMenuMode === 'workspace' && (
                   <div className="attach-subpanel">
                     <div className="attach-subhead">
@@ -5677,16 +5861,26 @@ export const App: React.FC = () => {
                       <input
                         className="attach-search-input"
                         autoFocus
-                        placeholder={tr('搜索文件名或路径...', 'Search file name or path...')}
+                        maxLength={160} placeholder={searchBody?tr('输入代码或关键词','Search code'):tr('搜索文件名或路径...', 'Search file name or path...')}
                         value={wsFileQuery}
                         onChange={(e) => {
                           const v = e.target.value;
                           setWsFileQuery(v);
-                          void openWorkspaceFilePicker(v);
+                          void openWorkspaceFilePicker(v,searchBody);
                         }}
                       />
                     </div>
+                    <div style={{padding:'3px 10px 7px',display:'flex',gap:8,alignItems:'center'}}>
+                      <label style={{fontSize:12}}><input type="checkbox" checked={searchBody} onChange={e=>void openWorkspaceFilePicker(wsFileQuery,e.target.checked)}/>{tr('搜正文','Search contents')}</label>
+                      <button type="button" className="btn btn-sm" disabled={loadingWsFiles||!wsFiles.length} onClick={()=>{
+                        const files=wsFiles.filter(f=>!/(^|\/)(\.|node_modules\/)|(?:password|credentials|secret|private[-_]?key)/i.test(f.relPath));
+                        setSnippetTitle('代码树.txt');
+                        setSnippetText('工作区目录快照（仅路径，最多 250 项，不含文件内容）\n'+files.map(f=>f.relPath).join('\n'));
+                        setAttachMenuMode('snippet');
+                      }}>{tr('预览并附上代码树','Preview file tree')}</button>
+                    </div>
                     <div className="attach-ws-list">
+                      {limitedSearch&&<small>{tr('仅显示部分结果，已限制扫描范围','Limited scan · partial results')}</small>}
                       {loadingWsFiles ? (
                         <div className="ap-ws-loading">
                           <div className="ap-ws-loading-head">
@@ -5696,7 +5890,7 @@ export const App: React.FC = () => {
                           <AppleSkeletonList rows={4} />
                         </div>
                       ) : wsFiles.length === 0 ? (
-                        <div className="attach-ws-empty">{tr('未找到匹配文件', 'No matching files')}</div>
+                        <div className="attach-ws-empty">{searchBody&&!wsFileQuery.trim()?tr('输入关键词，搜索本地代码','Enter a keyword'):tr('未找到匹配文件', 'No matching files')}</div>
                       ) : (
                         wsFiles.map((f) => (
                           <button
@@ -5707,7 +5901,7 @@ export const App: React.FC = () => {
                           >
                             <span className="att-ext-pill">{f.ext || 'FILE'}</span>
                             <span className="attach-ws-path" title={f.relPath}>
-                              {f.relPath}
+                              {f.relPath}{f.line&&<> · L{f.line}<small style={{display:'block',overflow:'hidden',textOverflow:'ellipsis',opacity:.8}} title={f.snippet}>{f.snippet}</small></>}
                             </span>
                             <span className="att-size">{formatFileSize(f.size)}</span>
                           </button>
@@ -5798,7 +5992,7 @@ export const App: React.FC = () => {
                         radius={5}
                       />
                     )}
-                    <span>@{item.name}{item.isAll && hasDirectOnly ? tr('（不含豆包桌面版）',' (excludes Doubao Desktop)') : ''}</span>
+                    <span>@{labelFor(item.id,item.name)}{item.isAll && hasDirectOnly ? tr('（不含桌面客户端）',' (excludes desktop clients)') : ''}</span>
                   </button>
                 ))}
               </div>
@@ -6022,7 +6216,7 @@ export const App: React.FC = () => {
                         size={18}
                         radius={5}
                       />
-                      <span className="thinking-member-name">{m.name}</span>
+                      <span className="thinking-member-name">{labelFor(m.id,m.name)}</span>
                     </div>
                     <div className="thinking-seg">
                       {m.thinkingOptions.map((opt) => (
@@ -6658,19 +6852,39 @@ export const App: React.FC = () => {
             </button>
             </div>
 
-            {targetsDesktop && (!desktopCheck || desktopWarning) && (
+            {pendingAttachments.length>0 && (sharedHint||pendingAttachments.some(a=>a.textContent?.length && a.textContent.length>12000)) && <div role="status" className="shared-file-hint">
+              {sharedHint}{pendingAttachments.some(a=>(a.textContent?.length||0)>12000)?tr(' · 文本摘录限每个文件前 12000 字',' · First 12,000 characters per text excerpt'):''}
+            </div>}
+            {targetsDesktop && !desktopWarning && pendingAttachments.length>0 && <div className="desktop-send-check" role="status">
+              {desktopNeedsWork && !hasBinary ? tr('豆包对话 · 文本摘录','Doubao Chat · text') : desktopNeedsWork ? tr('豆包桌面附件需要工作模式','Attachments require Work mode')
+                : tr('豆包工作模式将读取本次上传的文件副本','Doubao Work will read these local upload copies')}
+              {hasBinary && desktopNeedsWork && directDesktop && explicitRecipients[0]===directOnlyId &&
+                <button type="button" className="btn btn-sm" onClick={()=>{setDesktopMode('work');localStorage.setItem('doubao.desktop.mode','work')}}>{tr('切换到工作模式','Use Work mode')}</button>}
+            </div>}
+            {targetsDesktop && !emptyDesktop && (!desktopCheck || desktopWarning) && (
               <div className="desktop-send-check" role="status">
-                <span>{allowHere ? (emptyDesktop ? tr('请在 @ 后输入消息。豆包在当前桌面，默认仅允许跨桌面发送。','Enter a message. Doubao is on this desktop and restricted to another desktop.') : tr('豆包在当前桌面。可单次发送，或用 Win + Tab 把豆包移到另一桌面。','Send once here or move Doubao to another desktop with Win + Tab.')) : desktopCheck ? desktopWarning : tr('正在检查豆包窗口…','Checking Doubao…')}</span>
+                <span title={desktopWarning || undefined}>{allowHere ? tr('豆包在当前桌面','Doubao is on this desktop')
+                  : !desktopCheck ? tr('检查中…','Checking…')
+                  : !desktopCheck.error && desktopCheck.editor==='closed' ? tr('豆包未启动，不会自动弹窗','Doubao is closed. No automatic launch.')
+                  : !desktopCheck.error && desktopCheck.editor==='minimized' && desktopCheck.desktop==='other'
+                    ? tr('发送时会在另一桌面后台还原豆包','Sending restores Doubao on the other desktop')
+                  : !desktopCheck.error && desktopCheck.editor==='minimized' ? tr(
+                      (desktopCheck.desktopNumber ? '桌面 '+desktopCheck.desktopNumber+' 的' : '')+'豆包已最小化，请先移到另一桌面或手动还原',
+                      'Move Doubao to another desktop or restore it manually.')
+                  : desktopWarning}</span>
+                {desktopWarning && <RecordIssue room={activeRun?.id} reason={desktopWarning} member={desktopRecipient?.name||'豆包'}
+                  details={[desktopMode,desktopCheck?.desktop,desktopCheck?.desktopNumber,desktopCheck?.editor,...pendingAttachments.map(a=>a.mimeType)].filter(Boolean).join(' · ')}
+                  onToast={flash} onView={()=>setShowTroubleshoot(true)}/>}
                 {allowHere && <button type="button" className="btn btn-sm" disabled={!!emptyDesktop || uploadingFiles || sendLaunching}
                   title={tr('只发送这条消息，不更改跨桌面设置','Send this message only, without changing desktop settings')}
                   onClick={()=>void handleSend('chat',undefined,false,false,undefined,false,true)}>
-                  {tr('仅本次在当前桌面发送','Send once on this desktop')}
+                  {tr('仅本次在此发送','Send once on this desktop')}
                 </button>}
                 <DesktopRecovery status={desktopCheck} disabled={sendLaunching} onStatus={next=>{
                   acceptDesktopStatus(next);
-                  flash(desktopBlock(next,desktopOtherOnly,isEn) ? tr('已恢复窗口，请检查发送条件','Window restored. Check sending conditions.') : tr('豆包已就绪，请确认后发送','Doubao ready. Review before sending.'));
+                  if (!desktopBlock(next,desktopOtherOnly,isEn)) flash(tr('豆包已就绪，请点发送','Doubao ready. Press Send.'));
                 }}/>
-                {desktopCheck && <button type="button" className="btn btn-sm" disabled={sendLaunching}
+                {desktopCheck && !allowHere && (desktopCheck.error || desktopCheck.desktop==='unknown' && desktopCheck.editor==='minimized' || !['closed','minimized'].includes(desktopCheck.editor)) && <button type="button" className="btn btn-sm" disabled={sendLaunching}
                   onClick={() => {setDesktopCheck(undefined); void checkDesktop();}}>
                   {tr('重新检查','Recheck')}
                 </button>}
@@ -6738,7 +6952,7 @@ export const App: React.FC = () => {
                   </div>
                   {activeMembers.length > 1 && (
                     <button type="button" onClick={toggleAllTargets} aria-pressed={allTargetsSelected}>
-                      <AtSign size={16} />{hasDirectOnly ? tr('全员（不含豆包桌面版）','Everyone except Doubao Desktop') : tr('全员', 'Everyone')}
+                      <AtSign size={16} />{hasDirectOnly ? tr('全员（不含需单独 @ 的成员）','Everyone except desktop clients') : tr('全员', 'Everyone')}
                       {allTargetsSelected && <Check size={15} />}
                     </button>
                   )}
@@ -6746,8 +6960,8 @@ export const App: React.FC = () => {
                     <button key={m.id} type="button" onClick={() => handlePillClick(m.id, m.name)}
                       aria-pressed={explicitRecipients.includes(m.id)}>
                       <MemberAvatar name={m.name} avatar={m.avatar} color={m.color} size={20} radius={6} />
-                      <span>{m.name}</span>
-                      <small>{m.id === directOnlyId ? (m.presence==='working' ? tr('工作中','Working') : desktopBadge(desktopCheck,desktopOtherOnly,isEn).label) : m.presence === 'working' ? tr('工作中', 'Working') : m.needsWake ? tr('需唤醒', 'Wake') : tr('就绪', 'Ready')}</small>
+                      <span>{labelFor(m.id,m.name)}</span>
+                      <small>{isClientMember(m.id)?m.subtitle:isDesktopMember(m.id) ? (m.presence==='working' ? tr('工作中','Working') : desktopBadge(desktopCheck,desktopOtherOnly,isEn).label) : m.presence === 'working' ? tr('工作中', 'Working') : m.needsWake ? tr('需唤醒', 'Wake') : unverifiedWorkBuddy.has(m.id)?tr('待验证','Unverified'):tr('就绪', 'Ready')}</small>
                       {recipients.includes(m.id) && (defaultRecipient
                         ? <small>{tr('默认', 'Default')}</small> : <Check size={15} />)}
                     </button>
@@ -7131,7 +7345,7 @@ export const App: React.FC = () => {
               <ul className="paid-guard-list">
                 {paidGuard.members.map((m) => (
                   <li key={m.id}>
-                    <strong>{m.name}</strong>
+                    <strong>{labelFor(m.id,m.name)}</strong>
                     <span className={`paid-guard-tag is-${m.billing}`}>
                       {m.billing === 'api'
                         ? tr('API 按量计费', 'API, billed per token')
@@ -7200,7 +7414,16 @@ export const App: React.FC = () => {
       )}
 
       {showInvite && (
-        <InviteAgentModal
+        <InviteAgentModal onCloud={()=>{setShowInvite(false);setShowCloud(true)}}
+          inventory={inventory} discovering={discovering}
+          sources={[
+            ...CLI_MODEL_SOURCES.filter(source=>localClis[source.id]),
+            ...configuredModelPickerSources(providers).filter(source=>configuredProviders.some(p=>source.id==='api:'+p.id || source.id==='cli:'+p.id)),
+          ]}
+          providers={readyProviders}
+          webStates={webFeedback.states}
+          onPick={source=>{ setShowInvite(false); setModelPickerSource(source); }}
+          onMention={(id,name)=>{ setShowInvite(false); mentionMemberQuick(id,name); }}
           roomId={activeRun?.id || ''}
           agents={connectedAgents}
           onClose={() => setShowInvite(false)}
@@ -7213,7 +7436,7 @@ export const App: React.FC = () => {
             if (!sidebarSections.members) toggleSidebarSection('members');
             setConnectedAgents(prev => [agent, ...prev.filter(a => a.id !== agent.id)]);
             setShowInvite(false);
-            flash(tr('豆包桌面版已加入，直接 @ 它即可发送','Doubao Desktop added. Mention it directly to send.'));
+            flash(agent.name+tr(' 已加入',' joined'));
           }}
           onRenameAgent={handleRenameAgent}
           onDeleteAgent={handleDeleteAgent}
@@ -7273,6 +7496,7 @@ export const App: React.FC = () => {
 
       {showProviders && (
         <ProvidersModal
+          onHealth={(rows,clis)=>{ setLocalClis(clis); setProviderHealth(Object.fromEntries(rows.map(h=>[h.id,h]))); }}
           providers={providers}
           onClose={() => setShowProviders(false)}
           onOpenInvite={() => {
@@ -7301,6 +7525,8 @@ export const App: React.FC = () => {
             setProviders(updated);
             setModelPickerSource(null);
             void refreshProviderHealth();
+            setMemberFilter(null);
+            if (!sidebarSections.members) toggleSidebarSection('members');
             flash(tr(`已将 ${memberIds.length} 个 ${modelPickerSource.label} 模型加入群聊`, `Added ${memberIds.length} ${modelPickerSource.label} models`));
           }}
         />
@@ -7333,9 +7559,11 @@ export const App: React.FC = () => {
         const isDirectApi = Boolean(matchedProv?.apiKey?.trim());
         const isCreditsClient =
           Boolean(matchedAgent?.relayName?.toLowerCase().includes('workbuddy')) ||
-          editingMember.id.includes('deepseek') ||
+
           editingMember.name.toLowerCase().includes('workbuddy');
-        const channelTag = isDirectApi
+        const webMember=/^(doubao|deepseek)-web-/.test(editingMember.id);
+        const desktopMember=directDesktopOnly(editingMember.id);
+        const channelTag = webMember ? tr('网页版','Web') : desktopMember ? tr('桌面版','Desktop') : isDirectApi
           ? '直连 API · 官方精确计数'
           : isClaudeCli
             ? 'Claude 订阅制 · 官方 JSON 精确计数'
@@ -7353,6 +7581,8 @@ export const App: React.FC = () => {
             : 'subscription';
         const memberWithMeta: EditableMember = {
           ...editingMember,
+          memberSource: memberSources.get(editingMember.id),
+          statusLabel: editingMember.kind==='provider' ? failures.get(editingMember.id) : isClientMember(editingMember.id)?editingMember.subtitle:desktopMember ? desktopBadge(desktopCheck,desktopOtherOnly,isEn).label : webFeedback.states[editingMember.id]?.label,
           needsWake: sidebarMembers.find(m => m.id === editingMember.id)?.needsWake,
           hasApiKey: isDirectApi,
           channelTag,
@@ -7367,7 +7597,7 @@ export const App: React.FC = () => {
             onToggleOnline={(nextOnline) =>
               handleToggleMemberOnline(editingMember, nextOnline)
             }
-            onDelete={() => handleRemoveMember(editingMember)}
+
             onSaveQuota={async (quotaPatch: Partial<MemberQuotaConfig>) => {
               const { usage } = await api.updateMemberQuota(editingMember.id, quotaPatch);
               setMemberUsage(usage);
@@ -7409,9 +7639,9 @@ export const App: React.FC = () => {
       )}
       {memberContextMenu && (
         <div
-          className="member-context-menu"
+          className="member-context-menu" key={memberContextMenu.member.id+(memberContextMenu.page||'home')}
           role="menu"
-          style={{ left: memberContextMenu.x, top: memberContextMenu.y, maxHeight: window.innerHeight - memberContextMenu.y - 8, overflowY: 'auto' }}
+          style={{ left: memberContextMenu.x, top: memberContextMenu.page ? Math.max(8,Math.min(memberContextMenu.y,window.innerHeight-(memberContextMenu.page==='settings'?550:240))) : memberContextMenu.y, maxHeight: memberContextMenu.page ? (memberContextMenu.page==='settings'?Math.min(542,window.innerHeight-16):Math.min(232,window.innerHeight-16)) : window.innerHeight-memberContextMenu.y-8, overflowY: 'auto' }}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mcm-head">
@@ -7419,9 +7649,14 @@ export const App: React.FC = () => {
               className="wb-scope-dot"
               style={{ background: memberContextMenu.member.color }}
             />
-            <span className="mcm-title">{memberContextMenu.member.name}</span>
+            <span className="mcm-title">{labelFor(memberContextMenu.member.id,memberContextMenu.member.name)}</span>
           </div>
 
+          {memberContextMenu.page && <button type="button" role="menuitem" className="mcm-item mcm-back" autoFocus
+            onClick={()=>setMemberContextMenu({...memberContextMenu,page:undefined,confirmDelete:false})}>
+            <ChevronLeft size={15}/>{tr('返回','Back')}
+          </button>}
+          {!memberContextMenu.page && <>
           {activeMemberIds.includes(memberContextMenu.member.id) && <button
             type="button"
             className="mcm-item"
@@ -7437,7 +7672,7 @@ export const App: React.FC = () => {
             }}
           >
             <AtSign size={13} />
-            <span>{tr('@ 点名发言', '@ Mention in Chat')}</span>
+            <span>{tr('点名发言', '@ Mention in Chat')}</span>
           </button>}
 
           <button type="button" className="mcm-item" role="menuitem"
@@ -7449,20 +7684,12 @@ export const App: React.FC = () => {
             }}>
             <ChevronDown size={13} />
             <span>{expandedMemberId === memberContextMenu.member.id
-              ? tr('收起成员预览', 'Hide member preview') : tr('预览用量和最近发言', 'Preview usage and recent messages')}</span>
+              ? tr('收起成员预览', 'Hide member preview') : tr('用量与发言', 'Usage and messages')}</span>
           </button>
 
-          {memberContextMenu.member.id==='doubao-desktop-local' && (
-            <DoubaoDesktopSettings status={desktopCheck} onStatus={acceptDesktopStatus} mode={desktopMode} otherOnly={desktopOtherOnly}
-              model={desktopModels[desktopMode==='work'?'work':'chat']}
-              onModel={value=>{
-                const mode=desktopMode==='work'?'work':'chat';
-                setDesktopModels(prev=>({...prev,[mode]:value}));
-                localStorage.setItem('doubao.desktop.model.'+mode,value);
-              }}
-              onMode={mode=>{setDesktopMode(mode);localStorage.setItem('doubao.desktop.mode',mode);}}
-              onOtherOnly={enabled=>{setDesktopOtherOnly(enabled);localStorage.setItem('doubao.desktop.otherOnly',String(enabled));}}/>
-          )}
+
+          {isDesktopMember(memberContextMenu.member.id) && <button type="button" role="menuitem" className="mcm-item"
+            disabled={viewingDesktop} onClick={()=>void viewDoubao()}><Monitor size={14}/>{viewLabel}</button>}
           {memberContextMenu.site && (
             <button type="button" role="menuitem" className="mcm-item"
               title={webFeedback.states[memberContextMenu.member.id]?.detail}
@@ -7480,15 +7707,13 @@ export const App: React.FC = () => {
                 : tr('打开 DeepSeek 网页版', 'Open DeepSeek Web')}</span>
             </button>
           )}
-          {memberContextMenu.site && (
-            <WebMemberSettings key={memberContextMenu.member.id} site={memberContextMenu.site}
-              room={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.roomId || activeRun?.id || ''}
-              thinking={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.thinkingLevel}
-              onThinking={level=>handleSetThinkingLevel(memberContextMenu.member,level)}
-              flash={flash} />
-          )}
 
-          <button
+          <div className="mcm-sep"/>
+          {!menuAgent?.relayParent && (memberContextMenu.site || desktopMenuOpen) &&
+            <button type="button" role="menuitem" className="mcm-item" onClick={()=>setMemberContextMenu({...memberContextMenu,page:'settings'})}>
+              <Settings2 size={14}/>{tr('模型与连接','Model and connection')}<ChevronRight size={13} style={{marginLeft:'auto'}}/>
+            </button>}
+          {!menuAgent?.relayParent && <button
             type="button"
             className="mcm-item"
             role="menuitem"
@@ -7507,9 +7732,39 @@ export const App: React.FC = () => {
             }}
           >
             <Pencil size={13} />
-            <span>{tr('编辑详情 / 改名 / 配额', 'Edit Profile / Rename / Quota')}</span>
-          </button>
+            <span>{tr('成员详情', 'Member details')}</span>
+          </button>}
 
+          <button type="button" role="menuitem" className="mcm-item" onClick={()=>setMemberContextMenu({...memberContextMenu,page:'manage'})}>
+            <MoreHorizontal size={14}/>{tr('成员管理','Manage member')}<ChevronRight size={13} style={{marginLeft:'auto'}}/>
+          </button>
+          </>}
+          {memberContextMenu.page==='settings' && <>
+          {memberContextMenu.member.id==='doubao-desktop-local' && (
+            <DoubaoDesktopSettings profiles={menuAgent?.relayProfiles} status={desktopCheck} onStatus={acceptDesktopStatus} mode={desktopMode} otherOnly={desktopOtherOnly}
+              model={desktopModels[desktopMode==='work'?'work':'chat']}
+              onModel={value=>{
+                const mode=desktopMode==='work'?'work':'chat';
+                setDesktopModels(prev=>({...prev,[mode]:value}));
+                localStorage.setItem('doubao.desktop.model.'+mode,value);
+              }}
+              onMode={mode=>{setDesktopMode(mode);localStorage.setItem('doubao.desktop.mode',mode);}}
+              onOtherOnly={enabled=>{setDesktopOtherOnly(enabled);localStorage.setItem('doubao.desktop.otherOnly',String(enabled));}}/>
+          )}
+          {!menuAgent?.relayParent && memberContextMenu.site && (
+            <WebMemberSettings profiles={menuAgent?.relayProfiles} key={memberContextMenu.member.id} site={memberContextMenu.site}
+              room={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.roomId || activeRun?.id || ''}
+              thinking={connectedAgents.find(a=>a.id===memberContextMenu.member.id)?.thinkingLevel}
+              onThinking={level=>handleSetThinkingLevel(memberContextMenu.member,level)}
+              flash={flash} />
+          )}
+
+          {!menuAgent?.relayParent && (memberContextMenu.site || memberContextMenu.member.id===directOnlyId) &&
+            <RelayTest key={memberContextMenu.member.id} site={memberContextMenu.site || 'desktop'} room={activeRun?.id||''}
+              mode={desktopMode==='work'?'work':'chat'} model={desktopModels[desktopMode==='work'?'work':'chat']} otherOnly={desktopOtherOnly}/>}
+          </>}
+          {memberContextMenu.page==='manage' && <>
+          {!menuAgent?.relayParent && <>
           {!memberContextMenu.site && <button
             type="button"
             className="mcm-item"
@@ -7558,6 +7813,7 @@ export const App: React.FC = () => {
             </button>
           )}
 
+          </>}
           <div className="mcm-sep" />
 
           <button
@@ -7587,6 +7843,7 @@ export const App: React.FC = () => {
                 : tr('移除成员', 'Remove Member')}
             </span>
           </button>
+          </>}
         </div>
       )}
 

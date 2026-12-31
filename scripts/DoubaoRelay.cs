@@ -9,9 +9,95 @@ using System.Runtime.InteropServices;
 [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IDesktopManager {
     [PreserveSig] int IsWindowOnCurrentVirtualDesktop(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] out bool active);
+    [PreserveSig] int GetWindowDesktopId(IntPtr hwnd,out Guid id);
+    [PreserveSig] int MoveWindowToDesktop(IntPtr hwnd,ref Guid id);
 
 }
-class DoubaoRelay {
+// Shell interfaces are versioned. Query this exact ABI only. Unused slots are never called.
+[ComImport,Guid("6D5140C1-7436-11CE-8034-00AA006009FA"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellServices {
+    [PreserveSig] int QueryService(ref Guid service,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out object result);
+}
+[ComImport,Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IWindowViews {
+    void Slot0(); void Slot1(); void Slot2();
+    [PreserveSig] int GetViewForHwnd(IntPtr hwnd,out IntPtr view);
+}
+[ComImport,Guid("53F5CA0B-158F-4124-900C-057158060B27"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellDesktops {
+    void Slot0();
+    [PreserveSig] int MoveViewToDesktop(IntPtr view,IntPtr desktop);
+    void Slot2(); void Slot3(); void Slot4(); void Slot5(); [PreserveSig] int SwitchDesktop(IntPtr desktop);
+    void Slot7(); void Slot8(); void Slot9();
+    [PreserveSig] int FindDesktop(ref Guid id,out IntPtr desktop);
+}
+partial class DoubaoRelay {
+    static int MoveView(IntPtr hwnd,Guid target){
+        var shell=(IShellServices)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239")));
+        var service=new Guid("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B");
+        Guid desks=typeof(IShellDesktops).GUID, views=typeof(IWindowViews).GUID;
+        object d,v;
+        Marshal.ThrowExceptionForHR(shell.QueryService(ref service,ref desks,out d));
+        Marshal.ThrowExceptionForHR(shell.QueryService(ref views,ref views,out v));
+        IntPtr view=IntPtr.Zero,desk=IntPtr.Zero;
+        try{
+            Marshal.ThrowExceptionForHR(((IShellDesktops)d).FindDesktop(ref target,out desk));
+            Marshal.ThrowExceptionForHR(((IWindowViews)v).GetViewForHwnd(hwnd,out view));
+            if(view==IntPtr.Zero||desk==IntPtr.Zero||GetForegroundWindow()==hwnd||Desktop(hwnd)!="current")
+                throw new Exception("窗口状态已变化，请重新检查");
+            return ((IShellDesktops)d).MoveViewToDesktop(view,desk);
+        }finally{
+            if(view!=IntPtr.Zero)Marshal.Release(view);
+            if(desk!=IntPtr.Zero)Marshal.Release(desk);
+        }
+    }
+    const string DeskKey=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    static Guid[] Desks(){
+        var bytes=Microsoft.Win32.Registry.GetValue(DeskKey,"VirtualDesktopIDs",null) as byte[];
+        if(bytes==null||bytes.Length%16!=0)return new Guid[0];
+        return Enumerable.Range(0,bytes.Length/16).Select(i=>new Guid(bytes.Skip(i*16).Take(16).ToArray())).ToArray();
+    }
+    static IDesktopManager Manager(){
+        return (IDesktopManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")));
+    }
+    static int Number(IntPtr h){
+        try{
+            Guid id;
+            if(Manager().GetWindowDesktopId(h,out id)==0)return Array.IndexOf(Desks(),id)+1;
+        }catch(Exception){}
+        return 0;
+    }
+    static void MoveOther(IntPtr h){
+        if(Desktop(h)=="other")return;
+        if(GetForegroundWindow()==h)throw new Exception("请先切回聊天室再移动豆包");
+        bool minimized=IsIconic(h);
+        var win=AutomationElement.FromHandle(h);
+        var mode=Mode(Editor(win));
+        if((mode!="work" && mode!="chat" && !(minimized && mode=="none")) || Find(win,ControlType.Button).Any(e=>e.Current.Name.StartsWith("停止生成")))
+            throw new Exception("豆包有草稿或正在使用，请处理后再移动");
+        MoveBackgroundWindow(h,minimized,()=>Window()==h,"豆包");
+    }
+    static void MoveBackgroundWindow(IntPtr h,bool minimized,Func<bool> valid,string app){
+        var desks=Desks();
+        var current=Microsoft.Win32.Registry.GetValue(DeskKey,"CurrentVirtualDesktop",null) as byte[];
+        Guid id;
+        var manager=Manager();
+        if(current==null || current.Length!=16 || manager.GetWindowDesktopId(h,out id)!=0 ||
+            id!=new Guid(current)||!desks.Contains(id)||Desktop(h)!="current")
+            throw new Exception("无法确认"+app+"所在桌面，请检查是否设置了在所有桌面显示");
+        if(desks.Length<2)throw new Exception("请先用 Win + Tab 新建桌面，再重试");
+        var target=desks[1]==id?desks[0]:desks[1];
+        if(GetForegroundWindow()==h || !valid() || minimized!=IsIconic(h))throw new Exception(app+"窗口状态已变化");
+        int code=manager.MoveWindowToDesktop(h,ref target);
+        if(code==unchecked((int)0x80070005))code=MoveView(h,target);
+        if(code!=0)throw new Exception("Windows 未允许移动"+app+" "+code.ToString("X"));
+        for(int i=0;i<20;i++){
+            Thread.Sleep(100);
+            if(manager.GetWindowDesktopId(h,out id)==0 && id==target && Desktop(h)=="other")return;
+        }
+        throw new Exception("未确认"+app+"已移到另一桌面，请用 Win + Tab 检查");
+    }
+
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback each,IntPtr arg);
@@ -80,9 +166,27 @@ class DoubaoRelay {
     static AutomationElement[] Scopes(AutomationElement win){
         return Find(win,ControlType.Group).Where(e=>e.Current.ClassName.Contains("replyPresentationScope")).ToArray();
     }
-    static void Submit(IntPtr hwnd,AutomationElement win,AutomationElement editor,string prompt) {
-        EnsureTarget(hwnd,win,editor);
-        if(Scopes(win).Length!=0 || Draft(editor)!=prompt)throw new Exception("草稿不匹配，未发送");
+    static AutomationElement ConfirmDraft(IntPtr hwnd,AutomationElement win,string prompt,string desired) {
+        // Chromium can replace its editor after a model change. Only re-read
+        // the editor, never replay keystrokes or retry the Enter event.
+        for(int i=0;i<16;i++){
+            Guard(hwnd);
+            try{
+                var editor=Editor(win);
+                if(editor!=null && editor.Current.HasKeyboardFocus && Draft(editor)==prompt){
+                    EnsureTarget(hwnd,win,editor);
+                    VerifyModel(win,desired);
+                    if(Scopes(win).Length!=0 || Draft(editor)!=prompt)throw new Exception("草稿不匹配，未发送");
+                    return editor;
+                }
+            }catch(ElementNotAvailableException){}
+            Thread.Sleep(160);
+        }
+        throw new Exception("豆包未完整接收文字，已保留输入框，未提交");
+    }
+    static void Submit(IntPtr hwnd,AutomationElement win,string prompt,string desired) {
+        ConfirmDraft(hwnd,win,prompt,desired);
+        Guard(hwnd);
         if(!PostMessage(hwnd,0x100,(IntPtr)13,(IntPtr)0x001c0001))throw new Exception("豆包不接受后台提交");
         PostMessage(hwnd,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc01c0001));
         Console.Error.WriteLine("已请求提交，等待页面回执");
@@ -160,19 +264,32 @@ class DoubaoRelay {
         }
         for(int i=0;i<20;i++){
             Thread.Sleep(250);
-            var current=Editor(win);
-            if(current!=null&&Automation.Compare(current,input)&&Draft(current)==prompt)return;
+            try{
+                var current=Editor(win);
+                if(current!=null && current.Current.HasKeyboardFocus && Draft(current)==prompt)return;
+            }catch(ElementNotAvailableException){}
         }
         if(Mode(Editor(win))==mode)throw new Exception("豆包输入框仍为空，未提交。请在豆包中点一下输入框后切回聊天室");
         throw new Exception("豆包未完整接收文字，已保留输入框，未提交");
     }
-    static string Response(AutomationElement[] scopes,string prompt){
+    static string Response(AutomationElement[] scopes,string prompt,bool work){
         if(scopes.Length<1)return null;
         if(scopes.Length>2)throw new Exception("会话已变动，未回传其他消息");
         // Some Doubao builds group both messages in one scope. Never accept
         // text preceding the submitted prompt or suggested follow-up chips.
         var lines=scopes.Select(scope=>Find(scope,ControlType.Text)
-            .Where(e=>!TreeWalker.ControlViewWalker.GetParent(e).Current.ClassName.Contains("suggest-list-item"))
+             .Where(e=>{
+                var parent=TreeWalker.ControlViewWalker.GetParent(e);
+                if(parent==null)return false;
+                var cls=parent.Current.ClassName??"";
+                if(cls.Contains("suggest-list-item"))return false;
+                // Work tool cards describe progress, never a final answer.
+                if(work && (cls.Split(' ').Contains("col-start-1") || cls.StartsWith("trigger-") ||
+                    parent.Current.ControlType==ControlType.Button))return false;
+                // Work mode appends memory badges outside the reply body.
+                return !(cls.StartsWith("container-") &&
+                    System.Text.RegularExpressions.Regex.IsMatch(e.Current.Name??"", @"^记忆\s*\d+$"));
+            })
             .Select(e=>e.Current.Name).Where(t=>!String.IsNullOrWhiteSpace(t)).ToArray()).ToArray();
         if(lines[0].Length==0)return null;
         if(scopes.Length==2 && String.Concat(lines[0])==prompt)
@@ -181,17 +298,21 @@ class DoubaoRelay {
             return String.Join("\n",lines[0].Skip(1)).Trim();
         return null;
     }
-    static string ReadReply(AutomationElement win,string prompt){
+    static string ReadReply(AutomationElement win,string prompt,bool work){
         string last="";
         int stable=0;
         bool acknowledged=false;
         for(int i=0;i<135;i++){
             Thread.Sleep(800);
             try{
-                string answer=Response(Scopes(win),prompt);
+                string answer=Response(Scopes(win),prompt,work);
+                if(work && answer!=null && System.Text.RegularExpressions.Regex.IsMatch(answer,@"^(正在工作中|正在思考|继续处理任务中|正在生成|正在处理)[.…。]*$")){
+                    stable=0;
+                    continue;
+                }
                 if(answer==null){
                     stable=0;
-                    if(i>=20 || acknowledged)throw new Exception("未确认是本条回复，未自动重发");
+                    if(i>=20 && !acknowledged)throw new Exception("未确认是本条回复，未自动重发");
                     continue;
                 }
                 if(!acknowledged)Console.Error.WriteLine("已确认发送，正在等待豆包回复");
@@ -347,18 +468,52 @@ class DoubaoRelay {
         }
         throw new Exception("未读取到模型列表，请展开豆包模型菜单后重试");
     }
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    // Only the explicit View command may change the user's active desktop.
+    static void ViewWindow(IntPtr hwnd) {
+        const string fallback="未能切到豆包，请用 Win + Tab 查看";
+        if(Desktop(hwnd)=="other"){
+            Guid target;
+            if(Manager().GetWindowDesktopId(hwnd,out target)!=0 || !Desks().Contains(target))
+                throw new Exception(fallback);
+            var shell=(IShellServices)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239")));
+            Guid service=new Guid("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B"), iid=typeof(IShellDesktops).GUID;
+            object obj;
+            IntPtr desk=IntPtr.Zero;
+            try{
+                if(shell.QueryService(ref service,ref iid,out obj)!=0)throw new Exception(fallback);
+                var desktops=(IShellDesktops)obj;
+                if(desktops.FindDesktop(ref target,out desk)!=0 || desk==IntPtr.Zero ||
+                   Window()!=hwnd || desktops.SwitchDesktop(desk)!=0)throw new Exception(fallback);
+            }finally{if(desk!=IntPtr.Zero)Marshal.Release(desk);}
+            for(int i=0;i<30 && Desktop(hwnd)!="current";i++)Thread.Sleep(50);
+        }
+        if(Desktop(hwnd)!="current" || Window()!=hwnd)throw new Exception(fallback);
+        if(IsIconic(hwnd))ShowWindowAsync(hwnd,9);
+        for(int i=0;i<20 && IsIconic(hwnd);i++)Thread.Sleep(50);
+        if(Desktop(hwnd)!="current" || IsIconic(hwnd))throw new Exception(fallback);
+        SetForegroundWindow(hwnd);
+        for(int i=0;i<12 && GetForegroundWindow()!=hwnd;i++)Thread.Sleep(50);
+        if(GetForegroundWindow()!=hwnd)throw new Exception("已到豆包所在桌面，请点击任务栏中的豆包");
+    }
     static int Main(string[] args) {
         SetProcessDPIAware();
         Console.OutputEncoding=new UTF8Encoding(false);
         Console.InputEncoding=new UTF8Encoding(false);
         try {
+            if(args.Length==2 && ((args[0]=="--client-prepare" && args[1]=="WorkBuddy") || args[0]=="--client-check" || args[0]=="--client-send")){Client(args);return 0;}
             if(args.Contains("--probe") && Process.GetProcessesByName("Doubao").Length==0){
                 Console.WriteLine("unknown closed");
                 return 0;
             }
             var hwnd=Window();
+            if(args.Contains("--view")){ ViewWindow(hwnd); return 0; }
+            if(args.Contains("--move-other")){ MoveOther(hwnd); return 0; }
             if(args.Contains("--restore")){
-                // SW_SHOWNOACTIVATE restores the window without requesting focus.
+                // SW_SHOWNOACTIVATE still covers other apps on the same desktop.
+                if(Desktop(hwnd)!="other" || GetForegroundWindow()==hwnd)
+                    throw new Exception("未确认豆包在另一桌面，已阻止还原");
                 if(IsIconic(hwnd) && !ShowWindowAsync(hwnd,4))throw new Exception("还原窗口失败，请手动还原豆包");
                 return 0;
             }
@@ -366,7 +521,7 @@ class DoubaoRelay {
             var location=Desktop(hwnd);
             otherOnly=args.Contains("--other-only");
             if(args.Contains("--probe")){
-                Console.WriteLine(location+" "+(IsIconic(hwnd)?"minimized":GetForegroundWindow()==hwnd?"foreground":Mode(Editor(win))));
+                Console.WriteLine(location+(args.Contains("--number")?" "+Number(hwnd):"")+" "+(IsIconic(hwnd)?"minimized":GetForegroundWindow()==hwnd?"foreground":Mode(Editor(win))));
                 var source=WorkMenu(win)!=null?"work":Mode(Editor(win));
                 Console.WriteLine(source);
                 var current=CurrentModel(win);
@@ -380,18 +535,31 @@ class DoubaoRelay {
             var foreground=GetForegroundWindow();
             Console.Error.WriteLine(location=="other"?"豆包位于另一虚拟桌面":location=="current"?"豆包在当前桌面后台":"未确认虚拟桌面归属");
             Guard(hwnd);
-            var editor=Prepare(hwnd,win,mode);
+            AutomationElement editor;
+            try{editor=Prepare(hwnd,win,mode);}
+            catch(ElementNotAvailableException){
+                // Only observe the transition. Never click New or Submit again.
+                Thread.Sleep(800);
+                Guard(hwnd);
+                win=AutomationElement.FromHandle(hwnd);
+                editor=Editor(win);
+                if(Mode(editor)!=mode || Scopes(win).Length!=0 || !editor.Current.HasKeyboardFocus)
+                    throw new Exception("豆包窗口切换尚未完成，未发送");
+            }
             var arg=args.SingleOrDefault(a=>a.StartsWith("--model="));
             var desired=arg==null?"":arg.Substring(8).Trim();
             SelectModel(hwnd,win,desired);
             editor=Editor(win);
             VerifyModel(win,desired);
             if(desired.Length>0)Console.Error.WriteLine("已确认桌面模型 "+CurrentModel(win));
-            Fill(hwnd,win,editor,prompt,mode);
-            VerifyModel(win,desired);
-
-            Submit(hwnd,win,editor,prompt);
-            var answer=ReadReply(win,prompt);
+            try{Fill(hwnd,win,editor,prompt,mode);}
+            catch(ElementNotAvailableException){
+                // Only proceed when the complete original draft is still present.
+                Guard(hwnd);
+                win=AutomationElement.FromHandle(hwnd);
+            }
+            Submit(hwnd,win,prompt,desired);
+            var answer=ReadReply(win,prompt,mode=="work");
             if(GetForegroundWindow()==foreground)Console.Error.WriteLine("提交前后前台窗口一致");
             Console.Write(answer);
             return 0;

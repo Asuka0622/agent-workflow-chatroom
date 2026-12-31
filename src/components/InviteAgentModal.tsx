@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Monitor,
   Check,
   ChevronDown,
@@ -14,11 +15,13 @@ import {
   Plug,
   Terminal,
   Trash2,
-  UserPlus,
   X,
 } from 'lucide-react';
+import {PersonalBot} from './PersonalBot';
+import { DesktopClients,type Inventory } from './DesktopClients';
+import {agentSource,providerSource,memberLabel} from '../../shared/memberSource';
 import { directOnlyId } from '../chatTargets';
-import type { AgentTrigger, ConnectedAgent } from '../../shared/types';
+import type { AgentTrigger, ConnectedAgent, ModelPickerSource, ProviderConfig } from '../../shared/types';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { standbyCommand } from '../../shared/standby';
@@ -27,6 +30,14 @@ import { Globe } from 'lucide-react';
 import { MemberAvatar } from './MemberAvatar';
 
 interface InviteAgentModalProps {
+  inventory?: Inventory;
+  discovering: boolean;
+  sources: ModelPickerSource[];
+  providers: ProviderConfig[];
+  webStates: Record<string,{dot:string;label:string}>;
+  onPick: (source:ModelPickerSource)=>void;
+  onCloud?:()=>void;
+  onMention: (id:string,name:string)=>void;
   roomId: string;
   agents: ConnectedAgent[];
   onClose: () => void;
@@ -44,18 +55,19 @@ interface InviteAgentModalProps {
   onDeleteAgent: (id: string) => Promise<void>;
 }
 
-type ScenarioKey = 'quick' | 'deepseek' | 'doubao' | 'chat' | 'bridge' | 'mcp';
+type ScenarioKey = 'bot' | 'clients' | 'quick' | 'deepseek' | 'doubao' | 'chat' | 'bridge' | 'mcp';
 
 export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   roomId,
-  agents,
+  agents, inventory, discovering, sources, providers, webStates, onPick, onMention,onCloud,
   onClose,
   onOpenProviders,
   onJoined,
   onRenameAgent,
   onDeleteAgent,
 }) => {
-  const { tr } = useI18n();
+  const { tr,isEn } = useI18n();
+  const [initialClient,setInitialClient]=useState('');
   const [scenario, setScenario] = useState<ScenarioKey>('quick');
   const [joinMode, setJoinMode] = useState<'standby' | 'register'>('standby');
   const [mcpMode, setMcpMode] = useState<'http' | 'stdio'>('http');
@@ -271,8 +283,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
   };
 
   const desktop = agents.find(a => a.id === directOnlyId);
-  const [joining, setJoining] = useState(false);
-  const [joinError, setJoinError] = useState('');
+  const [botName,setBotName]=useState("");
   const menu = React.useRef<HTMLDivElement>(null);
   const anchor = React.useRef(document.activeElement);
   React.useLayoutEffect(() => {
@@ -290,37 +301,51 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
     window.addEventListener('resize', place);
     return () => { observer.disconnect(); window.removeEventListener('resize', place); };
   }, [scenario]);
-  const addDesktop = async () => {
-    if (joining || desktop?.online || desktop?.busy) return;
-    setJoining(true);
-    setJoinError('');
-    try {
-      const {agent} = desktop
-        ? await api.renameAgent(desktop.id, {online:true})
-        : await api.joinDoubaoDesktop(roomId);
-      onJoined(agent);
-    } catch (error) {
-      setJoinError(error instanceof Error ? error.message : tr('未能添加，请重试','Could not add member. Try again.'));
-    } finally { setJoining(false); }
-  };
-
   if (scenario === 'quick') return (
     <div className="invite-dismiss" onClick={onClose}
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
       <div ref={menu} className="invite-quick" role="dialog" tabIndex={-1}
         aria-label={tr('添加成员','Add member')} onClick={e => e.stopPropagation()}>
-        <button disabled={joining || !!desktop?.online || !!desktop?.busy} onClick={addDesktop}>
+        <div className="invite-section">{tr('添加成员','Add member')}</div>
+        {onCloud&&<button onClick={onCloud}><Globe size={16}/>{tr('云端助理','Cloud assistant')}<small>Muse · Dot</small><ChevronRight size={13}/></button>}
+        <button onClick={()=>{setBotName('');setScenario('bot')}}><MessageSquare size={16}/>{tr('个人助理 / Bot','Personal assistant / Bot')}<small>{tr('查找或添加','Find or add')}</small><ChevronRight size={13}/></button>
+        <button onClick={()=>{setInitialClient('豆包');setScenario('clients')}}>
           <Monitor size={16}/>{tr('豆包桌面版','Doubao Desktop')}
-          <small>{joining ? tr('添加中…','Adding…') : desktop?.busy ? tr('工作中','Busy') : desktop?.online ? tr('已加入','Added') : desktop ? tr('恢复在线','Reconnect') : tr('加入','Add')}</small>
+          <small>{tr('工作模式 · 选模型','Work · Models')}</small><ChevronRight size={13}/>
         </button>
-        {joinError && <div role="alert">{joinError}</div>}
+        {inventory?.apps.some(app=>app.name==='WorkBuddy')&&<button onClick={()=>{setInitialClient('WorkBuddy');setScenario('clients')}}>
+          <Monitor size={16}/>{tr('WorkBuddy 桌面版','WorkBuddy Desktop')}<small>{tr('自动接入','Auto connect')}</small><ChevronRight size={13}/>
+        </button>}
+        <button onClick={()=>{setInitialClient('');setScenario('clients')}}><Monitor size={16}/>{tr('桌面客户端','Desktop apps')}<small>{tr('添加 / 选模型','Add / models')}</small><ChevronRight size={13}/></button>
+        {inventory?.apps.filter(a=>['Kimi','千问','Grok','Muse','Dot','Gerkbot','小豆'].includes(a.name)).map(a=>
+          <button key={a.name} onClick={()=>{setInitialClient(a.name);setScenario('clients')}}><Monitor size={16}/>{a.name}<small>{a.name==='Kimi'?tr('检测收发','Check app'):tr('选择接入方式','Connect')}</small><ChevronRight size={13}/></button>)}
+
         {(['doubao','deepseek'] as const).map(site => {
-          const joined = agents.some(a => a.roomId === roomId && a.id.startsWith(site + '-web-') && a.online);
-          return <button key={site} onClick={() => setScenario(site)}>
-            <Globe size={16}/>{site === 'doubao' ? tr('豆包网页版','Doubao Web') : tr('DeepSeek 网页版','DeepSeek Web')}
-            <small>{joined ? tr('已加入','Added') : tr('连接','Connect')}</small><ChevronRight size={13}/>
-          </button>;
+          const agent = agents.find(a => !a.relayParent && a.roomId === roomId && a.id.startsWith(site + '-web-') && a.online);
+          const state = agent && webStates[agent.id];
+          const ready = agent && state?.dot==='idle';
+          const name = site === 'doubao' ? tr('豆包网页版','Doubao Web') : tr('DeepSeek 网页版','DeepSeek Web');
+          return <div key={site} className="invite-site">
+            <button onClick={() => ready ? onMention(agent.id,agent.name) : setScenario(site)}>
+              <Globe size={16}/>{name}
+              <small>{ready ? tr('@ 点名','Mention') : state?.label || tr('连接','Connect')}</small>
+              {!ready && <ChevronRight size={13}/>}
+            </button>
+            {ready && <button className="invite-settings" aria-label={name+tr('连接设置',' settings')} title={tr('连接设置','Connection settings')} onClick={()=>setScenario(site)}><ChevronRight size={15}/></button>}
+          </div>;
         })}
+        {discovering && !sources.length && <div role="status" className="invite-section">{tr('正在查找本机模型…','Looking for local models…')}</div>}
+        {sources.map(source=><button key={source.id} onClick={()=>onPick(source)}>
+          {source.id.startsWith('api:') ? <Plug size={16}/> : <Terminal size={16}/>}
+          <span title={source.label}>{source.label}</span>
+          <small>{tr('选模型','Models')}</small><ChevronRight size={13}/>
+        </button>)}
+        {providers.length>0 && <div className="invite-section">{tr('已加入','Joined')}</div>}
+        {providers.map(p=><button key={p.id} onClick={()=>onMention(p.id,p.shortName)}>
+          {p.connectionType && p.connectionType!=='cli' ? <Plug size={16}/> : <Terminal size={16}/>}
+          <span title={memberLabel(p.shortName,providerSource(p),isEn)}>{memberLabel(p.shortName,providerSource(p),isEn)}</span><small>{tr('@ 点名','Mention')}</small>
+        </button>)}
+        <div className="invite-divider"/>
         {onOpenProviders && <button onClick={onOpenProviders}><Plug size={16}/>{tr('模型池','Model pool')}<small>API / CLI</small><ChevronRight size={13}/></button>}
         <button onClick={() => setScenario('chat')}><Terminal size={16}/>{tr('手动接入','Manual setup')}<small>IDE / MCP</small><ChevronRight size={13}/></button>
       </div>
@@ -341,8 +366,8 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
         }} style={{ maxWidth: 670 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <UserPlus size={17} />
-            <h2 id="invite-title">{web ? tr('连接网页版','Connect web chat') : tr('手动接入','Manual setup')}</h2>
+            <button type="button" className="btn btn-sm" aria-label={tr('返回添加成员','Back to add member')} onClick={()=>setScenario('quick')}><ArrowLeft size={15}/></button>
+            <h2 id="invite-title">{scenario==='clients'&&initialClient==='豆包'?tr('豆包桌面版 · 选择模型','Doubao Desktop · Models'):scenario==='bot'?tr('个人助理 / Bot','Personal assistant / Bot'):scenario==='clients'?tr('桌面客户端','Desktop apps'):web ? tr('连接网页版','Connect web chat') : tr('手动接入','Manual setup')}</h2>
           </div>
           <button autoFocus className="btn btn-sm" onClick={onClose} aria-label={tr('关闭', 'Close')}>
             <X size={15} />
@@ -351,7 +376,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
 
         <div className="modal-body">
           {copiedKey === "failed" && <p role="alert">{tr("复制失败，请手动选择并复制。","Copy failed. Select and copy manually.")}</p>}
-          {web ? <DoubaoPanel key={scenario+roomId} room={roomId} site={scenario} /> : <>
+          {scenario==='bot'?<PersonalBot initialName={botName} room={roomId} inventory={inventory} onJoined={onJoined} openClient={name=>{setInitialClient(name);setScenario('clients')}} openBridge={()=>setScenario('mcp')} openPool={onOpenProviders}/>:scenario==='clients'?<DesktopClients onBot={name=>{setBotName(name);setScenario('bot')}} initialClient={initialClient} inventory={inventory} desktop={desktop} room={roomId} onJoined={onJoined} onBack={()=>setScenario('chat')}/>:web ? <DoubaoPanel key={scenario+roomId} room={roomId} site={scenario} /> : <>
           <div className="invite-scenario-grid" role="tablist" aria-label={tr('选择接入场景', 'Select connection mode')}>
             <button
               type="button"
@@ -769,7 +794,7 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
                                       flexWrap: 'wrap',
                                     }}
                                   >
-                                    <span style={{ fontWeight: 650, fontSize: 13 }}>{a.name}</span>
+                                    <span style={{ fontWeight: 650, fontSize: 13 }}>{memberLabel(a.name,agentSource(a),isEn)}</span>
                                     <span
                                       className={`presence-pill is-${!a.online ? 'offline' : a.busy ? 'working' : 'idle'}`}
                                     >
@@ -864,12 +889,12 @@ export const InviteAgentModal: React.FC<InviteAgentModalProps> = ({
           </>}
         </div>
 
-        <div className="modal-footer">
+        {scenario!=='clients' && <div className="modal-footer">
           <button className="btn" onClick={() => setScenario("quick")}>{tr("返回","Back")}</button>
           <button className="btn" onClick={onClose}>
             完成
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   );

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import type { ProviderConfig } from '../shared/types.js';
 import { buildCliInvocation } from '../server/cliRunner.js';
-import { parseCliModelTable, readModelCatalog, resolveModelSource } from '../server/modelCatalog.js';
+import { claudeCatalog, parseCliModelTable, readModelCatalog, resolveModelSource } from '../server/modelCatalog.js';
 import { addModelMembers, joinedModelIds } from '../server/modelMembers.js';
 
 function profile(fields: Partial<ProviderConfig>): ProviderConfig {
@@ -31,6 +31,26 @@ test('Antigravity selects models across vendors and pins each slug to its own me
     const flag = invocation.args.indexOf('--model');
     assert.notEqual(flag, -1);
     assert.equal(invocation.args[flag + 1], selected[index]);
+  }
+});
+
+test('Claude keeps CLI aliases and pins published models separately without claiming access', () => {
+  const alias = { model:'sonnet', displayName:'Claude Sonnet 5.5', description:'CLI', isDefault:false };
+  const entries = claudeCatalog([alias]);
+  const ids = ['claude-opus-5-6','claude-sonnet-5-6'];
+  assert.deepEqual(entries.map(e=>e.model),[...ids,'sonnet']);
+  assert.equal(entries[2].displayName,alias.displayName);
+  assert.match(entries[0].description,/未验证/);
+  const live = {...alias,model:ids[0],displayName:'Claude Opus 5.6'};
+  assert.deepEqual(claudeCatalog([live]).filter(e=>e.model===live.model),[live]);
+  const prior = {...DEFAULT_PROVIDERS.find(p=>p.command==='claude')!,model:'claude-opus-5-5'};
+  const source=resolveModelSource([prior],'claude')!;
+  const result=addModelMembers([prior],source,entries,ids);
+  assert.equal(result.providers[0].model,'claude-opus-5-5');
+  for(const [index,id] of result.memberIds.entries()){
+    const {args}=buildCliInvocation(result.providers.find(p=>p.id===id)!,'test');
+    assert.equal(args.filter(arg=>arg==='--model').length,1);
+    assert.equal(args[args.indexOf('--model')+1],ids[index]);
   }
 });
 
@@ -139,4 +159,51 @@ test('a legacy custom CLI can join and reuse an explicit model with its configur
   const result = addModelMembers([provider], source, [], ['model-a'], true);
   assert.deepEqual(buildCliInvocation(result.providers.at(-1)!, 'test').args.slice(-2), ['--model-id', 'model-a']);
   assert.deepEqual(addModelMembers(result.providers, source, [], ['model-a'], true), result);
+});
+
+import {workBuddyArgs,workBuddyModels} from '../server/workBuddy.js';
+test('WorkBuddy uses detected CLI model ids, keeps tools disabled and never invents a model',()=>{
+  assert.deepEqual(workBuddyModels('  --model <model> Current supported: (auto, glm-5.1, glm-5.1, unsafe;cmd)'),['auto','glm-5.1']);
+  assert.deepEqual(workBuddyModels('no model switch'),[]);
+  const source=resolveModelSource([],'workbuddy')!;
+  const entries=['auto','glm-5.1'].map(model=>({model,displayName:model,isDefault:false,description:''}));
+  const added=addModelMembers([],source,entries,['glm-5.1','auto']);
+  assert.equal(added.memberIds.length,2);
+  assert.ok(added.providers.every(p=>p.command==='workbuddy-bundled'&&p.inputMode==='stdin'));
+  const args=workBuddyArgs('fixture','glm-5.1');
+  assert.equal(args[args.indexOf('--tools')+1],'');
+  assert.equal(args.at(-1),'glm-5.1');
+  assert.throws(()=>workBuddyArgs('fixture','x;y'));
+});
+
+import {modelLimits,validateCodeBuddy,workBuddyEnv} from '../server/workBuddy.js';
+
+test('CodeBuddy uses account-specific effort and context settings only on the selected member',()=>{
+  const models=modelLimits([
+    {modelId:'flash',_meta:{maxInputTokens:1000000,effortOptions:[{value:'low'},{value:'high'},{value:'max'}]}},
+    {modelId:'hy',_meta:{maxInputTokens:960000,effortOptions:[{value:'high'}]}}
+  ]);
+  assert.deepEqual(models.flash.efforts,['low','high','max']);
+  assert.deepEqual(workBuddyArgs('cli','flash',{thinkingLevel:'low',codeBuddyContext:131072},models.flash).slice(-6),
+    ['--model','flash','--effort','low','--context-window','131072']);
+  assert.throws(()=>validateCodeBuddy({thinkingLevel:'medium'},models.flash));
+  assert.throws(()=>validateCodeBuddy({thinkingLevel:'low'},models.hy));
+  assert.throws(()=>validateCodeBuddy({codeBuddyContext:960001},models.hy));
+  assert.throws(()=>validateCodeBuddy({codeBuddyContext:1.5},models.hy));
+  assert.equal(workBuddyArgs('cli','hy',{codeBuddyContext:'max'},models.hy).at(-1),'max');
+  assert.equal(workBuddyArgs('cli','hy',{thinkingLevel:'default',codeBuddyContext:'auto'}).at(-1),'hy');
+  assert.equal(workBuddyEnv().CODEBUDDY_FORCE_HEADLESS_BUNDLE,undefined);
+});
+
+test('CodeBuddy never borrows the paid variant tiers or fills missing tiers',()=>{
+  const result=modelLimits([
+    {modelId:'flash',_meta:{maxInputTokens:1000000}},
+    {modelId:'flash-paid',_meta:{maxInputTokens:1000000,defaultContextWindow:300000,contextWindowOptions:[{value:'300000'},{value:'600000'},{value:'1000000'}]}},
+    {modelId:'hy',_meta:{maxInputTokens:960000,defaultContextWindow:300000,contextWindowOptions:[{value:'300000'},{value:'600000'},{value:'960000'},{value:'1000000'}]}}
+  ]);
+  assert.deepEqual(result.flash.contextOptions,[]);
+  assert.deepEqual(result['flash-paid'].contextOptions,[300000,600000,1000000]);
+  assert.deepEqual(result.hy.contextOptions,[300000,600000,960000]);
+  assert.equal(result.hy.defaultContext,300000);
+  assert.throws(()=>validateCodeBuddy({codeBuddyContext:31999},result.flash));
 });

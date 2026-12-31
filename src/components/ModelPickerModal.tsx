@@ -20,6 +20,7 @@ export const ModelPickerModal: React.FC<Props> = ({ source, onClose, onJoined })
   const [query, setQuery] = useState('');
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [openingLogin,setOpeningLogin]=useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -107,6 +108,15 @@ export const ModelPickerModal: React.FC<Props> = ({ source, onClose, onJoined })
         <div className="modal-body">
           {error && <p className="codex-models-error" role="alert">{error}</p>}
           {!loading && catalog.notice && <p className="codex-models-hint">{catalog.notice}</p>}
+          {source.id==='workbuddy'&&!loading&&<div className="client-ops">
+            <button type="button" disabled={openingLogin||saving} className="btn btn-sm" onClick={async()=>{
+              setOpeningLogin(true);setError('');
+              try{await api.launchProviderTerminal('npm.cmd run workbuddy:login','CodeBuddy CLI')}
+              catch(err){setError(err instanceof Error?err.message:String(err))}
+              finally{setOpeningLogin(false)}
+            }}>{tr('打开登录终端','Open sign-in terminal')}</button>
+            <small>{tr('按终端提示登录，完成后刷新模型','Sign in, then refresh models')}</small>
+          </div>}
           {!loading && models.length > 0 && (
             <input className="input" type="search" aria-label={tr('搜索模型', 'Search models')}
               placeholder={tr('搜索模型名称或 ID', 'Search model names or IDs')}

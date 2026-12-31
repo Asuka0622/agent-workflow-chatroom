@@ -12,6 +12,10 @@ export interface ModelMemberSource {
 
 const additionalCliSettings: Partial<Record<CliModelSourceId,
   Pick<ProviderConfig, 'args' | 'inputMode' | 'installCmd' | 'loginCmd' | 'docsHint'>>> = {
+  workbuddy: {
+    args: ['--print'], inputMode:'stdin',installCmd:'',loginCmd:'npm.cmd run workbuddy:login',
+    docsHint:'CodeBuddy CLI 独立登录，仅收发文本。'
+  },
   'gemini-cli': {
     args: ['-p', '-'], inputMode: 'stdin', installCmd: 'npm install -g @google/gemini-cli',
     loginCmd: 'gemini', docsHint: '用 Gemini CLI 的 /model 查看可用模型。',

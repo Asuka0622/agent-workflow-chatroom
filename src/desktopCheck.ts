@@ -24,11 +24,26 @@ export async function readDesktopStatus(en: boolean): Promise<DesktopStatus> {
   return unavailable('豆包状态数据异常，请重新检查','Invalid desktop status. Retry.');
 }
 
+// Called only on an explicit send. Passive status polling never changes windows.
+export async function restoreForSend(status:DesktopStatus,en:boolean):Promise<DesktopStatus>{
+  if(status.error || status.editor!=='minimized' || status.desktop!=='other')return status;
+  try{
+    const response=await fetch('/api/doubao-desktop/restore',{
+      method:'POST',headers:{'Content-Type':'application/json','X-Relay-UI':'1'},
+      body:'{}',signal:AbortSignal.timeout(18000)
+    });
+    const next:DesktopStatus=await response.json();
+    if(response.ok && next.desktop==='other' && ['work','chat','draft','none','foreground','minimized'].includes(next.editor))return next;
+    if(next.error)return {...status,error:next.error};
+  }catch{ /* Keep the draft on timeout. */ }
+  return {...status,error:en?'Could not confirm a background restore. Draft kept.':'未确认后台还原，已保留草稿'};
+}
+
 export function desktopBadge(s: DesktopStatus | undefined, otherOnly: boolean, en = false) {
   const t = (zh: string, english: string) => en ? english : zh;
   if (!s) return {label:t('检查中…','Checking…'),dot:'standby',detail:''};
   const detail = desktopBlock(s,otherOnly,en);
-  if (!detail) return {label:t('可以发送','Ready'),dot:'idle',detail:s.currentModel || ''};
+  if (!detail) return {label:t('可以发送','Ready')+(s.desktopNumber?' · '+t('桌面','Desktop ')+s.desktopNumber:''),dot:'idle',detail:s.currentModel || ''};
   const label = s.error ? t('检查失败','Check failed')
     : s.editor==='closed' ? t('未启动','Closed')
     : s.editor==='minimized' ? t('已最小化','Minimized')

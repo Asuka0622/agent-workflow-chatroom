@@ -6,13 +6,16 @@ import { useI18n } from '../i18n';
 
 export type MemberPresence = 'working' | 'idle' | 'offline';
 
+import {memberLabel,type MemberSource} from '../../shared/memberSource';
 export interface EditableMember {
+  memberSource?:MemberSource;
   id: string;
   name: string;
   kind: 'agent' | 'provider';
   presence?: MemberPresence;
   needsWake?: boolean;
   subtitle?: string;
+  statusLabel?: string;
   avatar?: string;
   color: string;
   hasApiKey?: boolean;
@@ -120,12 +123,13 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   onResetUsage,
   onRefreshBalance,
 }) => {
-  const { tr } = useI18n();
+  const { tr,isEn } = useI18n();
+  const [usageOpen,setUsageOpen]=useState(false);
   const [name, setName] = useState(member.name);
   const [avatar, setAvatar] = useState(member.avatar || '');
   const [color, setColor] = useState(member.color || '#18181b');
   const [presence, setPresence] = useState<MemberPresence>(member.presence || 'idle');
-  const standby = presence === 'idle' && member.needsWake;
+  const standby = presence === 'idle' && (member.needsWake || (member.statusLabel && !/^(可以发送|Ready)/.test(member.statusLabel)));
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const inferredDefaultMode: QuotaTrackMode =
@@ -468,14 +472,19 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="member-profile-title">{tr('成员详情与用量', 'Member Profile & Usage')}</h2>
+          <h2 id="member-profile-title">{tr('成员详情', 'Member details')}</h2>
           <button autoFocus type="button" className="mini-icon-btn" onClick={onClose} title={tr('关闭', 'Close')}>
             <X size={16} />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="modal-body">
+        <div className="member-sections">
+          <button type="button" aria-pressed={!usageOpen} onClick={()=>setUsageOpen(false)}>{tr('基本资料','Profile')}</button>
+          <button type="button" aria-pressed={usageOpen} onClick={()=>{setConfirmDelete(false);setUsageOpen(true)}}>{tr('用量与配额','Usage and quota')}</button>
+        </div>
+        <form onSubmit={(e) => usageOpen ? e.preventDefault() : void handleSubmit(e)}>
+          <div className="modal-body" key={String(usageOpen)}>
+            {!usageOpen && <>
             {/* Live Preview */}
             <div className="member-edit-preview">
               <MemberAvatar
@@ -489,14 +498,14 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               <div className="member-edit-preview-info">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                   <div className="member-edit-preview-name">
-                    {name.trim() || member.name}
+                    {memberLabel(name.trim() || member.name,member.memberSource,isEn)}
                   </div>
                   <span className={`presence-pill is-${standby ? 'standby' : presence}`}>
                     <span className={`presence-dot ${standby ? 'standby' : presence}`} />
                     {presence === 'working'
                       ? tr('工作中', 'Working')
                       : presence === 'idle'
-                        ? standby ? tr('需唤醒', 'Wake required') : tr('就绪', 'Ready')
+                        ? member.statusLabel || (standby ? tr('需唤醒', 'Wake required') : tr('就绪', 'Ready'))
                         : tr('离线', 'Offline')}
                   </span>
                 </div>
@@ -546,7 +555,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               </div>
             </div>
 
-            {/* Token Usage & Remaining Quota Telemetry */}
+            </>}
+            {usageOpen &&
             <div className="member-usage-card">
               <div className="member-usage-head">
                 <div className="member-usage-title">
@@ -1040,19 +1050,16 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               )}
 
               <div className="member-usage-footnote">
-                {member.channelTag?.includes('Claude')
-                  ? '说明：Claude CLI 每次调用已自动解析官方 JSON 精确 Token 与美元成本；因官方订阅 5h/每周百分比仅在客户端内展示且无公开查询 API，可在此直接校准或通过 chatroom reply --used-pct 自动同步。'
-                  : inferredDefaultMode === 'credits'
-                    ? '说明：WorkBuddy 等客户端未向本地第三方应用公开积分查询接口（本工具不抓取私密登录态）；填一次当前官方剩余积分与每次扣减量后，聊天室会随每次回复自动递减，也可随时校准或由对方通过 --credits-remaining 上报。'
-                    : '说明：订阅制桌面端（AWS Quick / Gemini 等）未向第三方公开账户用量接口；可在此按官方窗口 % 校准，或由对方回复时附带 --used-pct / --credits-remaining 自动更新。'}
+                {tr('用量按本地记录统计，可参照客户端调整。','Adjust local estimates to match your client.')}
               </div>
               </details>
               {quotaMsg && <div className="member-usage-feedback">{quotaMsg}</div>}
             </div>
 
-            {/* Quick Rename */}
+            }
+            {!usageOpen && <>
             <div className="field">
-              <label htmlFor="member-display-name">{tr('显示名称（支持 @点名）', 'Display Name (used for @mentions)')}</label>
+              <label htmlFor="member-display-name">{tr('显示名称', 'Display Name (used for @mentions)')}</label>
               <input
                 className="input"
                 id="member-display-name"
@@ -1066,7 +1073,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             {/* Preset Emoji / Glyph */}
             <div className="field">
               <div className="field-label-row">
-                <label style={{ margin: 0 }}>{tr('快捷图标 / Emoji', 'Quick Icon / Emoji')}</label>
+                <label style={{ margin: 0 }}>{tr('头像图标', 'Quick Icon / Emoji')}</label>
                 <input
                   className="glyph-mini-input"
                   maxLength={4}
@@ -1106,6 +1113,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               </div>
             </div>
 
+            </>}
             {error && (
               <div style={{ color: '#ef4444', fontSize: 12, marginTop: 10 }}>
                 {error}
@@ -1113,7 +1121,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             )}
           </div>
 
-          <div
+          {!usageOpen && <div
             className="modal-footer"
             style={{ justifyContent: onDelete ? 'space-between' : 'flex-end' }}
           >
@@ -1175,7 +1183,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 {saving ? tr('保存中...', 'Saving...') : tr('保存修改', 'Save Changes')}
               </button>
             </div>
-          </div>
+          </div>}
         </form>
       </div>
     </div>

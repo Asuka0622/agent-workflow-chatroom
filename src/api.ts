@@ -161,6 +161,7 @@ export const api = {
       body: JSON.stringify({ providers }),
     }),
 
+  codeBuddyLimits: (refresh=false)=>request<Record<string,import('../shared/types').CodeBuddyLimits>>('/api/providers/workbuddy/limits?refresh='+(refresh?'1':'0')),
   patchProvider: (id: string, patch: Partial<ProviderConfig>) =>
     request<{ provider: ProviderConfig; providers: ProviderConfig[] }>(
       `/api/providers/${id}`,
@@ -171,7 +172,7 @@ export const api = {
     ),
 
   checkProviders: (discover = false) =>
-    request<{ health: ProviderHealth[]; localClis?: Record<string, string> }>('/api/providers/check', {
+    request<{ health: ProviderHealth[]; localClis?: Record<string, string>; cliHints?:Record<string,string>; desktopApps?: {state:string;apps:{name:string;source:string}[]} }>('/api/providers/check', {
       method: 'POST',
       body: JSON.stringify({ discover }),
     }),
@@ -362,10 +363,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listWorkspaceFiles: (cwd: string, q = '') =>
+  listWorkspaceFiles: (cwd: string, q = '', content=false) =>
     request<{
-      rootDir: string;
-      files: Array<{
+      rootDir: string; limited?:boolean;
+      files: Array<{ line?:number;snippet?:string;
         relPath: string;
         absPath: string;
         name: string;
@@ -373,7 +374,7 @@ export const api = {
         ext: string;
       }>;
     }>(
-      `/api/workspace/files?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}`,
+      `/api/workspace/files?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}&content=${content?1:0}`,
     ),
 
   getWorkspaceTree: (cwd: string, dir = '', showHidden = false) =>
@@ -452,10 +453,10 @@ export const api = {
       body: JSON.stringify({ targetPath }),
     }),
 
-  attachLocalFile: (id: string, absPath: string) =>
+  attachLocalFile: (id: string, absPath: string,term?:string) =>
     request<{ attachment: ChatAttachment }>(`/api/runs/${id}/attach-local`, {
       method: 'POST',
-      body: JSON.stringify({ absPath }),
+      body: JSON.stringify({ absPath,term }),
     }),
 
   addMaterial: (

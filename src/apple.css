@@ -10141,7 +10141,7 @@ html:not([data-skin='terminal']) .studio-feed-inner .studio-ai-turn .studio-turn
 .invite-dismiss { position:fixed; inset:0; z-index:10020; }
 .invite-quick {
   position:absolute; width:min(272px,calc(100vw - 16px)); max-height:calc(100vh - 16px);
-  overflow:auto; padding:6px; background:var(--bg-elevated); background:rgb(from var(--bg-elevated) r g b); color:var(--text);
+  overflow:auto; padding:6px; background:var(--bg-elevated); background:rgb(from var(--bg-elevated) r g b / 1); color:var(--text);
   border:1px solid var(--border-strong); border-radius:14px; outline:none;
   box-shadow:0 12px 32px #0003;
 }
@@ -10150,6 +10150,12 @@ html:not([data-skin='terminal']) .studio-feed-inner .studio-ai-turn .studio-turn
   background:transparent; color:inherit; font:inherit; font-size:13px;
   border:0; border-radius:8px; padding:8px 10px; cursor:pointer;
 }
+.invite-quick .invite-section { padding:8px 10px 4px; color:var(--text-secondary); font-size:12px; font-weight:600; }
+.invite-quick .invite-divider { margin:6px 8px; border-top:1px solid var(--border-strong); }
+.invite-quick .invite-site { display:flex; align-items:center; }
+.invite-quick .invite-settings { width:32px; justify-content:center; padding:0; flex-shrink:0; }
+.invite-quick button span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.invite-quick button svg,.invite-quick button small { flex-shrink:0; }
 .invite-quick button:enabled:hover { background:var(--bg-hover); }
 .invite-quick button:disabled { cursor:default; }
 .invite-quick small { margin-left:auto; color:var(--text-secondary); font-size:12px; }
@@ -10221,3 +10227,16 @@ html:not([data-skin='terminal']) .studio-feed-inner:has(.reply-header) { gap:18p
 .desktop-send-check {flex-wrap:wrap;}
 .desktop-send-check span {min-width:min(210px,100%);}
 .desktop-send-check [role=alert]{flex-basis:100%;}
+
+.pool-desktops ul {margin:16px 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0 24px}
+.pool-desktops li {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 3px;border-top:1px solid var(--border);font-size:14px}
+.pool-desktops li small {display:block;color:var(--text-muted);margin-top:4px;font-size:12px}
+.pool-desktops li .health-pill {color:var(--text-muted);flex-shrink:0}
+
+.issue-list {display:grid;gap:7px;overflow-wrap:anywhere;min-width:0}
+.issue-list small {color:var(--text-secondary);font-size:12px}
+.issue-list details {padding:9px 1px;border-top:1px solid var(--border);font-size:13px;line-height:1.6}
+.issue-list summary {cursor:pointer;font-weight:550}
+.issue-list input {margin-top:8px;border:1px solid var(--border-strong);border-radius:8px;background:var(--bg-elevated);color:inherit;padding:7px;width:100%;box-sizing:border-box}
+.issue-actions {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.issue-record {white-space:nowrap}

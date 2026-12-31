@@ -53,3 +53,29 @@ test('distinguishes a stopped server from a failed probe and recovers', async t=
   ready=true;
   assert.equal((await readDesktopStatus(false)).editor,'closed');
 });
+
+test('desktop number does not override foreground or cross-desktop protection',()=>{
+  const state={desktop:'other',editor:'work',desktopNumber:2} as const;
+  assert.match(desktopBadge(state,true).label,/桌面2/);
+  assert.match(desktopBlock({...state,desktop:'current'},true),/移到另一桌面/);
+  assert.match(desktopBlock({...state,desktop:'current',editor:'foreground'},false),/后台/);
+  assert.match(desktopBlock({...state,editor:'draft'},false),/草稿/);
+});
+
+test('send restores only a verified remote minimized window and checks again', async t=>{
+  const {restoreForSend}=await import('../src/desktopCheck.js');
+  let calls=0;
+  const other={desktop:'other',editor:'minimized'} as const;
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+    assert.equal(url,'/api/doubao-desktop/restore');
+    calls++;
+    return Response.json({desktop:calls===1?'other':'current',editor:'work'});
+  });
+  for(const desktop of ['current','unknown'] as const)
+    assert.equal((await restoreForSend({...other,desktop},false)).editor,'minimized');
+  for(const editor of ['closed','draft','work'] as const)
+    assert.equal((await restoreForSend({...other,editor},false)).editor,editor);
+  assert.equal(calls,0);
+  assert.equal((await restoreForSend(other,false)).editor,'work');
+  assert.ok((await restoreForSend(other,false)).error);
+});
