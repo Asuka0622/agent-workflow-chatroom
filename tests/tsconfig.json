@@ -1,8 +1,0 @@
-{
-  "extends": "../tsconfig.server.json",
-  "compilerOptions": {
-    "noEmit": true, "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "rootDir": ".."
-  },
-  "include": ["./**/*.ts", "../server/**/*.ts", "../shared/**/*.ts"]
-}
