@@ -10,23 +10,29 @@ import {
   isWithinRoot,
 } from '../server/workspaceRoots.js';
 
-const OUTSIDE = ['C:\\Windows\\win.ini', '/etc/passwd', path.join(tmpRoot, '..', 'qa-outside')];
+const outsideName = `rinne-outside-${path.basename(tmpRoot)}`;
+const OUTSIDE = [
+  // Use the host's absolute path syntax and do not depend on real system files.
+  path.join(path.parse(process.cwd()).root, outsideName, 'outside.txt'),
+  `${process.cwd()}${path.sep}..${path.sep}${outsideName}${path.sep}outside.txt`,
+];
 
 describe('workspace paths are limited to authorized roots', () => {
   test('isWithinRoot only accepts the root itself and its children', () => {
-    const root = path.resolve('C:\\qa-root');
+    const root = path.join(tmpRoot, 'qa-root');
     assert.equal(isWithinRoot(root, root), true);
     assert.equal(isWithinRoot(root, path.join(root, 'src', 'a.ts')), true);
     assert.equal(isWithinRoot(root, path.join(root, '..', 'other')), false);
-    assert.equal(isWithinRoot(root, path.resolve('C:\\Windows\\win.ini')), false);
-    assert.equal(isWithinRoot(root, path.join(root, '..', '..', 'Windows')), false);
+    assert.equal(isWithinRoot(root, path.join(tmpRoot, 'qa-root-other', 'outside.txt')), false);
+    assert.equal(isWithinRoot(root, OUTSIDE[0]), false);
   });
 
   test('the app folder, the data folder and the bridge folder are authorized', () => {
     const roots = authorizedRoots();
     assert.ok(roots.includes(path.resolve(process.cwd())));
-    assert.ok(roots.includes(path.resolve(process.env.AGENT_WORKFLOW_DATA_DIR || 'data')));
-    assert.ok(roots.includes(path.resolve(agentHub.getBridgeRootDir())));
+    assert.ok(roots.includes(path.join(tmpRoot, 'data')));
+    assert.equal(agentHub.getBridgeRootDir(), path.join(tmpRoot, 'bridge'));
+    assert.ok(roots.includes(path.join(tmpRoot, 'bridge')));
   });
 
   test('paths outside every authorized root are refused', () => {

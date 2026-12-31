@@ -17,7 +17,9 @@ import { ComposerEnhance } from './components/ComposerEnhance';
 import { newHistory, editHistory, moveHistory, type HistoryAction } from './workflowHistory';
 import { RunProgress } from './components/RunProgress';
 import { replyPhase } from './replyPhase';
-import { ThinkingOrb } from './components/RunMotion';
+import { ThinkingOrb } from './components/ThinkingOrb';
+import { ReplyHeader } from './components/ReplyHeader';
+import { estimateInlineTokens, formatCompactTokens, formatTime } from './messageFormatting';
 import { changeAppearance } from './skins/changeAppearance';
 import './skins/appearance.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -87,7 +89,6 @@ import type {
   ProviderConfig,
   ProviderHealth,
   ThinkingLevel,
-  TokenUsage,
   WorkbenchConfig,
   WorkbenchSnapshot,
   WorkflowDefinition,
@@ -106,27 +107,20 @@ import { api, subscribeEventStream, subscribeAgents, subscribeAssistant, subscri
 import { isSameWorkflowCanvas, useWorkflowPreflight, type WorkflowPreflightScope } from './useWorkflowPreflight';
 import { ApprovalModal } from './components/ApprovalModal';
 import {CloudAssistant} from './components/CloudAssistant';
-import { InviteAgentModal } from './components/InviteAgentModal';
 import { MarkdownView } from './components/MarkdownView';
 import { MemberAvatar } from './components/MemberAvatar';
-import {
-  MemberProfileModal,
-  type EditableMember,
-  type MemberPresence,
-} from './components/MemberProfileModal';
-import { ProvidersModal } from './components/ProvidersModal';
+import type { EditableMember, MemberPresence } from './components/MemberProfileModal';
 import { ModelPickerModal } from './components/ModelPickerModal';
-import { GuideModal, type GuideTab } from './components/GuideModal';
+import type { GuideTab } from './components/GuideModal';
 import {
   TaskWorkspaceDrawer,
   type WorkspaceTab,
 } from './components/TaskWorkspaceDrawer';
+import type { WorkbenchModalTab, WorkbenchSaveResult } from './components/WorkbenchModal';
 import {
-  WorkbenchModal,
-  type WorkbenchModalTab,
-  type WorkbenchSaveResult,
-} from './components/WorkbenchModal';
-import { WorkflowTemplateCanvas, WorktreePanel } from './components/WorkflowTemplateCanvas';
+  GuideModal, InviteAgentModal, MemberProfileModal, ProvidersModal, WorkbenchModal, WorkflowTemplateCanvas,
+} from './components/DeferredPanels';
+import { WorktreePanel } from './components/WorktreePanel';
 import { CollabBar } from './components/CollabBar';
 import { hasMention, mentionPositions, mentionTokens, removeMention } from '../shared/mentions';
 import { WorkspacePane } from './components/WorkspacePane';
@@ -188,61 +182,6 @@ const QUICK_PROMPTS = [
   },
 ];
 
-function formatTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '';
-  }
-}
-
-function formatCompactTokens(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
-  return n.toLocaleString('en-US');
-}
-
-function estimateInlineTokens(text: string): number {
-  const s = (text || '').trim();
-  if (!s) return 0;
-  let cjk = 0;
-  let other = 0;
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x3000 && code <= 0x30ff) ||
-      (code >= 0xff00 && code <= 0xffef)
-    ) {
-      cjk++;
-    } else {
-      other++;
-    }
-  }
-  return Math.max(1, Math.ceil(cjk * 0.72 + other / 3.8));
-}
-
-function formatTokenTooltip(u: TokenUsage): string {
-  const mode =
-    u.source === 'api'
-      ? '官方 API 精确计数'
-      : u.source === 'cli'
-        ? 'Claude CLI 官方 JSON 精确计数'
-        : u.source === 'agent' && !u.estimated
-          ? '成员主动上报精确计数'
-          : '本地中英字符校准估算（外部桌面客户端未开放原始计数）';
-  const costLine =
-    typeof u.costUsd === 'number' && u.costUsd > 0
-      ? `\n本次计费：$${u.costUsd.toFixed(4)}`
-      : '';
-  return `本次消耗：${u.estimated ? '~' : ''}${u.totalTokens.toLocaleString('en-US')} tokens\n输入：${u.inputTokens.toLocaleString('en-US')} · 输出：${u.outputTokens.toLocaleString('en-US')}${costLine}\n来源：${mode}`;
-}
-
 const SKINS = [
   { id: 'graphite', label: '石墨' },
   { id: 'apple', label: 'Apple Sequoia' },
@@ -272,95 +211,6 @@ interface PaidGuard {
 interface WorkflowRunRequest extends WorkflowPreflightScope {
   text: string;
   attachments: ChatAttachment[];
-}
-
-function ReplyHeader({msg, children, quote, copied, onCopy, onArchive, onRerun, issue}: {
-  issue:React.ReactNode;
-  msg: ChatMessage;
-  children: React.ReactNode;
-  quote: React.ReactNode;
-  copied: boolean;
-  onCopy: () => void;
-  onArchive: () => void;
-  onRerun?: () => void;
-}) {
-  const {tr, tl} = useI18n();
-  const [panel, setPanel] = useState<'details' | 'actions' | null>(null);
-  const id = React.useId();
-  const infoButton = useRef<HTMLButtonElement>(null);
-  const moreButton = useRef<HTMLButtonElement>(null);
-  const usage = msg.usage && msg.usage.totalTokens > 0 ? msg.usage : null;
-  const copyLabel = copied ? tr('已复制','Copied') : tr('复制','Copy');
-  const failed = msg.status === 'error' && !msg.content.startsWith('已取消等待');
-  const hasLogs = !!(msg.logs.length || msg.commandPreview);
-  const infoLabel = tr('消息详情','Message details') + (hasLogs ? tr('与执行日志',' and execution log') : '');
-  const moreLabel = tr('更多消息操作','More message actions');
-  const time = formatTime(msg.createdAt);
-  return (
-    <div className="reply-header"
-      onBlur={e => {
-        if (panel === 'actions' && !e.currentTarget.contains(e.relatedTarget)) setPanel(null);
-      }}
-      onKeyDown={e => {
-        if (panel && e.key === 'Escape') {
-          e.stopPropagation();
-          (panel === 'details' ? infoButton : moreButton).current?.focus();
-          setPanel(null);
-        }
-      }}>
-      <div className="studio-ai-head">
-        {children}
-        <div className="reply-tools">
-          <button type="button" ref={infoButton} className="reply-info" title={infoLabel}
-            aria-label={time + ' · ' + infoLabel} aria-expanded={panel === 'details'} aria-controls={id}
-            onClick={() => setPanel(panel === 'details' ? null : 'details')}>
-            <time dateTime={msg.createdAt}>{time}</time>
-            {failed && hasLogs && <span>{tr('日志','Log')}</span>}
-            <ChevronDown size={13} />
-          </button>
-          {quote}
-          {!msg.retracted && <BookmarkButton id={msg.id} />}
-          {msg.content.trim() && <button type="button" className="reply-copy" title={copyLabel}
-            aria-label={copyLabel} onClick={onCopy}>
-            {copied ? <Check size={15} /> : <Copy size={14} />}
-          </button>}
-          {!msg.retracted && <button type="button" ref={moreButton} title={moreLabel}
-            aria-label={moreLabel} aria-expanded={panel === 'actions'} aria-controls={id}
-            onClick={() => setPanel(panel === 'actions' ? null : 'actions')}>
-            <MoreHorizontal size={16} />
-          </button>}
-        </div>
-      </div>
-      <div id={id} hidden={!panel} className="reply-drawer">
-        {panel === 'actions' && <div className="reply-extra">
-          {!failed && issue}
-          <button type="button" className="turn-action-btn"
-            title={tr('保存到全局资料库，供其他会话和模型参考','Share in the global knowledge base')}
-            onClick={() => { setPanel(null); moreButton.current?.focus(); onArchive(); }}>
-            <BookOpen size={13} />{tr('存为资料','Save to KB')}
-          </button>
-          {onRerun && <button type="button" className="turn-action-btn"
-            onClick={() => { setPanel(null); moreButton.current?.focus(); onRerun(); }}>
-            <RotateCcw size={13} />{tr('从此重跑','Rerun here')}
-          </button>}
-        </div>}
-        {panel === 'details' && <div className="reply-inspector">
-          <div className="reply-stats">
-            <span>{new Date(msg.createdAt).toLocaleString()}</span>
-            {msg.stageTitle && <span>{tl(msg.stageTitle)}</span>}
-            {!!msg.durationMs && <span>{tr('耗时 ', 'Duration ')}{(msg.durationMs / 1000).toFixed(1)} s</span>}
-          </div>
-          {usage ? <div className="reply-usage">{formatTokenTooltip(usage)}</div>
-            : msg.status === 'done' && !!msg.content.trim() && <div>
-              {tr('仅估算回复正文','Estimated reply only')} · ~{formatCompactTokens(estimateInlineTokens(msg.content))} tokens
-            </div>}
-          {hasLogs && <strong><Terminal size={13} /> {tr('执行日志','Execution log')} · {msg.logs.length}</strong>}
-          {msg.commandPreview && <div className="cmd-preview">{msg.commandPreview}</div>}
-          {!!msg.logs.length && <div className="log-box" tabIndex={0}>{msg.logs.join('\n')}</div>}
-        </div>}
-      </div>
-    </div>
-  );
 }
 
 export const App: React.FC = () => {

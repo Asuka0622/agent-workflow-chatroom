@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { InvalidRunSnapshot, readRunSnapshot, writeRunSnapshot } from './runSnapshot.js';
 import { assertSafeFileName } from './fileNames.js';
 import { DEFAULT_PROVIDERS } from '../shared/defaultProviders.js';
 import { DEFAULT_WORKBENCH } from '../shared/defaultWorkbench.js';
@@ -20,6 +21,14 @@ import type {
   WorkflowRun,
 } from '../shared/types.js';
 import { estimateTextTokens } from './tokenEstimator.js';
+import {
+  ProtectedProviderStorage,
+  ProviderStorageError,
+  readPlainProviders,
+  writePlainProviders,
+  type ProviderEncryption,
+  type ProviderUpdate,
+} from './providerStorage.js';
 
 /** The app's data folder (for files other modules keep next to the data, e.g. generated MCP configs). */
 export function dataDirPath(): string {
@@ -353,56 +362,79 @@ function ensureDirs(): void {
   fs.mkdirSync(getPaths().runsDir, { recursive: true });
 }
 
-export function loadProviders(): ProviderConfig[] {
-  ensureDirs();
-  const { providersFile } = getPaths();
-  if (!fs.existsSync(providersFile)) {
-    saveProviders(DEFAULT_PROVIDERS);
-    return structuredClone(DEFAULT_PROVIDERS).map((p) => ({ ...p, shortName: providerMemberName(p) }));
-  }
-  try {
-    const raw = fs.readFileSync(providersFile, 'utf8');
-    const parsed = JSON.parse(raw) as ProviderConfig[];
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      let migrated = false;
-      const agyDefault = DEFAULT_PROVIDERS.find((p) => p.id === 'gemini');
-      const next = parsed.map((p) => {
-        if (
-          agyDefault &&
-          p.id === 'gemini' &&
-          (!p.connectionType || p.connectionType === 'cli') &&
-          p.command === 'gemini' &&
-          (p.installCmd || '').includes('@google/gemini-cli')
-        ) {
-          migrated = true;
-          return {
-            ...p,
-            name: agyDefault.name,
-            subscriptionHint: agyDefault.subscriptionHint,
-            command: agyDefault.command,
-            args: [...agyDefault.args],
-            modelFlag: agyDefault.modelFlag,
-            installCmd: agyDefault.installCmd,
-            loginCmd: agyDefault.loginCmd,
-            docsHint: agyDefault.docsHint,
-          };
-        }
-        return p;
-      });
-      if (migrated) {
-        saveProviders(next);
-      }
-      return next.map((p) => ({ ...p, shortName: providerMemberName(p) }));
-    }
-  } catch {
-    // Fallback to defaults if corrupted
-  }
-  return structuredClone(DEFAULT_PROVIDERS).map((p) => ({ ...p, shortName: providerMemberName(p) }));
+let protectedProviderStorage: ProtectedProviderStorage | undefined;
+
+/** Called in Electron's Windows main process after app readiness and before HTTP startup. */
+export async function initializeProtectedProviders(dataDir: string, cipher: ProviderEncryption): Promise<void> {
+  const file = path.resolve(dataDir, 'providers.json');
+  if (protectedProviderStorage) throw new ProviderStorageError('Windows 模型安全存储已初始化。');
+  protectedProviderStorage = await ProtectedProviderStorage.open(file, DEFAULT_PROVIDERS, cipher);
 }
 
+function providerStorageFor(file: string): ProtectedProviderStorage | undefined {
+  if (protectedProviderStorage && protectedProviderStorage.file !== file) {
+    throw new ProviderStorageError('模型配置目录与已初始化的 Windows 安全存储不一致，请重启桌面版。');
+  }
+  return protectedProviderStorage;
+}
+
+function migrateProviderCommands(list: ProviderConfig[]): ProviderConfig[] {
+  const agy = DEFAULT_PROVIDERS.find((p) => p.id === 'gemini');
+  const needsMigration = (p: ProviderConfig) =>
+    p.id === 'gemini' && (!p.connectionType || p.connectionType === 'cli') &&
+    p.command === 'gemini' && (p.installCmd || '').includes('@google/gemini-cli');
+  if (!agy || !list.some(needsMigration)) return list;
+  return list.map(p => needsMigration(p) ? {
+    ...p,
+    name: agy.name,
+    subscriptionHint: agy.subscriptionHint,
+    command: agy.command,
+    args: [...agy.args],
+    modelFlag: agy.modelFlag,
+    installCmd: agy.installCmd,
+    loginCmd: agy.loginCmd,
+    docsHint: agy.docsHint,
+  } : p);
+}
+
+function normalizeProviders(providers: ProviderConfig[]): ProviderConfig[] {
+  return migrateProviderCommands(providers).map(p => ({ ...p, shortName: providerMemberName(p) }));
+}
+
+export function loadProviders(): ProviderConfig[] {
+  ensureDirs();
+  const file = getPaths().providersFile;
+  const secure = providerStorageFor(file);
+  if (secure) return normalizeProviders(secure.read());
+  const { providers, raw } = readPlainProviders(file);
+  const migrated = migrateProviderCommands(providers ?? structuredClone(DEFAULT_PROVIDERS));
+  if (migrated !== providers) writePlainProviders(file, migrated, raw);
+  return normalizeProviders(migrated);
+}
+
+/** Standalone/fixture writer. The desktop server must await updateProviders for encrypted persistence. */
 export function saveProviders(providers: ProviderConfig[]): void {
   ensureDirs();
-  fs.writeFileSync(getPaths().providersFile, JSON.stringify(providers, null, 2), 'utf8');
+  const file = getPaths().providersFile;
+  if (providerStorageFor(file)) throw new ProviderStorageError('Windows 模型安全存储需要等待配置更新完成。');
+  const { raw } = readPlainProviders(file);
+  writePlainProviders(file, providers, raw);
+}
+
+/** Make read/modify/commit one serialized operation in the encrypted profile. */
+export async function updateProviders<T>(update: ProviderUpdate<T>): Promise<{ providers: ProviderConfig[]; value: T }> {
+  ensureDirs();
+  const file = getPaths().providersFile;
+  const secure = providerStorageFor(file);
+  const apply = (current: ProviderConfig[]) => {
+    const { providers, value } = update(normalizeProviders(current));
+    return { providers: normalizeProviders(providers), value };
+  };
+  if (secure) return secure.update(apply);
+  const { providers: existing, raw } = readPlainProviders(file);
+  const committed = apply(existing ?? structuredClone(DEFAULT_PROVIDERS));
+  writePlainProviders(file, committed.providers, raw);
+  return committed;
 }
 
 export function loadWorkflow(): WorkflowDefinition {
@@ -455,11 +487,7 @@ export function saveRun(run: WorkflowRun): void {
   ensureDirs();
   const dir = getRunDir(run.id);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, 'run.json'),
-    JSON.stringify(run, null, 2),
-    'utf8',
-  );
+  writeRunSnapshot(dir, run);
 }
 
 export function saveArtifact(
@@ -500,13 +528,7 @@ export function saveUploadedFile(
 export function loadRun(runId: string): WorkflowRun | null {
   if (!isSafeRunId(runId)) return null;
   ensureDirs();
-  const filePath = path.join(getRunDir(runId), 'run.json');
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as WorkflowRun;
-  } catch {
-    return null;
-  }
+  return readRunSnapshot(getRunDir(runId), runId);
 }
 
 export function listRuns(): WorkflowRun[] {
@@ -517,8 +539,14 @@ export function listRuns(): WorkflowRun[] {
   const runs: WorkflowRun[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const run = loadRun(entry.name);
-    if (run) runs.push(run);
+    try {
+      const run = loadRun(entry.name);
+      if (run) runs.push(run);
+    } catch (err) {
+      if (!(err instanceof InvalidRunSnapshot)) throw err;
+      // One damaged room must not prevent access to healthy ones. Direct GET returns 409.
+      console.warn('[rinne]', err.message);
+    }
   }
   runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return runs;

@@ -1,159 +1,127 @@
 #!/usr/bin/env node
-/**
- * Fast 1-click local setup & launcher:
- * 1. Checks Node.js >= 20
- * 2. Auto-races npmjs.org vs npmmirror.com (1.5s probe) to pick the fastest registry automatically
- * 3. Installs dependencies with --no-audit --no-fund --prefer-offline (only if node_modules missing or --install passed)
- * 4. Runs parallel build (only if dist/ or dist-server/ missing or --build passed)
- * 5. Starts local server and opens browser once localhost is actually accepting connections (unless --no-start)
- */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  checkNode, currentBuild, isWin, lockedDependenciesStatus, readPort, rootDir, runNpm,
+  serviceStatus, sourceFingerprint, workingTreeInfo,
+} from './launcher-utils.mjs';
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
-const forceInstall = args.has('--install');
-const forceBuild = args.has('--build');
-const noStart = args.has('--no-start');
-const noBrowser = args.has('--no-browser');
-const isWin = process.platform === 'win32';
-const port = Number(process.env.PORT || 4310);
-const url = `http://127.0.0.1:${port}`;
+const flags = new Set(['--install', '--build', '--no-start', '--no-browser', '--cn', '--mirror', '--status', '--version', '--help', '-h']);
 
-const nodeMajor = Number(process.versions.node.split('.')[0]);
-if (nodeMajor < 20) {
-  console.error(`[setup] 需要 Node.js >= 20（当前 v${process.versions.node}），请先升级 Node.js：https://nodejs.org/`);
-  process.exit(1);
+function openBrowser(url) {
+  const [program, argv] = isWin ? ['cmd.exe', ['/d', '/s', '/c', 'start', '', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  const browser = spawn(program, argv, { stdio: 'ignore', detached: true, windowsHide: true });
+  browser.once('error', () => console.warn(`[setup] 无法打开浏览器，请手动访问 ${url}`));
+  browser.unref();
 }
 
-async function probeUrl(target, timeoutMs = 1600) {
-  const t0 = Date.now();
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(target, { method: 'HEAD', signal: ac.signal });
-    clearTimeout(timer);
-    if (res.ok || res.status < 500) return Date.now() - t0;
-    return Infinity;
-  } catch {
-    clearTimeout(timer);
-    return Infinity;
+async function main() {
+  const unknown = [...args].find(arg => !flags.has(arg));
+  if (unknown) throw new Error(`未知参数：${unknown}。用 --help 查看支持的参数。`);
+  if (args.has('--help') || args.has('-h')) {
+    console.log('npm run start:fast -- [--status | --version | --no-start | --no-browser | --install | --build | --cn]\n'
+      + '--status 只检查环境；--install 按锁文件重装；--build 重新构建；--cn 显式使用 npm 镜像。');
+    return;
   }
-}
-
-async function pickFastestRegistry() {
-  if (process.env.npm_config_registry) return process.env.npm_config_registry;
-  if (args.has('--cn') || args.has('--mirror')) return 'https://registry.npmmirror.com';
-  const [officialMs, mirrorMs] = await Promise.all([
-    probeUrl('https://registry.npmjs.org/-/ping'),
-    probeUrl('https://registry.npmmirror.com/-/ping'),
-  ]);
-  if (mirrorMs < officialMs && mirrorMs < 1500) {
-    console.log(`[setup] 检测到镜像源更快（npmmirror ${mirrorMs}ms vs npmjs ${officialMs === Infinity ? '超时' : `${officialMs}ms`}），自动使用国内加速源`);
-    return 'https://registry.npmmirror.com';
+  const { version, revision } = workingTreeInfo();
+  const identity = `RINNE RELAY ${version}${revision ? ` (Git ${revision})` : ''}`;
+  if (args.has('--version')) { console.log(identity); return; }
+  checkNode();
+  const noStart = args.has('--no-start');
+  const noBrowser = args.has('--no-browser');
+  const port = readPort(process.env.PORT);
+  const url = `http://127.0.0.1:${port}`;
+  const dataDir = path.resolve(rootDir, process.env.AGENT_WORKFLOW_DATA_DIR || 'data');
+  const installed = lockedDependenciesStatus();
+  const fresh = currentBuild(sourceFingerprint());
+  const needsInstall = args.has('--install') || !installed;
+  const needsBuild = args.has('--build') || !fresh || needsInstall;
+  console.log(`[setup] ${identity} · Node.js ${process.version} · ${process.platform}/${process.arch}`);
+  if (args.has('--status')) {
+    console.log(`[setup] 锁定依赖：${installed ? '已安装' : '缺失或过期'}；构建：${fresh ? '与当前来源一致' : '缺失或过期'}；监听：${url}`);
+    return;
   }
-  console.log(`[setup] 使用官方源 registry.npmjs.org（${officialMs === Infinity ? '默认' : `${officialMs}ms`}）`);
-  return 'https://registry.npmjs.org';
-}
 
-function runNpm(npmArgs, extraEnv = {}) {
-  return new Promise((resolve, reject) => {
-    const cmd = isWin ? 'cmd.exe' : 'npm';
-    const finalArgs = isWin ? ['/d', '/s', '/c', `npm ${npmArgs.join(' ')}`] : npmArgs;
-    const child = spawn(cmd, finalArgs, {
-      cwd: rootDir,
-      stdio: 'inherit',
-      env: { ...process.env, ...extraEnv },
-    });
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`npm ${npmArgs[0]} exited with code ${code}`));
-    });
-  });
-}
-
-function isServerListening() {
-  return new Promise((resolve) => {
-    const req = http.get(`${url}/api/workflow`, { timeout: 800 }, (res) => {
-      res.resume();
-      resolve(res.statusCode && res.statusCode < 500);
-    });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
-  });
-}
-
-function openBrowser(targetUrl) {
-  if (isWin) {
-    spawn('cmd.exe', ['/d', '/s', '/c', 'start', '', targetUrl], { stdio: 'ignore', detached: true }).unref();
-  } else if (process.platform === 'darwin') {
-    spawn('open', [targetUrl], { stdio: 'ignore', detached: true }).unref();
-  } else {
-    spawn('xdg-open', [targetUrl], { stdio: 'ignore', detached: true }).unref();
+  const listener = await serviceStatus(port, rootDir, dataDir);
+  if (!noStart && listener === 'other') {
+    throw new Error(`${url} 已被其他服务或另一个工作区占用。停止该服务或设置不同的 PORT。`);
   }
-}
-
-const tTotal = Date.now();
-
-// 1. Install dependencies only when missing or forced
-const hasNodeModules = fs.existsSync(path.join(rootDir, 'node_modules', 'express'))
-  && fs.existsSync(path.join(rootDir, 'node_modules', 'vite'));
-
-if (forceInstall || !hasNodeModules) {
-  const registry = await pickFastestRegistry();
-  const hasLock = fs.existsSync(path.join(rootDir, 'package-lock.json'));
-  const installCmd = hasLock && !forceInstall ? 'ci' : 'install';
-  console.log(`[setup] 正在安装依赖（npm ${installCmd} --no-audit --no-fund）...`);
-  const tInst = Date.now();
-  await runNpm([installCmd, '--no-audit', '--no-fund', '--prefer-offline', `--registry=${registry}`]);
-  console.log(`[setup] 依赖安装完成（${((Date.now() - tInst) / 1000).toFixed(1)}s）`);
-}
-
-// 2. Build only when artifacts are missing or forced
-const hasDist = fs.existsSync(path.join(rootDir, 'dist', 'index.html'))
-  && fs.existsSync(path.join(rootDir, 'dist-server', 'server', 'index.js'));
-
-if (forceBuild || !hasDist) {
-  console.log('[setup] 正在并行构建前后端...');
-  await runNpm(['run', 'build']);
-}
-
-if (noStart) {
-  console.log(`[setup] 本地部署准备完成（总耗时 ${((Date.now() - tTotal) / 1000).toFixed(1)}s），运行 npm start 即可启动。`);
-  process.exit(0);
-}
-
-// 3. If already running, just open browser
-if (await isServerListening()) {
-  console.log(`[setup] 检测到本地服务已在运行：${url}`);
-  if (!noBrowser) openBrowser(url);
-  process.exit(0);
-}
-
-// 4. Start server and wait until ready before opening browser
-console.log(`[setup] 正在启动本地服务（${url}）...`);
-const server = spawn(process.execPath, [path.join(rootDir, 'dist-server', 'server', 'index.js')], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  env: process.env,
-});
-
-server.on('exit', (code) => process.exit(code ?? 0));
-
-if (!noBrowser) {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (await isServerListening()) {
-      openBrowser(url);
-      break;
+  if (listener === 'matching') {
+    if (needsBuild) throw new Error(`${url} 正在运行当前工作区。请先停止它，再重装依赖或构建。`);
+    if (!noStart) {
+      console.log(`[setup] 当前工作区已启动：${url}`);
+      if (!noBrowser) openBrowser(url);
+      return;
     }
-    await new Promise((r) => setTimeout(r, 300));
   }
+  if (needsInstall) {
+    const modules = path.join(rootDir, 'node_modules');
+    if (fs.existsSync(modules) && fs.lstatSync(modules).isSymbolicLink()) {
+      throw new Error('node_modules 指向共享目录，未覆盖它。请先更新依赖或在独立检出中安装。');
+    }
+    const env = { ...process.env };
+    if ((args.has('--cn') || args.has('--mirror')) && !env.npm_config_registry && !env.NPM_CONFIG_REGISTRY) {
+      env.npm_config_registry = 'https://registry.npmmirror.com';
+    }
+    console.log('[setup] 正在按 package-lock.json 安装依赖（npm ci）…');
+    await runNpm(['ci', '--include=dev', '--no-audit', '--no-fund', '--prefer-offline'], { env });
+  }
+  if (needsBuild) {
+    console.log('[setup] 正在构建前后端…');
+    await runNpm(['run', 'build']);
+  }
+  if (noStart) {
+    console.log('[setup] 已准备就绪，运行 npm run start:fast 或 npm start 即可启动。');
+    return;
+  }
+
+  console.log(`[setup] 正在启动：${url}`);
+  const server = spawn(process.execPath, [path.join(rootDir, 'dist-server/server/index.js')], {
+    cwd: rootDir, stdio: 'inherit', env: { ...process.env, AGENT_WORKFLOW_DATA_DIR: dataDir },
+  });
+  const forwardSignal = (signal) => {
+    if (server.exitCode === null && server.signalCode === null) server.kill(signal);
+  };
+  const signals = ['SIGINT', 'SIGTERM'];
+  for (const signal of signals) process.once(signal, forwardSignal);
+  const finished = new Promise(resolve => {
+    server.once('error', error => resolve({ error }));
+    server.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  const startup = (async () => {
+    const until = Date.now() + 20_000;
+    while (Date.now() < until) {
+      const state = await serviceStatus(port, rootDir, dataDir, 500);
+      if (state === 'matching') return { ready: true };
+      if (server.exitCode !== null || server.signalCode !== null) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return { ready: false };
+  })();
+  try {
+    const outcome = await Promise.race([startup, finished]);
+    if (!outcome.ready) {
+      if (outcome.error) throw outcome.error;
+      if (outcome.signal) { process.exitCode = outcome.signal === 'SIGINT' ? 130 : 143; return; }
+      if (server.exitCode === null && server.signalCode === null) server.kill();
+      throw new Error(`无法在 ${url}/api/health 确认当前工作区已启动。请检查上方日志、端口与数据目录。`);
+    }
+    console.log(`[setup] 当前工作区已通过启动检查：${url}`);
+    if (!noBrowser) openBrowser(url);
+    const exit = await finished;
+    if (exit.error) throw exit.error;
+    process.exitCode = exit.code ?? (exit.signal === 'SIGINT' ? 130 : 143);
+  } finally {
+    for (const signal of signals) process.removeListener(signal, forwardSignal);
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(`[setup] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
 }

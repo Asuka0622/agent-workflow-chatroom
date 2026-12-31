@@ -1,79 +1,53 @@
 #!/usr/bin/env node
-/**
- * On-demand Electron desktop packager.
- * Keeps `electron-builder` (~200 packages / ~55MB) out of default `npm install`
- * so web/local users deploy fast, while desktop packaging still works in 1 command
- * with automatic Electron mirror selection when GitHub Releases is slow.
- */
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { checkNode, lockedDependenciesStatus, readJson, rootDir, run, runNpm } from './launcher-utils.mjs';
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const mode = process.argv[2] || 'dir'; // 'dir' | 'portable' | 'dev'
-const isWin = process.platform === 'win32';
-const EB_VERSION = '26.18.0';
+const [mode = 'dir', ...options] = process.argv.slice(2);
+const builderVersion = '26.18.0';
+const model = path.join(rootDir, 'public/models/prompt-qwen/model.gguf');
+const env = { ...process.env };
 
-async function probeUrl(target, timeoutMs = 1800) {
-  const t0 = Date.now();
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(target, { method: 'HEAD', signal: ac.signal });
-    clearTimeout(timer);
-    return res.status < 500 ? Date.now() - t0 : Infinity;
-  } catch {
-    clearTimeout(timer);
-    return Infinity;
+try {
+  if (!['dev', 'dir', 'portable'].includes(mode) || options.some(arg => arg !== '--with-model')) {
+    throw new Error('用法：node scripts/desktop-pack.mjs dev|dir|portable [--with-model]');
   }
-}
-
-async function resolveElectronMirrorEnv() {
-  const env = { ...process.env };
-  if (env.ELECTRON_MIRROR) return env;
-  const [ghMs, cnMs] = await Promise.all([
-    probeUrl('https://github.com/electron/electron/releases'),
-    probeUrl('https://npmmirror.com/mirrors/electron/'),
-  ]);
-  if (cnMs < ghMs && cnMs < 1800) {
-    console.log(`[desktop] 检测到国内镜像更快（npmmirror ${cnMs}ms vs GitHub ${ghMs === Infinity ? '超时' : `${ghMs}ms`}），自动启用 Electron 镜像加速`);
-    env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
-    env.ELECTRON_BUILDER_BINARIES_MIRROR = 'https://npmmirror.com/mirrors/electron-builder-binaries/';
+  checkNode();
+  if (mode !== 'dev' && (process.platform !== 'win32' || process.arch !== 'x64')) {
+    throw new Error('Windows 桌面包必须在 Windows x64、x64 Node.js 环境中构建；源码网页版请运行 npm run start:fast。');
   }
-  return env;
-}
+  if (!lockedDependenciesStatus()) throw new Error('锁定依赖未安装或过期，请先运行 npm ci。');
 
-function runCmd(cmdStr, env) {
-  return new Promise((resolve, reject) => {
-    const child = isWin
-      ? spawn('cmd.exe', ['/d', '/s', '/c', cmdStr], { cwd: rootDir, stdio: 'inherit', env })
-      : spawn('sh', ['-c', cmdStr], { cwd: rootDir, stdio: 'inherit', env });
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Command failed (${code}): ${cmdStr}`));
-    });
-  });
-}
-
-const env = await resolveElectronMirrorEnv();
-
-// The desktop distribution includes the offline model as a Vite public asset.
-if (mode !== 'dev') await runCmd('node scripts/setup-prompt-model.mjs', env);
-// 1. Always build server + frontend first (parallel)
-await runCmd('node scripts/build.mjs', env);
-
-if (mode === 'dev') {
-  const electronBin = path.join(rootDir, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron');
-  if (!fs.existsSync(electronBin)) {
-    console.log('[desktop] 首次运行桌面开发模式，正在下载 Electron 二进制...');
-    await runCmd('node node_modules/electron/install.js', env);
+  if (options.includes('--with-model')) {
+    await run(process.execPath, ['scripts/setup-prompt-model.mjs'], { env });
+  } else if (mode !== 'dev' && fs.existsSync(model)) {
+    // Vite copies public assets verbatim, so a previously downloaded model is included.
+    // Validate that file before redistributing it, without downloading anything by default.
+    await run(process.execPath, ['scripts/setup-prompt-model.mjs', '--verify-only'], { env });
   }
-  await runCmd('npx electron .', env);
-  process.exit(0);
-}
+  await run(process.execPath, ['scripts/build.mjs'], { env });
 
-const ebArgs = mode === 'portable' ? '--win portable' : '--win --dir';
-console.log(`[desktop] 正在使用 electron-builder@${EB_VERSION} 打包（${mode}）...`);
-await runCmd(`npx --yes electron-builder@${EB_VERSION} ${ebArgs}`, env);
+  if (mode === 'dev') {
+    const electronCli = path.join(rootDir, 'node_modules/electron/cli.js');
+    console.log('[desktop] 启动本地 Electron；若未缓存运行时，本次会下载。');
+    await run(process.execPath, [electronCli, '.'], { env });
+  } else {
+    const bridge = path.join(rootDir, 'bin/DoubaoRelay.exe');
+    if (!fs.existsSync(bridge)) throw new Error('Windows 桌面适配器未生成，请检查 .NET Framework 编译器。');
+    const pkg = readJson(path.join(rootDir, 'package.json'));
+    const artifact = mode === 'portable'
+      ? path.join(rootDir, 'release', pkg.build.portable.artifactName)
+      : path.join(rootDir, 'release', 'win-unpacked', `${pkg.build.productName}.exe`);
+    const before = fs.existsSync(artifact) ? fs.statSync(artifact) : null;
+    console.log(`[desktop] ${pkg.version} · electron-builder@${builderVersion} · Windows x64 · ${mode} · 本地模型 ${fs.existsSync(model) ? '包含' : '未包含'}`);
+    await runNpm(['exec', '--yes', `--package=electron-builder@${builderVersion}`, '--', 'electron-builder', '--win', ...(mode === 'portable' ? ['portable'] : ['--dir']), '--x64', '--publish', 'never'], { env });
+    const after = fs.statSync(artifact, { throwIfNoEntry: false });
+    if (!after?.isFile() || after.size === 0 || (before && after.mtimeMs === before.mtimeMs && after.size === before.size)) {
+      throw new Error('未检测到本次构建生成的桌面产物，未将旧版视为成功。');
+    }
+    console.log(`[desktop] 产物：${path.relative(rootDir, artifact)}（${(after.size / 1024 ** 2).toFixed(1)} MiB）`);
+  }
+} catch (error) {
+  console.error(`[desktop] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

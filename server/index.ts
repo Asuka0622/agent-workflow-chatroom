@@ -109,7 +109,7 @@ import {
   loadWorkflowTemplates,
   resetMemberUsage,
   resetWorkflow,
-  saveProviders,
+  updateProviders,
   saveUploadedFile,
   saveWorkbench,
   saveWorkflow,
@@ -1508,7 +1508,12 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   // ===== Providers =====
   app.get('/api/providers', (_req, res) => {
-    res.json({ providers: maskProviders(loadProviders()) });
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json({ providers: maskProviders(loadProviders()) });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.get('/api/providers/:source/models', async (req, res) => {
@@ -1543,31 +1548,44 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
         return;
       }
       const catalog = await readModelCatalog(source);
-      const existing = loadProviders();
-      const current = resolveModelSource(existing, req.params.source);
-      if (!current || current.base.command !== source.base.command ||
-          current.base.modelFlag !== source.base.modelFlag ||
-          current.base.apiBaseUrl !== source.base.apiBaseUrl || current.base.apiKey !== source.base.apiKey ||
-          current.base.connectionType !== source.base.connectionType) {
-        throw new Error('模型连接已更改，请刷新列表后重试。');
-      }
-      if (catalog.command) current.base.command = catalog.command;
-      const result = addModelMembers(existing, current, catalog.entries, modelIds, catalog.allowManual);
-      saveProviders(result.providers);
-      res.json({ memberIds: result.memberIds, providers: maskProviders(loadProviders()) });
+      const committed = await updateProviders(existing => {
+        const current = resolveModelSource(existing, req.params.source);
+        if (!current || current.base.command !== source.base.command ||
+            current.base.modelFlag !== source.base.modelFlag ||
+            current.base.apiBaseUrl !== source.base.apiBaseUrl || current.base.apiKey !== source.base.apiKey ||
+            current.base.connectionType !== source.base.connectionType) {
+          throw new Error('模型连接已更改，请刷新列表后重试。');
+        }
+        if (catalog.command) current.base.command = catalog.command;
+        const result = addModelMembers(existing, current, catalog.entries, modelIds, catalog.allowManual);
+        return { providers: result.providers, value: result.memberIds };
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ memberIds: committed.value, providers: maskProviders(committed.providers) });
     } catch (err) {
       res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
   });
 
-  app.put('/api/providers', (req, res) => {
-    const { providers } = req.body as { providers?: ProviderConfig[] };
-    if (!Array.isArray(providers) || providers.length === 0) {
-      res.status(400).json({ error: 'providers 必须为非空数组' });
+  app.put('/api/providers', async (req, res) => {
+    const { providers } = (req.body || {}) as { providers?: ProviderConfig[] };
+    if (!Array.isArray(providers) || !providers.length || providers.some(p =>
+      !p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id.trim() ||
+      (p.apiKey !== undefined && typeof p.apiKey !== 'string')
+    )) {
+      res.status(400).json({ error: 'providers 必须包含有效的模型配置' });
       return;
     }
-    saveProviders(keepStoredApiKeys(providers, loadProviders()));
-    res.json({ providers: maskProviders(loadProviders()) });
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const committed = await updateProviders(existing => ({
+        providers: keepStoredApiKeys(providers, existing),
+        value: undefined,
+      }));
+      res.json({ providers: maskProviders(committed.providers) });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
+    }
   });
 
   app.get('/api/providers/workbuddy/limits',async(req,res)=>{
@@ -1578,35 +1596,38 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.patch('/api/providers/:id', async (req, res) => {
     const patch = (req.body || {}) as Partial<ProviderConfig>;
-    const checking=patch.thinkingLevel!==undefined||patch.codeBuddyContext!==undefined;
-    const prior=checking?loadProviders().find(p=>p.id===req.params.id):undefined;
-    let limits;
-    if(prior?.command==='workbuddy-bundled'){
-      try{limits=await codeBuddyLimits()}
-      catch(err){res.status(503).json({error:publicErrorMessage(err)});return}
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (patch.apiKey !== undefined && typeof patch.apiKey !== 'string') {
+        throw new HttpError('API Key 必须为字符串。');
+      }
+      const checking = patch.thinkingLevel !== undefined || patch.codeBuddyContext !== undefined;
+      const prior = checking ? loadProviders().find(p => p.id === req.params.id) : undefined;
+      let limits: Awaited<ReturnType<typeof codeBuddyLimits>> | undefined;
+      if (prior?.command === 'workbuddy-bundled') {
+        try { limits = await codeBuddyLimits(); }
+        catch (err) { throw new HttpError(publicErrorMessage(err), 503); }
+      }
+      const committed = await updateProviders(list => {
+        const idx = list.findIndex(p => p.id === req.params.id);
+        if (idx < 0) throw new HttpError('未找到对应模型', 404);
+        const next = keepStoredApiKey({ ...list[idx], ...patch, id: list[idx].id }, list[idx]);
+        if (checking && next.command === 'workbuddy-bundled') {
+          validateCodeBuddy(next, limits?.[next.model || 'auto']);
+        }
+        if (patch.avatar !== undefined) next.avatar = patch.avatar.trim() || undefined;
+        if (patch.shortName !== undefined && patch.shortName.trim()) {
+          next.shortName = patch.shortName.trim().slice(0, 48);
+          next.displayNameOverride = next.shortName;
+        }
+        list[idx] = next;
+        return { providers: list, value: idx };
+      });
+      const providers = maskProviders(committed.providers);
+      res.json({ provider: providers[committed.value], providers });
+    } catch (err) {
+      res.status(statusOf(err)).json({ error: publicErrorMessage(err) });
     }
-    const list = loadProviders();
-    const idx = list.findIndex((p) => p.id === req.params.id);
-    if (idx < 0) {
-      res.status(404).json({ error: '未找到对应模型' });
-      return;
-    }
-    const next: ProviderConfig = keepStoredApiKey({ ...list[idx], ...patch, id: list[idx].id }, list[idx]);
-    if(checking&&next.command==='workbuddy-bundled'){
-      try{validateCodeBuddy(next,limits?.[next.model||'auto'])}
-      catch(err){res.status(400).json({error:publicErrorMessage(err)});return}
-    }
-    if (patch.avatar !== undefined) {
-      next.avatar = patch.avatar.trim() || undefined;
-    }
-    if (patch.shortName !== undefined && patch.shortName.trim()) {
-      next.shortName = patch.shortName.trim().slice(0, 48);
-      next.displayNameOverride = next.shortName;
-    }
-    list[idx] = next;
-    saveProviders(list);
-    const providers = loadProviders();
-    res.json({ provider: maskProviders([providers[idx]])[0], providers: maskProviders(providers) });
   });
 
   app.post('/api/providers/check', async (req, res) => {

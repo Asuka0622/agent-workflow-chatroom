@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { StartedServer } from '../server/index.js';
 import { startServer } from '../server/index.js';
+import { initializeProtectedProviders } from '../server/store.js';
 import { setupSharedBrowser } from './browserView.js';
 import { setupDesktopOverlay } from './desktopOverlay.js';
 import { setupSkydiveVoiceBar } from './skydiveVoiceBar.js';
@@ -24,6 +25,25 @@ async function bootBackend(): Promise<StartedServer> {
     : path.join(appRoot, 'data');
 
   fs.mkdirSync(resolvedDataDir, { recursive: true });
+
+  // Do not use Electron's potentially weaker Linux fallback as if it were OS-backed.
+  // On Windows, the asynchronous safeStorage provider is backed by DPAPI.
+  if (process.platform === 'win32') {
+    if (!await safeStorage.isAsyncEncryptionAvailable().catch(() => false)) {
+      throw new Error('Windows 安全存储不可用，原模型配置未修改。请使用原 Windows 用户账户重试。');
+    }
+    await initializeProtectedProviders(resolvedDataDir, {
+      encrypt: (plaintext) => safeStorage.encryptStringAsync(plaintext),
+      decrypt: async (ciphertext) => {
+        const result = await safeStorage.decryptStringAsync(ciphertext);
+        if (result.shouldReEncrypt) {
+          const refreshed = await safeStorage.decryptStringAsync(ciphertext);
+          return { plaintext: refreshed.result, rotate: true };
+        }
+        return { plaintext: result.result };
+      },
+    });
+  }
 
   // Try 4310 first; if occupied by another local process, bind an ephemeral free port on 127.0.0.1
   try {

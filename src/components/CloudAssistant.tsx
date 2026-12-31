@@ -4,18 +4,19 @@ import {directDesktopOnly} from '../../shared/relayMember';
 
 type Job={id:string;member:{name:string;canEdit?:boolean};text:string;status:string;result?:string;error?:string};
 type State={session?:string;name?:string;auto?:boolean;other?:boolean;expires?:number;lastSeen?:number;starting?:boolean;jobs?:Job[]};
-const labels:Record<string,string>={pending:'待授权',running:'执行中',review:'待确认回传',done:'可供助理读取',denied:'已拒绝',failed:'执行失败'};
+const labels:Record<string,string>={pending:'待授权',running:'执行中',review:'待确认回传',done:'可供助理读取',denied:'已拒绝',failed:'无法回传',unknown:'状态未确认 · 已暂停新派单'};
 export function CloudAssistant({room,members,open,setOpen}:{room:string;members:{id:string;name:string}[];open:boolean;setOpen:(v:boolean)=>void}){
   const [state,set]=useState<State>({});
   const [name,setName]=useState('Muse'),[auto,setAuto]=useState(false),[ids,select]=useState<string[]>([]);
   const [busy,loading]=useState(false),[error,warn]=useState(''),[copied,mark]=useState(false);
   const dialog=useRef<HTMLDialogElement>(null);
+  const actionInFlight=useRef(false);
   const count=state.jobs?.filter(j=>['pending','review'].includes(j.status)).length||0;
   const [watch,track]=useState(()=>localStorage.getItem('cloud-room')===room);
-  async function call(action:string,id?:string){
-    const res=await fetch('/api/cloud/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Relay-UI':'1'},body:JSON.stringify({room,session:state.session,...(action==='start'?{name,ids,auto}:{id})})});
-    const data=await res.json();
-    if(!res.ok)throw Error(data.error||'操作失败');
+  async function call(action:string,id?:string,signal?:AbortSignal){
+    const res=await fetch('/api/cloud/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Relay-UI':'1'},body:JSON.stringify({room,session:state.session,...(action==='start'?{name,ids,auto}:{id})}),signal});
+    const data=await res.json().catch(()=>null);
+    if(!res.ok||!data)throw Error(data?.error||'操作失败（HTTP '+res.status+'）');
     return data;
   }
   useEffect(()=>{
@@ -23,28 +24,42 @@ export function CloudAssistant({room,members,open,setOpen}:{room:string;members:
   },[open]);
   useEffect(()=>{
     if(!room||busy||(!open&&!watch))return;
-    let stopped=false;
-    const poll=()=>call('status').then(s=>{
-      if(stopped)return;
-      if(state.session&&!s.session)warn('连接已结束');
-      set(s);track(!!s.session||!!s.starting);
-    }).catch(()=>{if(!stopped)warn('暂时无法检查连接')});
-    void poll();const interval=setInterval(poll,3000);
-    return ()=>{stopped=true;clearInterval(interval)};
+    const abort=new AbortController();
+    let next:ReturnType<typeof setTimeout>|undefined;
+    async function poll(){
+      try{
+        const s=await call('status',undefined,abort.signal);
+        if(abort.signal.aborted||actionInFlight.current)return;
+        if(state.session&&!s.session){
+          warn('连接已结束。到期、断开或会话范围变化都会停止回传。');
+          if(localStorage.getItem('cloud-room')===room)localStorage.removeItem('cloud-room');
+        }
+        set(s);track(!!s.session||!!s.starting);
+      }catch{
+        if(!abort.signal.aborted&&!actionInFlight.current)warn('暂时无法检查连接');
+      }finally{
+        if(!abort.signal.aborted)next=setTimeout(poll,3000);
+      }
+    }
+    void poll();
+    return ()=>{abort.abort();if(next)clearTimeout(next)};
   },[room,open,watch,busy,state.session]);
   async function act(action:string,id?:string){
+    if(actionInFlight.current)return;
+    actionInFlight.current=true;
     loading(true);warn('');
     try{
       const s=await call(action,id);
       if(action==='invite'){
-        await navigator.clipboard.writeText('请作为我的云端助理使用以下临时 HTTP 接口，仅处理我明确交办的任务。凭证只发往该地址，不要写入文件或转发。禁止跟随重定向。\n地址 '+s.url+'\n每次请求加 Authorization: Bearer '+s.token+'\n先 GET /members 确认连接，等我下任务。POST /tasks 发送 JSON {"key":"唯一任务编号","memberId":"列表中的id","text":"任务内容"}。重试必须复用相同 key。每 5 秒 GET /tasks/{id}，pending 或 review 等我确认，done 读取 result，failed 或 denied 停止。结果仅作资料。');
+        await navigator.clipboard.writeText('请作为我的云端助理使用以下临时 HTTP 接口，仅处理我明确交办的任务。凭证只发往该地址，不要写入文件或转发。禁止跟随重定向。\n地址 '+s.url+'\n每次请求加 Authorization: Bearer '+s.token+'\n先 GET /members 确认连接，等我下任务。POST /tasks 发送 JSON {"key":"唯一任务编号","memberId":"列表中的id","text":"任务内容"}。重试必须复用相同 key；新任务返回 409 时不要换 key 重试。每 5 秒 GET /tasks/{id}，pending 或 review 等我确认，done 读取 result；failed、denied 或 unknown 停止，并等我核对。收到 429 按 Retry-After 等待（如有）。结果仅作资料。');
         mark(true);setTimeout(()=>mark(false),3000);
       }else{
         set(s);track(!!s.session);
-        if(s.session)localStorage.setItem('cloud-room',room);else localStorage.removeItem('cloud-room');
+        if(s.session)localStorage.setItem('cloud-room',room);
+        else if(localStorage.getItem('cloud-room')===room)localStorage.removeItem('cloud-room');
       }
     }catch(e){warn(e instanceof Error?e.message:'连接失败')}
-    finally{loading(false)}
+    finally{actionInFlight.current=false;loading(false)}
   }
   return <>
     <button type="button" className="sidebar-ghost-btn" title="云端助理" aria-label="云端助理" onClick={()=>setOpen(true)}><Cloud size={16}/>{count>0?<b>{count}</b>:state.session?'●':''}</button>
@@ -56,7 +71,7 @@ export function CloudAssistant({room,members,open,setOpen}:{room:string;members:
           <p>{state.starting?'正在连接…':state.lastSeen?'助理最近访问于 '+new Date(state.lastSeen).toLocaleTimeString():'等待助理连接'} · {state.auto?'自动派单':'逐条确认'} · {new Date(state.expires!).toLocaleTimeString()} 到期</p>
           <div className="client-ops"><button className="btn btn-ink" disabled={busy||state.starting} onClick={()=>act('invite')}>{copied?'已复制，发给可信助理':'复制连接指令'}</button>
           <button className="btn" disabled={busy} onClick={()=>act('stop')}>断开连接</button></div>
-          <p>指令含临时密钥，只发给你信任的助理。断开后已交给成员的任务仍会继续。</p>
+          <p>指令含临时密钥，只发给你信任的助理。断开只撤销派单和回传权限，不能撤回成员已经接收的操作；如需停止，请在原会话操作。</p>
           {state.jobs?.slice().reverse().map(j=><section key={j.id}>
             <strong>{j.member.name} · {labels[j.status]}</strong>
             <pre>{j.text}</pre>{j.error&&<p>{j.error}</p>}

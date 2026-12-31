@@ -1,20 +1,10 @@
-import { drawThinkingOrb } from './drawThinkingOrb';
+export { ThinkingOrb } from './ThinkingOrb';
 import React from 'react';
 import { BaseEdge, getSmoothStepPath, MarkerType, useStore, type EdgeProps, type Edge } from '@xyflow/react';
 import type { WorkflowEdgeConfig, NodeKind } from '../../shared/types';
 import type { RouteState } from '../workflowRoutes';
-import './run-motion.css';
 
 export const MODEL_NODE_KINDS = new Set<NodeKind>(['llm', 'consensus', 'debate', 'review_loop']);
-
-export function ThinkingOrb({ size = 28 }: { size?: number }) {
-  const ref = React.useRef<HTMLCanvasElement>(null);
-  React.useEffect(() => {
-    if (ref.current) return drawThinkingOrb(ref.current, size);
-  }, [size]);
-  return <canvas ref={ref} className="thinking-orb" aria-hidden="true" style={{ width: size, height: size }} />;
-}
-
 
 const routeColors = {
   dark: { idle: '#687385', inactive: '#454d59', passed: '#56b89b', approval: '#ffc16b', live: '#83baff', next: '#a5b9d2', failed: '#ff9299' },

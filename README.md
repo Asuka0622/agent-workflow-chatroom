@@ -8,7 +8,7 @@
 
 ## 先跑起来
 
-建议使用 Windows 10/11 x64、Git 和 Node.js 24。启动脚本检查 Node.js 20 及以上版本。桌面客户端自动化和临时云连接目前面向 Windows x64。
+推荐使用 Node.js 24 LTS，最低 22.12.0。源码网页版可在 Windows 或 Linux 启动；Windows 桌面包、客户端自动化和临时云连接面向 Windows x64。
 
 ```sh
 git clone https://github.com/Asuka0622/agent-workflow-chatroom.git
@@ -16,7 +16,7 @@ cd agent-workflow-chatroom
 npm run start:fast
 ```
 
-Windows 也可以双击 `start.bat`。首次启动会安装依赖、构建应用并打开 [本地聊天室](http://127.0.0.1:4310/)。若已有旧服务在运行，先停止旧服务再启动新版。升级前备份本地数据目录。
+Windows 也可以双击 `start.bat`，Linux 可运行 `./start.sh`。首次启动按锁文件安装依赖，构建后打开 [本地聊天室](http://127.0.0.1:4310/)。更新源码后会检查现有构建是否过期；若服务仍在运行，请先停止它。升级前备份本地数据目录。
 
 ## 第一次试用
 
@@ -59,7 +59,7 @@ npm test
 npm start
 ```
 
-开发时可用 `npm run dev`。Windows 桌面包使用 `npm run desktop:build`。提示词增强可在构建前运行 `npm run model:setup` 下载校验权重。CodeBuddy 为可选依赖，安装和登录步骤见[使用指南](docs/USAGE.md)。
+用 `npm run start:fast -- --status` 检查版本、依赖和构建状态，无需启动服务。开发时可用 `npm run dev`。Windows 桌面包使用 `npm run desktop:build`；没有本地模型时默认不下载，也可加 `-- --with-model` 验证并随包提供权重。详见[构建和发布说明](docs/RELEASE.md)。CodeBuddy 为可选依赖，安装和登录步骤见[使用指南](docs/USAGE.md)。
 
 | 位置 | 内容 |
 | --- | --- |

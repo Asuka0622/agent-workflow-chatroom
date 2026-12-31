@@ -16,7 +16,10 @@ async function verified(path) {
   return hash.digest('hex') === expected;
 }
 
+const args = process.argv.slice(2);
+if (args.some(arg => arg !== '--verify-only')) throw new Error('用法：npm run model:setup -- [--verify-only]');
 if (!await verified(target)) {
+  if (args.includes('--verify-only')) throw new Error('本地模型缺失或校验失败。请运行 npm run model:setup，或移除无效模型后重新打包。');
   await mkdir(dir, { recursive: true });
   const tmp = target + '.' + process.pid + '.tmp';
   try {

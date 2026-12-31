@@ -1,3 +1,5 @@
+import { HttpError } from './httpErrors.js';
+import { recoverInterruptedRun } from './runRecovery.js';
 import { isWebMember, wantsWebDialogue, webHistory, publicHistory } from './webDialogue.js';
 import { renderTemplate, defaultModelPrompt, defaultConsensusPrompt } from '../shared/renderTemplate.js';
 import crypto from 'node:crypto';
@@ -339,25 +341,8 @@ export class WorkflowEngine extends EventEmitter {
     if (disk) {
       if (!Array.isArray(disk.messages)) disk.messages = [];
       if (!Array.isArray(disk.materials)) disk.materials = [];
-      // Clean up orphaned streaming messages from before a server restart
-      let cleaned = false;
-      for (const m of disk.messages) {
-        if (m.status === 'streaming') {
-          m.status = 'error';
-          m.wakePrompt = undefined;
-          m.bridgeTaskId = undefined;
-          m.bridgeDirectPrompt = undefined;
-          if (!m.content?.trim()) {
-            m.content = '（服务重启前未完成，请重新发送）';
-          }
-          cleaned = true;
-        }
-      }
-      if (disk.status === 'running' && !this.activePromises.has(runId) && !this.aborters.has(runId)) {
-        disk.status = 'idle';
-        cleaned = true;
-      }
-      if (cleaned) saveRun(disk);
+      const recovery = recoverInterruptedRun(disk);
+      if (recovery) this.emitUpdate(disk, recovery);
       this.runs.set(runId, disk);
     }
     return disk;
@@ -1987,9 +1972,24 @@ ${promptBody}${editHint}`;
       throw new Error('「说出需求」为起点节点，请新建任务或从「主控」节点重跑');
     }
 
+    const savedGraph = run.workflow;
+    const assertReady = () => {
+      if (this.deletedRuns.has(runId) || run.workflow !== savedGraph) {
+        throw new HttpError('聊天室或工作流已更改，请刷新后重试。', 409);
+      }
+      const blocked = target.dependsOn.filter(id => {
+        const state = run.nodes[id];
+        return !state || (state.status !== 'completed' && state.status !== 'skipped');
+      });
+      if (blocked.length) {
+        throw new HttpError(`请先完成上游节点：${blocked.join('、')}。本次未重置节点。`, 409);
+      }
+    };
+    assertReady();
     while (this.activePromises.has(runId)) {
       this.abortAllForRun(runId);
       await this.activePromises.get(runId);
+      assertReady();
     }
 
     // Find startNodeId + all downstream dependents via BFS
@@ -2022,7 +2022,10 @@ ${promptBody}${editHint}`;
       message: `从节点「${target.title}」起重新执行（共重置 ${toReset.size} 个节点）`,
     });
 
-    void this.scheduleLoop(run.id);
+    // After a restart several parallel nodes can have unknown side effects. A manual
+    // retry must be able to run this branch without silently retrying the others.
+    const remainingFailure = Object.values(run.nodes).some(st => st.status === 'failed');
+    void this.scheduleLoop(run.id, remainingFailure ? toReset : undefined);
     return run;
   }
 
@@ -2034,18 +2037,18 @@ ${promptBody}${editHint}`;
    * waiting for a whole "wave" to finish. A human gate only holds back its own downstream; other
    * branches keep running. A failed node stops new starts; running nodes are allowed to finish.
    */
-  private scheduleLoop(runId: string): void {
+  private scheduleLoop(runId: string, retryScope?: Set<string>): void {
     if (this.activePromises.has(runId)) {
       this.schedulerKicks.get(runId)?.();
       return;
     }
     const aborter = new AbortController();
     this.registerAborter(runId, aborter);
-    const task = Promise.resolve().then(() => this.runScheduler(runId, aborter));
+    const task = Promise.resolve().then(() => this.runScheduler(runId, aborter, retryScope));
     this.activePromises.set(runId, task);
   }
 
-  private async runScheduler(runId: string, aborter: AbortController): Promise<void> {
+  private async runScheduler(runId: string, aborter: AbortController, retryScope?: Set<string>): Promise<void> {
     const inFlight = new Map<string, Promise<void>>();
     let pendingKick = false;
     let wake: (() => void) | null = null;
@@ -2065,11 +2068,12 @@ ${promptBody}${editHint}`;
         }
 
         const states = Object.values(run.nodes);
-        const hasFailed = states.some((s) => s.status === 'failed');
+        const hasFailed = states.some((s) => s.status === 'failed' && (!retryScope || retryScope.has(s.nodeId)));
 
         if (!hasFailed) {
           // Idle nodes whose existing dependencies are ALL completed/skipped (and not already started)
           const readyNodes = workflow.nodes.filter((node) => {
+            if (retryScope && !retryScope.has(node.id)) return false;
             const st = run.nodes[node.id];
             if (!st || (st.status !== 'idle' && st.status !== 'queued') || inFlight.has(node.id)) return false;
             const validDeps = (node.dependsOn || []).filter((depId) => Boolean(run.nodes[depId]));

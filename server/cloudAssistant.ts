@@ -1,53 +1,86 @@
 import type {Express} from 'express';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {agentHub} from './agentHub.js';
 import {engine} from './engine.js';
 import {loadProviders,dataDirPath} from './store.js';
 import {directDesktopOnly,isDesktopMember} from '../shared/relayMember.js';
 import {desktopStatus} from './doubaoDesktop.js';
 import {desktopBlock} from '../shared/desktopBlock.js';
-import {openGateway,type Dispatcher,type Member} from './cloudGateway.js';
+import {DispatchRefused,openGateway,type Dispatcher,type Member} from './cloudGateway.js';
 import {quickTunnel,tunnelBinary} from './cloudTunnel.js';
 
-function member(room:string,id:string):Member{
-  const agent=agentHub.getAgent(id);
-  if(agent?.online&&(!agent.roomId||agent.roomId===room))return {id,name:agent.name,manual:directDesktopOnly(id)};
-  const provider=loadProviders().find(p=>p.id===id&&!p.offline);
-  if(!agent&&provider)return {id,name:provider.shortName,manual:false,canEdit:!provider.connectionType||provider.connectionType==="cli"};
-  throw Error('成员不在当前会话或已离线');
+// Keep only an in-memory fingerprint, never the account credential in a route map or response.
+function routeFingerprint(parts:unknown[]):string{
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-export function roomDispatch(room:string,name:string):Dispatcher{
+function member(room:string,id:string):{member:Member;route:string}{
+  const agent=agentHub.getAgent(id);
+  if(agent?.online&&(!agent.roomId||agent.roomId===room)){
+    return {member:{id,name:agent.name,manual:directDesktopOnly(id)},route:routeFingerprint([
+      'agent',agent.joinedAt,agent.roomId,agent.modelName,agent.relayParent,agent.relayProfile,agent.trigger,agent.thinkingLevel,agent.role,
+    ])};
+  }
+  const provider=loadProviders().find(p=>p.id===id&&!p.offline);
+  if(!agent&&provider){
+    return {member:{id,name:provider.shortName,manual:false,canEdit:!provider.connectionType||provider.connectionType==='cli'},
+      route:routeFingerprint(['provider',provider.connectionType,provider.model,provider.apiBaseUrl,
+        provider.command,provider.args,provider.inputMode,provider.modelFlag,provider.forceMock,
+        provider.allowSubagents,provider.allowComputerUse,provider.apiKey,provider.thinkingLevel,
+        provider.codeBuddyContext,provider.systemPrompt,provider.timeoutSec])};
+  }
+  throw new DispatchRefused('成员不在当前会话或已离线，未派单');
+}
+
+export function roomDispatch(room:string,name:string,approvedRoutes?:ReadonlyMap<string,string>):Dispatcher{
   return {
     messages:()=>engine.getRun(room)?.messages||[],
     async send(target,text,valid,edit){
+      if(!valid())throw new DispatchRefused('连接已结束，未派单');
       if(isDesktopMember(target.id)){
         const reason=desktopBlock(await desktopStatus(false,true,true),true);
-        if(reason)throw Error(reason);
+        if(reason)throw new DispatchRefused(reason);
       }
       const run=engine.getRun(room);
       if(!run||run.status==='running'||run.status==='waiting_approval'||run.messages.some(m=>m.status==='streaming')||agentHub.getAgent(target.id)?.busy)
-        throw Error('会话或成员忙碌，未派单');
+        throw new DispatchRefused('会话或成员忙碌，未派单');
       const current=member(room,target.id);
-      if((edit&&!current.canEdit)||!valid()||current.name!==target.name||current.manual!==target.manual)throw Error('授权已变化');
-      const content='@'+target.name+' 【云端助理 · '+name+'】\n'+text;
+      if((edit&&!current.member.canEdit)||!valid()||current.member.name!==target.name||current.member.manual!==target.manual||
+        (approvedRoutes&&approvedRoutes.get(target.id)!==current.route))
+        throw new DispatchRefused('授权范围或成员接入配置已变化，未派单');
+      // Follow the engine's trimming rule and never match an older identical message.
+      const content=('@'+target.name+' 【云端助理 · '+name+'】\n'+text).trim();
+      const previousIds=new Set(run.messages.map(m=>m.id));
       const turn=await engine.sendChatMessage(room,{mode:'chat',content,targetProviderIds:[target.id],autoRelayMaxRounds:0,desktopOtherOnly:true,editMode:edit});
-      const msg=turn.messages.slice().reverse().find(m=>m.role==='user'&&m.content===content);
-      if(!msg)throw Error('未确认任务，未重发');
-      return msg.id;
+      const matches=turn.messages.filter(m=>m.role==='user'&&m.content===content&&!previousIds.has(m.id));
+      if(matches.length!==1)throw Error('无法核对唯一任务回执');
+      return matches[0].id;
     }
   };
 }
 
-export function mountCloud(app:Express){
-  let current:{room:string;name:string;gateway:Awaited<ReturnType<typeof openGateway>>;tunnel:ReturnType<typeof quickTunnel>;url:string;timer:NodeJS.Timeout}|undefined;
-  let starting=false;
-  function close(){
-    if(!current)return;
-    const old=current;current=undefined;
-    clearTimeout(old.timer);old.gateway.close();old.tunnel.stop();
+type TunnelDependencies={binary:typeof tunnelBinary;connect:typeof quickTunnel};
+type Connection={
+  room:string;
+  name:string;
+  provision:AbortController;
+  gateway?:Awaited<ReturnType<typeof openGateway>>;
+  tunnel?:ReturnType<typeof quickTunnel>;
+  url?:string;
+};
+
+export function mountCloud(app:Express,tunnels:TunnelDependencies={binary:tunnelBinary,connect:quickTunnel}){
+  let current:Connection|undefined;
+  function close(connection=current){
+    if(!connection||current!==connection)return;
+    current=undefined;
+    connection.provision.abort();
+    connection.gateway?.close();
+    connection.tunnel?.stop();
   }
-  app.locals.closeCloud=close;
+
+  app.locals.closeCloud=()=>close();
   app.post('/api/cloud/:action',async(req,res)=>{
     res.set('Cache-Control','no-store');
     if(!req.is('application/json')||req.get('X-Relay-UI')!=='1'||!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('Origin')||'')){
@@ -56,34 +89,62 @@ export function mountCloud(app:Express){
     const {room,ids,name,auto,session,id}=req.body||{};
     const action=req.params.action;
     try{
-      if(typeof room!=='string'||!engine.getRun(room))throw Error('请先选择会话');
+      if(typeof room!=='string')throw Error('请先选择会话');
       if(action==='start'){
-        if(current||starting)throw Error('已有连接，请先关闭');
+        if(current)throw Error('已有连接，请先关闭');
+        const run=engine.getRun(room);
+        if(!run)throw Error('请先选择会话');
         if(typeof name!=='string'||!/^[\p{L}\p{N} _.-]{1,32}$/u.test(name)||!name.trim()||
-          !Array.isArray(ids)||!ids.length||ids.length>20||ids.some(v=>typeof v!=='string')||typeof auto!=='boolean')throw Error('请填写助理名称并选择成员');
-        const members=ids.map(key=>member(room,key));
-        starting=true;
+          !Array.isArray(ids)||!ids.length||ids.length>20||ids.some(v=>typeof v!=='string')||
+          new Set(ids).size!==ids.length||typeof auto!=='boolean')throw Error('请填写助理名称并选择不重复的成员');
+        const selected=ids.map(key=>member(room,key));
+        const members=selected.map(m=>m.member);
+        const routes=new Map(selected.map(m=>[m.member.id,m.route]));
+        // An invitation to one room does not follow it to a different workspace or mode.
+        const workspace=run.repoPath,branch=run.branchName,mode=run.executionMode;
+        const connection:Connection={room,name,provision:new AbortController()};
+        current=connection;
+        const authorized=()=>{
+          if(current!==connection)return false;
+          const roomState=engine.getRun(room);
+          return !!roomState&&roomState.repoPath===workspace&&roomState.branchName===branch&&roomState.executionMode===mode;
+        };
         try{
-          const file=await tunnelBinary(path.join(dataDirPath(),'tools'));
-          const gateway=await openGateway(members,auto,roomDispatch(room,name));
-          try{
-            const tunnel=quickTunnel(file,gateway.port,()=>{if(current?.gateway===gateway)close()});
-            current={room,name,gateway,tunnel,url:'',timer:setTimeout(close,30*60_000)};
-            const url=await tunnel.url;
-            if(current?.gateway!==gateway)throw Error('连接已关闭');
-            current.url=url;
-          }catch(e){gateway.close();if(current?.gateway===gateway)close();throw e}
-        }finally{starting=false}
+          const file=await tunnels.binary(path.join(dataDirPath(),'tools'),connection.provision.signal);
+          if(!authorized())throw Error('连接已关闭或会话范围已变化');
+          const gateway=await openGateway(members,auto,roomDispatch(room,name,routes),
+            {authorized,onClose:()=>close(connection)});
+          if(!authorized()){gateway.close();throw Error('连接已关闭或会话范围已变化')}
+          connection.gateway=gateway;
+          const tunnel=tunnels.connect(file,gateway.port,()=>close(connection));
+          if(!gateway.active()){tunnel.stop();throw Error('连接已关闭或会话范围已变化')}
+          connection.tunnel=tunnel;
+          const url=await tunnel.url;
+          if(!gateway.active())throw Error('连接已关闭或会话范围已变化');
+          connection.url=url;
+        }catch(e){
+          close(connection);
+          throw e;
+        }
       }else if(action!=='status'){
-        if(!current||current.room!==room||session!==current.gateway.session)throw Error('连接已失效');
-        if(action==='stop')close();
+        const connection=current;
+        const gateway=connection?.gateway;
+        if(!connection||connection.room!==room||!gateway||session!==gateway.session||!gateway.active())
+          throw Error('连接已失效');
+        if(action==='stop')close(connection);
         else if(action==='invite'){
-          if(!current.url)throw Error('正在连接');
-          res.json({url:current.url,token:current.gateway.token});return;
-        }else await current.gateway.decide(id,action);
+          if(!connection.url)throw Error('正在连接');
+          res.json({url:connection.url,token:gateway.token});return;
+        }else{
+          if(typeof id!=='string')throw Error('找不到任务');
+          await gateway.decide(id,action);
+        }
       }
-      if(!current||current.room!==room){res.json({other:!!current,starting});return}
-      res.json({...current.gateway.snapshot(),name:current.name,starting});
+      const connection=current;
+      if(!connection||connection.room!==room){res.json({other:!!connection});return}
+      const snapshot=connection.gateway?.snapshot();
+      if(current!==connection){res.json({other:!!current});return}
+      res.json({...snapshot,name:connection.name,starting:!connection.url});
     }catch(e){res.status(400).json({error:e instanceof Error?e.message:'连接失败'})}
   });
 }

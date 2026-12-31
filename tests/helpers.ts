@@ -1,6 +1,6 @@
 /**
- * Test harness: every test file gets its own throwaway data folder, so nothing touches real data.
- * Import this module BEFORE anything from ../server (it sets AGENT_WORKFLOW_DATA_DIR).
+ * Stateful test workers get throwaway runtime, bridge and user config folders.
+ * Import this module BEFORE anything from ../server.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,32 @@ import path from 'node:path';
 import type { ProviderConfig, WorkflowNodeConfig, WorkflowRun } from '../shared/types.js';
 
 export const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rinne-test-'));
-process.env.AGENT_WORKFLOW_DATA_DIR = path.join(tmpRoot, 'data');
+const home = path.join(tmpRoot, 'home');
+fs.mkdirSync(home);
+Object.assign(process.env, {
+  AGENT_WORKFLOW_DATA_DIR: path.join(tmpRoot, 'data'),
+  CHATROOM_BRIDGE_DIR: path.join(tmpRoot, 'bridge'),
+  HOME: home,
+  USERPROFILE: home,
+  APPDATA: path.join(home, 'AppData', 'Roaming'),
+  LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  CODEX_HOME: path.join(home, '.codex'),
+  XDG_CONFIG_HOME: path.join(home, '.config'),
+  GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
+  GIT_CONFIG_NOSYSTEM: '1',
+});
+// Inherited development settings should not grant extra access or change test defaults.
+for (const key of ['RINNE_ALLOWED_ROOTS', 'RINNE_ALLOWED_HOSTS', 'RINNE_MCP_TOKEN', 'CHATROOM_STANDBY_IDLE_HOURS']) {
+  delete process.env[key];
+}
+
+process.once('exit', () => {
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    console.warn('Unable to remove temporary test directory:', error);
+  }
+});
 
 // the project compiles to CommonJS, so __dirname is available (tsx runs these files the same way)
 export const FAKE_AGENT = path.join(__dirname, 'fixtures', 'fake-agent.mjs');

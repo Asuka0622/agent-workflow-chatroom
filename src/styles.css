@@ -1,3 +1,6 @@
+/* Keep base canvas styling ahead of app overrides without importing the graph JS at startup. */
+@import '@xyflow/react/dist/style.css';
+
 /* ===== Arknights: Endfield // TIMELESS NASCENCE Inspired Technical HUD Theme ===== */
 :root,
 [data-theme='light'] {

@@ -1,40 +1,27 @@
 #!/usr/bin/env node
-/**
- * Parallel build: runs server/CLI TypeScript compile (`tsc -p tsconfig.server.json`)
- * and frontend Vite bundle (`vite build`) concurrently to cut build time nearly in half.
- */
-import './build-doubao.mjs';
-import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { checkNode, invalidateBuild, lockedDependenciesStatus, recordBuild, rootDir, run, sourceFingerprint } from './launcher-utils.mjs';
 
-const isWin = process.platform === 'win32';
-const npmBin = isWin ? 'cmd.exe' : 'npx';
-
-function runStep(label, args) {
-  return new Promise((resolve, reject) => {
-    const t0 = Date.now();
-    const spawnArgs = isWin ? ['/d', '/s', '/c', `npx ${args.join(' ')}`] : args;
-    const child = spawn(npmBin, spawnArgs, { stdio: 'inherit' });
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      const sec = ((Date.now() - t0) / 1000).toFixed(2);
-      if (code === 0) {
-        console.log(`[build] ${label} done in ${sec}s`);
-        resolve();
-      } else {
-        reject(new Error(`${label} exited with code ${code}`));
-      }
-    });
-  });
-}
-
-const tAll = Date.now();
 try {
-  await Promise.all([
-    runStep('server tsc', ['tsc', '-p', 'tsconfig.server.json']),
-    runStep('frontend vite', ['vite', 'build']),
+  checkNode();
+  if (!lockedDependenciesStatus()) throw new Error('锁定依赖未安装或过期，请先运行 npm ci。');
+  invalidateBuild();
+  const fingerprint = sourceFingerprint();
+  await import('./build-doubao.mjs');
+  const t0 = Date.now();
+  const results = await Promise.allSettled([
+    run(process.execPath, [path.join(rootDir, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.server.json']),
+    run(process.execPath, [path.join(rootDir, 'node_modules/vite/bin/vite.js'), 'build']),
   ]);
-  console.log(`[build] all ready in ${((Date.now() - tAll) / 1000).toFixed(2)}s`);
-} catch (err) {
-  console.error(`[build] failed: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  for (let i = 0; i < results.length; i++) {
+    const result = results[i];
+    const label = i === 0 ? 'server tsc' : 'frontend vite';
+    if (result.status === 'rejected') throw new Error(`${label}: ${result.reason.message}。缺少依赖时，请先运行 npm ci。`);
+    console.log(`[build] ${label} passed`);
+  }
+  recordBuild(fingerprint);
+  console.log(`[build] ready in ${((Date.now() - t0) / 1000).toFixed(2)}s`);
+} catch (error) {
+  console.error(`[build] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
 }

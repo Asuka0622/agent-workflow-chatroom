@@ -1,8 +1,8 @@
+import { tmpRoot } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import express from 'express';
 import { once } from 'node:events';
 import {saveUploadedFile} from '../server/store.js';
@@ -10,7 +10,7 @@ import { AgentHub } from '../server/agentHub.js';
 import { mountDoubao } from '../server/doubao.js';
 
 for(const site of ['doubao','deepseek'] as const) test(site+' pairing, settings, room isolation, FIFO, cancellation and disconnect', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doubao-test-'));
+  const dir = fs.mkdtempSync(path.join(tmpRoot, 'doubao-'));
   process.env.AGENT_WORKFLOW_DATA_DIR = dir;
   process.env.CHATROOM_BRIDGE_DIR = path.join(dir, 'bridge');
   const hub = new AgentHub();

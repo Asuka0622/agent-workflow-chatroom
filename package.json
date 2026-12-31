@@ -2,6 +2,9 @@
   "name": "agent-workflow",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "description": "Local multi-model subscription CLI visual workflow orchestrator",
   "author": "Local User",
   "main": "dist-server/electron/main.js",
