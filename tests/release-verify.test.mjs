@@ -343,7 +343,12 @@ test('verification refuses a linked artifact directory', async t => {
   await recordCandidate(dir, source);
   const alias = path.join(temporary(t), 'alias');
   fs.symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  await assert.rejects(verifyCandidate(alias, source), /不是常规目录/);
+  try {
+    await assert.rejects(verifyCandidate(alias, source), /不是常规目录/);
+  } finally {
+    // Remove the link while its target still exists, before the temporary roots are cleaned up.
+    fs.unlinkSync(alias);
+  }
 });
 
 test('build entry point refuses unsupported hosts before npm or the source check',

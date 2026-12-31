@@ -17,3 +17,22 @@ describe('CLI timeout = no output for a while', { timeout: 120_000 }, () => {
     assert.match(String((s as PromiseRejectedResult).reason), /已连续 30s 没有任何输出/);
   });
 });
+
+test('cancelled Node members stop before delayed writes and produce no late logs', async () => {
+  const controller = new AbortController();
+  const logs: string[] = [];
+  const { existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const task = runProviderCli(fakeProvider('cancel', 'append-slow', 'late'), 'go', {
+    cwd: tmpRoot, signal: controller.signal,
+    onLog: chunk => {
+      logs.push(chunk);
+      if (chunk.includes('thinking')) controller.abort();
+    },
+  });
+  await assert.rejects(task, /手动终止/);
+  const count = logs.length;
+  await new Promise(resolve => setTimeout(resolve, 1850));
+  assert.equal(logs.length, count);
+  assert.equal(existsSync(join(tmpRoot, 'notes.txt')), false);
+});

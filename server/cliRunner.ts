@@ -837,10 +837,12 @@ export function runProviderCli(
     return {entry,limits};
   }).then(({entry,limits})=>new Promise<RunCliResult>((resolve, reject) => {
     if(wb&&!entry)throw Error('未安装 CodeBuddy CLI，请先运行 npm run workbuddy:setup');
-    const child=spawn(entry?process.execPath:shellArg(provider.command, process.platform),
+    // Stopping cmd.exe leaves its Node child running with the output pipes open.
+    const directNode = IS_WIN && /^(node|node\.exe)$/i.test(provider.command);
+    const child=spawn(entry?process.execPath:directNode?provider.command:shellArg(provider.command, process.platform),
       entry?workBuddyArgs(entry,provider.model||'auto',provider,limits):args,{
       cwd:entry?os.tmpdir():cwd,
-      shell: !entry&&IS_WIN,
+      shell: !entry && IS_WIN && !directNode,
       windowsHide: true,
       env:entry?workBuddyEnv():{ ...buildAugmentedEnv(), ...extraEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -919,6 +921,7 @@ export function runProviderCli(
       }
     };
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
       armIdleTimer();
       const text = chunk.toString('utf8');
       stdout += text;
@@ -930,6 +933,7 @@ export function runProviderCli(
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
       armIdleTimer();
       const text = chunk.toString('utf8');
       stderr += text;
