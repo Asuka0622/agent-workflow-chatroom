@@ -16,16 +16,18 @@ const labels=['Doubao','WorkBuddy 2.0','CodeBuddy','KIMI','Qianwen','Muse','Dot'
 const dir=execFileSync('powershell.exe',['-NoProfile','-Command',"[Environment]::GetFolderPath('Programs')"],{encoding:'utf8'}).trim();
 const folder=fs.mkdtempSync(path.join(dir,'inventory-test-'));
 try{
- const ps=`$w=New-Object -ComObject WScript.Shell
+ const ps=`$ErrorActionPreference="Stop"
+ $w=New-Object -ComObject WScript.Shell
  $i=0
  foreach($label in ($env:LABELS|ConvertFrom-Json)){
  $d=New-Item -Type Directory -Path (Join-Path $env:FIXTURE "$i")
- $link=$w.CreateShortcut((Join-Path $d.FullName ($label+'.lnk')))
+ $link=$w.CreateShortcut((Join-Path $d.FullName 'fixture.lnk'))
  $link.TargetPath=Join-Path $env:SystemRoot 'System32\\notepad.exe'
  $link.Save()
  $i++
  }`;
  execFileSync('powershell.exe',['-NoProfile','-Command',ps],{env:{...process.env,LABELS:JSON.stringify(labels),FIXTURE:folder}});
+ labels.forEach((name,i)=>fs.renameSync(path.join(folder,String(i),'fixture.lnk'),path.join(folder,String(i),name+'.lnk')));
  const after=await scan('synthetic shortcut fixtures');
  assert.deepEqual(after,[...new Set([...baseline,...names])].sort());
  for(const n of ['Muse','小豆','Dot','Gerkbot','Grok','KIMI','Qianwen']){
