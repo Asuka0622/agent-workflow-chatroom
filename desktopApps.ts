@@ -24,15 +24,14 @@ foreach($app in (Get-ItemProperty $reg -ErrorAction SilentlyContinue)){
   Report $app.DisplayName 'registry' $icon
   if($app.InstallLocation){Report $app.DisplayName 'registry' (([string]$app.InstallLocation).Trim([char]34)+'\'+$app.DisplayName+'.exe')}
 }
-$w=New-Object -ComObject WScript.Shell
+$shell=New-Object -ComObject Shell.Application
 foreach($dir in @([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('CommonPrograms'),[Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('CommonDesktopDirectory'))){
   if($dir -notmatch '^[A-Za-z]:\\'){continue}
   foreach($lnk in (Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue)){
     if($lnk.BaseName -notmatch $known){continue}
-    try {Report $lnk.BaseName 'shortcut' ($w.CreateShortcut($lnk.FullName).TargetPath)} catch {}
+    try {Report $lnk.BaseName 'shortcut' ($shell.Namespace($lnk.DirectoryName).ParseName($lnk.Name).GetLink.Path)} catch {}
   }
 }
-$shell=New-Object -ComObject Shell.Application
 foreach($app in $shell.Namespace('shell:AppsFolder').Items()){
   if($app.Path -match '^[^!]+![^!]+$'){Report $app.Name 'store' $null}
 }
