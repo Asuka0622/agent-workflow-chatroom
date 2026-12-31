@@ -69,6 +69,7 @@ node scripts/release-verify.mjs verify $commit release
 
 - `preflight` 只读取 Git，不安装依赖。已修改、未跟踪或被 Git 忽略的文件都会阻止构建；不能把已有 `node_modules`、模型或旧产物带进候选包。
 - `build` 只在 Windows x64 + x64 Node.js 运行，从 `npm ci` 开始，类型检查、离线测试、打包和生产 HTTP 检查全部通过后，才核发候选包。检查便携外壳、解包目录中的 x64 主程序和桌面桥接程序，以及非空 `app.asar`；再通过系统 Windows PowerShell 核对外壳和内层主程序的文件版本均为项目版本、签名状态均为 `NotSigned`。它不下载可选模型，不请求代码签名，不上传，也不发布。
+- 元数据检查使用 Windows 自带 PowerShell 5.1，并仅在检查子进程中限制模块路径为系统模块；无需改动用户的 PowerShell 配置、环境变量或执行策略。任何检查失败都会停止交付，日志仅提供固定错误类别及可用的退出码（例如 `PS_SECURITY_TYPEDATA`、`PS_TIMEOUT`、`PS_JSON`），不输出模块路径、原始 PowerShell 错误或其他私密信息。
 - 候选构建先写入专用临时目录，只把 `Multi-Agent-Workflow-Portable.exe` 与 `package-review.json` 复制到新建的 `release/`，不覆盖已有目录。`builder-debug.yml`、`win-unpacked/` 等不会被复制；构建结束后只清理由本次调用创建的临时目录。
 - 清单记录提交号、Git 树、提交内锁文件的 SHA-256、工具链和产物 SHA-256。`verify` 可在 Windows/Linux 用同一提交的检出校对这两个文件，并拒绝混有其他文件的目录；它只读校验，不启动 EXE，也不替代构建时的 Windows 版本和签名检查。清单不是签名或第三方构建证明，也不代表不同运行逐字节相同。
 

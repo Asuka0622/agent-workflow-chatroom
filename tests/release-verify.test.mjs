@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assertBinaryMetadata, exportCandidate, preflight, recordCandidate, verifyCandidate } from '../scripts/release-verify.mjs';
+import { assertBinaryMetadata, exportCandidate, preflight, readWindowsBinaryMetadata, recordCandidate,
+  verifyCandidate, verifyWindowsBinaryMetadata } from '../scripts/release-verify.mjs';
 
 const script = fileURLToPath(new URL('../scripts/release-verify.mjs', import.meta.url));
 const artifact = 'Multi-Agent-Workflow-Portable.exe';
@@ -154,6 +155,152 @@ test('release metadata gate requires project version and both EXEs unsigned', ()
   assert.throws(() => assertBinaryMetadata([outer, { ...inner, signature: 'Valid' }], '1.0.0'), /未签名/);
   assert.throws(() => assertBinaryMetadata([{ ...outer, signature: 'UnknownError' }, inner], '1.0.0'), /未签名/);
 });
+
+
+const metadataSource = { artifact, product, version: '1.0.0' };
+const metadataDir = 'C:\\QA 中文 [测试]\\package';
+const fixtureSystemRoot = 'D:\\Windows';
+const fixturePSHome = 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0';
+const metadataFiles = [
+  { fileVersion: '1.0.0', signature: 'NotSigned' },
+  { fileVersion: '1.0.0.0', signature: 'NotSigned' },
+];
+
+test('Windows metadata probe isolates case variants in child environment, never mutating caller', () => {
+  const parentEnv = Object.freeze({
+    SYSTEMROOT: fixtureSystemRoot, SystemRoot: 'd:/windows/',
+    PSModulePath: 'C:\\pwsh7;C:\\Users\\fixture\\Modules',
+    psmodulepath: 'C:\\other-module', PSMODULEPATH: 'C:\\legacy-module',
+    rinne_qa_portable_exe: 'stale.exe', RINNE_QA_INNER_EXE: 'stale-inner.exe',
+    PATH: 'C:\\fixture-path',
+  });
+  const before = { ...parentEnv };
+  const realBefore = { ...process.env };
+  let observed;
+  verifyWindowsBinaryMetadata(metadataDir, metadataSource, { parentEnv, run: (file, args, options) => {
+    observed = { file, args, options };
+    return JSON.stringify(metadataFiles);
+  } });
+  assert.equal(observed.file, path.win32.join(fixturePSHome, 'powershell.exe'));
+  assert.deepEqual(observed.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+  assert.equal(observed.args.length, 4);
+  assert.deepEqual(observed.options.env, {
+    SystemRoot: fixtureSystemRoot,
+    PSModulePath: path.win32.join(fixturePSHome, 'Modules'),
+    RINNE_QA_PORTABLE_EXE: path.win32.join(metadataDir, artifact),
+    RINNE_QA_INNER_EXE: path.win32.join(metadataDir, 'win-unpacked', `${product}.exe`),
+    PATH: parentEnv.PATH,
+  });
+  assert.equal(observed.options.timeout, 30_000);
+  assert.equal(observed.options.maxBuffer, 16_384);
+  assert.deepEqual(observed.options.stdio, ['ignore', 'pipe', 'pipe']);
+  const command = observed.args[3];
+  assert.match(command, /\$env:PSModulePath = \[IO\.Path\]::Combine\(\$PSHOME, 'Modules'\)/);
+  assert.ok(command.indexOf('$env:PSModulePath =') < command.indexOf('Import-Module'));
+  assert.match(command, /Microsoft\.PowerShell\.Security\\Get-AuthenticodeSignature -LiteralPath/);
+  assert.match(command, /Microsoft\.PowerShell\.Management\\Get-Item -LiteralPath/);
+  assert.match(command, /Microsoft\.PowerShell\.Utility\\ConvertTo-Json/);
+  assert.ok(command.includes('Microsoft.PowerShell.Security.psd1'));
+  assert.ok(!command.includes(metadataDir) && !command.includes('fixture-path'));
+  assert.doesNotMatch(command, /ExecutionPolicy|SetEnvironmentVariable/);
+  assert.deepEqual(parentEnv, before);
+  assert.deepEqual({ ...process.env }, realBefore);
+});
+
+test('metadata probe refuses missing, relative, UNC or ambiguous system roots before execution', () => {
+  for (const parentEnv of [
+    {}, { SystemRoot: 'Windows' }, { SystemRoot: 'C:Windows' }, { SystemRoot: 'C:\\' },
+    { SystemRoot: '\\\\host\\Windows' }, { SystemRoot: 'C:\\Windows;D:\\Other' },
+    { SystemRoot: 'C:\\Windows\\..\\Other' }, { SystemRoot: fixtureSystemRoot, SYSTEMROOT: 'C:\\Windows' },
+  ]) {
+    let called = false;
+    assert.throws(() => verifyWindowsBinaryMetadata(metadataDir, metadataSource, { parentEnv, run: () => {
+      called = true;
+      return JSON.stringify(metadataFiles);
+    } }), /PS_SYSTEM_ROOT/);
+    assert.equal(called, false);
+  }
+});
+
+test('metadata execution errors are bounded categories and never leak raw stdout, stderr or paths', () => {
+  const privateText = 'C:\\Users\\fixture-private\\sk-fixture-DO-NOT-EXPOSE';
+  const cases = [
+    [{ code: 'ENOENT' }, /PS_MISSING/],
+    [{ code: 'EACCES' }, /PS_ACCESS/],
+    [{ code: 'EPERM' }, /PS_ACCESS/],
+    [{ code: 'ETIMEDOUT' }, /PS_TIMEOUT/],
+    [{ code: 'ENOBUFS' }, /PS_OUTPUT_LIMIT/],
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, /PS_OUTPUT_LIMIT/],
+    [{ status: 1, stderr: Buffer.from(`TypeData System.Security.AccessControl.ObjectSecurity duplicate: ${privateText}`) },
+      /PS_SECURITY_TYPEDATA; exit=1/],
+    [{ status: 1, stderr: 'Other module initialization failed' }, /PS_EXEC; exit=1/],
+    [{ signal: 'SIGTERM' }, /PS_TERMINATED/],
+    [{ status: privateText }, /PS_EXEC：/],
+    [{ status: Number.MAX_SAFE_INTEGER }, /PS_EXEC：/],
+  ];
+  for (const [properties, category] of cases) {
+    const childFailure = Object.assign(new Error(privateText), { stdout: privateText, stderr: privateText }, properties);
+    assert.throws(() => verifyWindowsBinaryMetadata(metadataDir, metadataSource, {
+      parentEnv: { SystemRoot: fixtureSystemRoot },
+      run: () => { throw childFailure; },
+    }), error => {
+      assert.match(error.message, category);
+      assert.ok(error.message.length < 200);
+      assert.ok(!error.message.includes(privateText) && !error.message.includes('fixture-private'));
+      return true;
+    });
+  }
+  assert.throws(() => verifyWindowsBinaryMetadata(metadataDir, metadataSource, {
+    parentEnv: { SystemRoot: fixtureSystemRoot },
+    run: () => privateText,
+  }), error => {
+    assert.match(error.message, /PS_JSON/);
+    assert.ok(!error.message.includes(privateText));
+    return true;
+  });
+});
+
+test('actual metadata wrapper still refuses incorrect version, signature and missing fields', () => {
+  const verify = files => verifyWindowsBinaryMetadata(metadataDir, metadataSource, {
+    parentEnv: { SystemRoot: fixtureSystemRoot },
+    run: () => JSON.stringify(files),
+  });
+  assert.doesNotThrow(() => verify(metadataFiles));
+  assert.throws(() => verify([metadataFiles[0], { ...metadataFiles[1], fileVersion: '45.5.0' }]), /项目版本/);
+  assert.throws(() => verify([metadataFiles[0], { ...metadataFiles[1], signature: 'Valid' }]), /未签名/);
+  assert.throws(() => verify([metadataFiles[0], { fileVersion: '1.0.0' }]), /未签名/);
+  assert.throws(() => verify([metadataFiles[0]]), /项目版本/);
+});
+
+test('system Windows PowerShell can read real file metadata despite a poisoned inherited module path',
+  { skip: process.platform !== 'win32' || process.arch !== 'x64' }, t => {
+    const root = temporary(t);
+    const foreignModules = path.join(root, 'foreign-modules');
+    const wrongSecurity = path.join(foreignModules, 'Microsoft.PowerShell.Security');
+    fs.mkdirSync(wrongSecurity, { recursive: true });
+    fs.writeFileSync(path.join(wrongSecurity, 'Microsoft.PowerShell.Security.psd1'),
+      "@{ RootModule = 'Microsoft.PowerShell.Security.psm1'; ModuleVersion = '99.0.0'; FunctionsToExport = @('Get-AuthenticodeSignature'); CmdletsToExport = @() }");
+    fs.writeFileSync(path.join(wrongSecurity, 'Microsoft.PowerShell.Security.psm1'),
+      "throw 'QA foreign module must not load'"); // Synthetic module only, no code or policy changes elsewhere.
+    const dir = path.join(root, '中文 [fixture] path');
+    const outer = path.join(dir, artifact);
+    const inner = path.join(dir, 'win-unpacked', `${product}.exe`);
+    fs.mkdirSync(path.dirname(inner), { recursive: true });
+    fs.copyFileSync(process.execPath, outer);
+    fs.copyFileSync(process.execPath, inner);
+    const parentEnv = { ...process.env };
+    for (const key of Object.keys(parentEnv)) if (/^PSModulePath$/i.test(key)) delete parentEnv[key];
+    parentEnv.PSModulePath = foreignModules;
+    parentEnv.psmodulepath = foreignModules;
+    const before = { ...parentEnv };
+    // Real metadata only; these are copies of Node, not candidate binaries. Do not assert they are unsigned.
+    const files = readWindowsBinaryMetadata(dir, metadataSource, { parentEnv });
+    assert.equal(files.length, 2);
+    assert.ok(files.every(file => typeof file.fileVersion === 'string' && file.fileVersion.length > 0
+      && typeof file.signature === 'string' && file.signature.length > 0));
+    assert.equal(files[0].fileVersion, files[1].fileVersion);
+    assert.deepEqual(parentEnv, before);
+  });
 
 test('inventory requires new x64 application, bridge and app archive', async t => {
   const { source, dir, app, exe, resources, manifest } = candidate(t);

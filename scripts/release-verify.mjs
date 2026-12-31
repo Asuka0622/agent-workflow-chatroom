@@ -201,38 +201,94 @@ export function assertBinaryMetadata(files, version) {
   }
 }
 
-function verifyWindowsBinaryMetadata(dir, source) {
+function powerShellFailure(reason, description, status) {
+  // Status is the only variable detail reported. Never echo an exception, command, output or path.
+  const exit = Number.isInteger(status) && status >= -0x80000000 && status <= 0xffffffff ? `; exit=${status}` : '';
+  return new Error(`无法用系统 Windows PowerShell 读取 EXE 版本与签名状态（${reason}${exit}：${description}），不能交付候选包。`);
+}
+
+function windowsPowerShellHome(parentEnv) {
+  // Windows treats environment keys case-insensitively. Do not select one of conflicting aliases.
+  const roots = Object.entries(parentEnv).filter(([key]) => /^SystemRoot$/i.test(key)).map(([, value]) => {
+    if (typeof value !== 'string' || !/^[a-z]:[\\/][^\\/]/i.test(value)
+        || /[<>:"|?*;\x00-\x1f]/.test(value.slice(2))
+        || value.slice(3).split(/[\\/]/).some(segment => segment === '.' || segment === '..')) return null;
+    return path.win32.normalize(value).replace(/\\+$/, '');
+  });
+  if (!roots[0] || roots.some(root => root?.toLowerCase() !== roots[0].toLowerCase())) {
+    throw powerShellFailure('PS_SYSTEM_ROOT', 'SystemRoot 缺失或无效');
+  }
+  return { systemRoot: roots[0], home: path.win32.join(roots[0], 'System32', 'WindowsPowerShell', 'v1.0') };
+}
+
+function classifyPowerShellError(error) {
+  const status = error?.status;
+  const code = error?.code;
+  if (code === 'ENOENT') return powerShellFailure('PS_MISSING', '找不到系统 PowerShell', status);
+  if (code === 'EACCES' || code === 'EPERM') return powerShellFailure('PS_ACCESS', '系统 PowerShell 不可执行', status);
+  if (code === 'ETIMEDOUT') return powerShellFailure('PS_TIMEOUT', '读取超时', status);
+  if (code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return powerShellFailure('PS_OUTPUT_LIMIT', '输出超过允许大小', status);
+  }
+  // Only recognize a known failure class in a bounded stderr window; never return stderr.
+  const raw = error?.stderr;
+  const stderr = typeof raw === 'string' ? raw.slice(0, 16_384)
+    : Buffer.isBuffer(raw) ? raw.subarray(0, 16_384).toString('utf8') : '';
+  if (/System\.Security\.AccessControl\.ObjectSecurity/i.test(stderr)
+      && /TypeData|duplicate|already|重复|已存在|已定义/i.test(stderr)) {
+    return powerShellFailure('PS_SECURITY_TYPEDATA', 'Security 模块类型数据冲突', status);
+  }
+  if (error?.signal) return powerShellFailure('PS_TERMINATED', '读取进程异常结束', status);
+  return powerShellFailure('PS_EXEC', '读取进程失败', status);
+}
+
+export function readWindowsBinaryMetadata(dir, source, { parentEnv = process.env, run = execFileSync } = {}) {
+  const { systemRoot, home } = windowsPowerShellHome(parentEnv);
+  const powerShell = path.win32.join(home, 'powershell.exe');
+  const env = { ...parentEnv };
+  for (const key of Object.keys(env)) {
+    if (/^(?:SystemRoot|PSModulePath|RINNE_QA_(?:PORTABLE|INNER)_EXE)$/i.test(key)) delete env[key];
+  }
+  env.SystemRoot = systemRoot;
+  env.PSModulePath = path.win32.join(home, 'Modules');
+  env.RINNE_QA_PORTABLE_EXE = path.win32.join(dir, source.artifact);
+  env.RINNE_QA_INNER_EXE = path.win32.join(dir, 'win-unpacked', `${source.product}.exe`);
+
+  // No inherited PS7 / custom module search paths. PS5.1 startup itself can prepend user/system
+  // modules, so narrow the search path again in the child before resolving any module cmdlets.
   // Use -LiteralPath and environment variables, not PowerShell source containing local paths.
-  // Windows PowerShell is shipped on the same Windows host required for the desktop build.
-  const script = `
+  const script = String.raw`
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+    $PSModuleAutoLoadingPreference = 'ModuleQualified'
+    Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($env:PSModulePath, 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1'))
     $files = foreach ($file in @($env:RINNE_QA_PORTABLE_EXE, $env:RINNE_QA_INNER_EXE)) {
       [pscustomobject]@{
-        fileVersion = (Get-Item -LiteralPath $file).VersionInfo.FileVersion
-        signature = (Get-AuthenticodeSignature -LiteralPath $file).Status.ToString()
+        fileVersion = (Microsoft.PowerShell.Management\Get-Item -LiteralPath $file).VersionInfo.FileVersion
+        signature = (Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $file).Status.ToString()
       }
     }
-    ConvertTo-Json -InputObject @($files) -Compress
+    Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject @($files) -Compress
   `;
-  let files;
+  let stdout;
   try {
-    const powerShell = path.join(process.env.SystemRoot || 'C:\\Windows',
-      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const env = { ...process.env };
-    for (const key of Object.keys(env)) {
-      if (/^RINNE_QA_(?:PORTABLE|INNER)_EXE$/i.test(key)) delete env[key];
-    }
-    env.RINNE_QA_PORTABLE_EXE = path.join(dir, source.artifact);
-    env.RINNE_QA_INNER_EXE = path.join(dir, 'win-unpacked', `${source.product}.exe`);
-    files = JSON.parse(execFileSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    stdout = run(powerShell, ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8', env, windowsHide: true, timeout: 30_000, maxBuffer: 16_384,
       stdio: ['ignore', 'pipe', 'pipe'],
-    }));
-  } catch {
-    throw new Error('无法用 Windows PowerShell 读取 EXE 版本与签名状态，不能交付候选包。');
+    });
+  } catch (error) {
+    throw classifyPowerShellError(error);
   }
-  assertBinaryMetadata(files, source.version);
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw powerShellFailure('PS_JSON', '无法解析读取结果');
+  }
+}
+
+export function verifyWindowsBinaryMetadata(dir, source, options) {
+  assertBinaryMetadata(readWindowsBinaryMetadata(dir, source, options), source.version);
 }
 
 async function buildCandidate(root, expectedCommit) {
