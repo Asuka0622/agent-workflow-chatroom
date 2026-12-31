@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 /**
  * Collaboration branch: one per room / workflow run, so members who change files see each other's work.
  *
@@ -267,7 +268,7 @@ export function discardCollab(run: WorkflowRun): Promise<CollabBranch> {
 
 /** Where a member without its own worktree should read: the up-to-date view, or the workspace (falling back to cwd if stale). */
 export async function readPathFor(run: WorkflowRun): Promise<string> {
-  const safeRepo = run.repoPath && fs.existsSync(run.repoPath) ? run.repoPath : process.cwd();
+  const safeRepo = run.repoPath && fs.existsSync(run.repoPath) ? run.repoPath : defaultWorkspaceDir();
   if (run.collab?.status !== 'active') return safeRepo;
   const c = await ensureCollab(run);
   return c?.viewCwd && fs.existsSync(c.viewCwd) ? c.viewCwd : safeRepo;

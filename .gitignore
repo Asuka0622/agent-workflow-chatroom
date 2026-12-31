@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-server/
 release/
+/.rinne-package-build-*/
 
 # Local runtime data, chat history, uploaded files & credentials
 data/

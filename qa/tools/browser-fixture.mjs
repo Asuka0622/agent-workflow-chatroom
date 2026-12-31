@@ -105,6 +105,8 @@ globalThis.fetch = (input, init) => {
   return originalFetch(input, { ...init, redirect: 'error' });
 };
 const { startServer } = require(${JSON.stringify(entry)});
+const { initializePackagedWorkspace } = require(${JSON.stringify(path.join(path.dirname(entry), 'defaultWorkspace.js'))});
+initializePackagedWorkspace(${JSON.stringify(home)});
 ${seedSource}
 startServer({ distDir: ${JSON.stringify(dist)}, host: '127.0.0.1', port: 0 })
   .then(({port}) => console.log('BROWSER_SMOKE_READY=' + port))

@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 import type {
   ConnectedAgent,
   LaneId,
@@ -671,7 +672,7 @@ export async function generateWorkflowFromPrompt(params: {
           kind: 'workflow',
           stageId: 'ai_generate_workflow',
           stageTitle: '工作流画布设计',
-          repoPath: process.cwd(),
+          repoPath: defaultWorkspaceDir(),
           prompt: sysPrompt,
         },
         {

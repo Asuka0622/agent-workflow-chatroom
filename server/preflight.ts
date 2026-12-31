@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 /**
  * Pre-run check of a workflow ("can every step reach its member?"). The free check looks at what is known
  * without calling any model: does the member exist, is its command installed, is the API key filled in,
@@ -216,7 +217,7 @@ export async function preflightWorkflow(
   const byKey = new Map(members.map((m) => [m.key, m]));
 
   if (opts.live) {
-    const cwd = repoOk ? repoPath : process.cwd();
+    const cwd = repoOk ? repoPath : defaultWorkspaceDir();
     await Promise.all(
       members
         .filter((m) => (m.kind === 'cli' || m.kind === 'api') && m.level !== 'error')

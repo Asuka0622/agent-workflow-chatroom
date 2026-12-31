@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { checkNode, rootDir, runNpm } from './launcher-utils.mjs';
 
 const manifestName = 'package-review.json';
+const reviewBuildPrefix = '.rinne-package-build-';
 const modelPath = 'public/models/prompt-qwen/model.gguf';
 const relayPath = 'bin/DoubaoRelay.exe';
 const sourceOutputs = ['node_modules/', 'dist/', 'dist-server/', 'release/', relayPath];
@@ -134,12 +135,22 @@ export async function recordCandidate(dir, source, nodeVersion = process.version
   return manifest;
 }
 
-export async function verifyCandidate(dir, source) {
+function hasExactKeys(value, keys) {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+async function readCandidate(dir, source) {
   regularDir(dir);
   const manifestPath = path.join(dir, manifestName);
   if (regularFile(manifestPath).size > 16_384) throw new Error('打包清单过大。');
   const info = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  if (info?.format !== 1 || info.target !== 'windows-x64-portable' || info.version !== source.version
+  if (!hasExactKeys(info, ['format', 'source', 'version', 'target', 'toolchain', 'options', 'artifact'])
+      || !hasExactKeys(info.source, ['commit', 'tree', 'lockSha256'])
+      || !hasExactKeys(info.toolchain, ['node', 'electron'])
+      || !hasExactKeys(info.options, ['optionalPromptModel', 'codeSigning'])
+      || !hasExactKeys(info.artifact, ['name', 'bytes', 'sha256'])
+      || info.format !== 1 || info.target !== 'windows-x64-portable' || info.version !== source.version
       || info.source?.commit !== source.source.commit || info.source?.tree !== source.source.tree
       || info.source?.lockSha256 !== source.source.lockSha256 || info.toolchain?.electron !== source.electron
       || !/^\d+\.\d+\.\d+$/.test(info.toolchain?.node ?? '')
@@ -158,30 +169,106 @@ export async function verifyCandidate(dir, source) {
   return info;
 }
 
+export async function verifyCandidate(dir, source) {
+  regularDir(dir);
+  const allowed = new Set([source.artifact, manifestName]);
+  const entries = fs.readdirSync(dir);
+  if (entries.length !== allowed.size || entries.some(name => !allowed.has(name))) {
+    throw new Error('候选交付目录只能包含指定 EXE 与 package-review.json。请勿分发整个开发打包目录。');
+  }
+  return readCandidate(dir, source);
+}
+
+export async function exportCandidate(privateDir, destination, source) {
+  // Build output can contain builder-debug.yml with local paths, win-unpacked and temporary files.
+  // Don't sweep or mutate either directory. Copy only the two verified regular files into a new one.
+  await readCandidate(privateDir, source);
+  fs.mkdirSync(destination); // Existing (even empty) destination is never replaced.
+  for (const name of [source.artifact, manifestName]) {
+    fs.copyFileSync(path.join(privateDir, name), path.join(destination, name), fs.constants.COPYFILE_EXCL);
+  }
+  return verifyCandidate(destination, source);
+}
+
+export function assertBinaryMetadata(files, version) {
+  const normalized = /^\d+\.\d+\.\d+$/.test(version) ? `${version}.0` : version;
+  if (!Array.isArray(files) || files.length !== 2
+      || files.some(file => !file || (file.fileVersion !== version && file.fileVersion !== normalized))) {
+    throw new Error('便携外壳或解包后的主程序版本与项目版本不一致，不能交付候选包。');
+  }
+  if (files.some(file => file.signature !== 'NotSigned')) {
+    throw new Error('便携外壳或主程序不符合未签名候选包的要求。');
+  }
+}
+
+function verifyWindowsBinaryMetadata(dir, source) {
+  // Use -LiteralPath and environment variables, not PowerShell source containing local paths.
+  // Windows PowerShell is shipped on the same Windows host required for the desktop build.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $files = foreach ($file in @($env:RINNE_QA_PORTABLE_EXE, $env:RINNE_QA_INNER_EXE)) {
+      [pscustomobject]@{
+        fileVersion = (Get-Item -LiteralPath $file).VersionInfo.FileVersion
+        signature = (Get-AuthenticodeSignature -LiteralPath $file).Status.ToString()
+      }
+    }
+    ConvertTo-Json -InputObject @($files) -Compress
+  `;
+  let files;
+  try {
+    const powerShell = path.join(process.env.SystemRoot || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^RINNE_QA_(?:PORTABLE|INNER)_EXE$/i.test(key)) delete env[key];
+    }
+    env.RINNE_QA_PORTABLE_EXE = path.join(dir, source.artifact);
+    env.RINNE_QA_INNER_EXE = path.join(dir, 'win-unpacked', `${source.product}.exe`);
+    files = JSON.parse(execFileSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', env, windowsHide: true, timeout: 30_000, maxBuffer: 16_384,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+  } catch {
+    throw new Error('无法用 Windows PowerShell 读取 EXE 版本与签名状态，不能交付候选包。');
+  }
+  assertBinaryMetadata(files, source.version);
+}
+
 async function buildCandidate(root, expectedCommit) {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     throw new Error('打包验证必须在 Windows x64、x64 Node.js 运行；本机可用 preflight 或 verify，只读验证不会构建。');
   }
   checkNode();
   const source = preflight(root, expectedCommit);
-  const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' };
+  const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(?:WIN_)?CSC_(?:LINK|KEY_PASSWORD|NAME|FINGERPRINT)$/i.test(key)) delete env[key];
+    if (/^(?:(?:WIN_)?CSC_(?:LINK|KEY_PASSWORD|NAME|FINGERPRINT|IDENTITY_AUTO_DISCOVERY)|ELECTRON_BUILDER_DISABLE_BUILD_CACHE)$/i.test(key)) {
+      delete env[key];
+    }
   }
+  env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+  env.ELECTRON_BUILDER_DISABLE_BUILD_CACHE = 'true';
   const options = { cwd: root, env };
   await runNpm(['ci'], options);
   await runNpm(['run', 'typecheck'], options);
   await runNpm(['test'], options);
   assertClean(root, ['node_modules/']);
   assertAbsent(root, ['dist', 'dist-server', 'release', relayPath, modelPath]);
-  await runNpm(['run', 'desktop:build'], options);
-  await runNpm(['run', 'test:production'], options);
-  assertClean(root, sourceOutputs);
-  assertAbsent(root, [modelPath, 'dist/models/prompt-qwen/model.gguf']);
-  readSource(root, expectedCommit); // Reject a revision change during the build.
-  const dir = path.join(root, 'release');
-  await recordCandidate(dir, source);
-  return verifyCandidate(dir, source);
+  const privateDir = fs.mkdtempSync(path.join(root, reviewBuildPrefix));
+  try {
+    await runNpm(['run', 'desktop:build', '--', `--review-output=${path.basename(privateDir)}`], options);
+    await runNpm(['run', 'test:production'], options);
+    assertClean(root, [...sourceOutputs, `${path.basename(privateDir)}/`]);
+    assertAbsent(root, ['release', modelPath, 'dist/models/prompt-qwen/model.gguf']);
+    readSource(root, expectedCommit); // Reject a revision change during the build.
+    await recordCandidate(privateDir, source);
+    verifyWindowsBinaryMetadata(privateDir, source);
+    return await exportCandidate(privateDir, path.join(root, 'release'), source);
+  } finally {
+    // Only remove the fresh private staging directory allocated by this invocation.
+    fs.rmSync(privateDir, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 });
+  }
 }
 
 function printCandidate(info) {

@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 import {codeBuddyLimits,validateCodeBuddy} from './workBuddy.js';
 import {mountCloud} from './cloudAssistant.js';
 import {MANAGED_GATEWAY_PORT} from '../shared/cloudTransport.js';
@@ -335,7 +336,8 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       ok: true,
       host,
       port: req.socket.localPort ?? options?.portHint ?? Number(process.env.PORT || 4310),
-      cwd: process.cwd(),
+      cwd: process.cwd(), // actual process cwd is used by the source launcher to identify the instance
+      defaultWorkspace: defaultWorkspaceDir(),
       dataDir: process.env.AGENT_WORKFLOW_DATA_DIR || path.resolve(process.cwd(), 'data'),
       platform: process.platform,
     });
@@ -1853,7 +1855,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
       res.status(404).json({ error: '未找到对应插件' });
       return;
     }
-    const cwd = (req.body as { cwd?: string } | undefined)?.cwd || process.cwd();
+    const cwd = (req.body as { cwd?: string } | undefined)?.cwd || defaultWorkspaceDir();
     const result = await testWorkbenchPlugin(plugin, cwd);
     const testStatus = {
       lastTestOk: result.ok,
@@ -2247,7 +2249,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.get('/api/workspace/files', async (req, res) => {
     const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
       ? req.query.cwd.trim()
-      : process.cwd();
+      : defaultWorkspaceDir();
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     let rootDir: string;
     try {
@@ -2333,7 +2335,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   /** Safe path resolver guaranteeing target stays strictly within an authorized rootDir */
   const resolveWithinRoot = (rawCwd: string, rawTarget = ''): { rootDir: string; absPath: string; relPath: string } => {
-    const rootDir = assertAuthorizedPath(rawCwd || process.cwd(), '工作区目录');
+    const rootDir = assertAuthorizedPath(rawCwd || defaultWorkspaceDir(), '工作区目录');
     const absPath = rawTarget
       ? path.isAbsolute(rawTarget)
         ? path.resolve(rawTarget)
@@ -2362,7 +2364,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
         ? req.query.cwd.trim()
-        : process.cwd();
+        : defaultWorkspaceDir();
       const rawDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
       const showHidden = req.query.hidden === '1';
       const { rootDir, absPath, relPath } = resolveWithinRoot(rawCwd, rawDir);
@@ -2424,7 +2426,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
         ? req.query.cwd.trim()
-        : process.cwd();
+        : defaultWorkspaceDir();
       const rawFile = typeof req.query.file === 'string' ? req.query.file.trim() : '';
       if (!rawFile) {
         res.status(400).json({ error: '缺少文件路径' });
@@ -2506,7 +2508,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.put('/api/workspace/write', (req, res) => {
     try {
-      const rawCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : process.cwd();
+      const rawCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : defaultWorkspaceDir();
       const rawFile = typeof req.body?.file === 'string' ? req.body.file.trim() : '';
       const content = typeof req.body?.content === 'string' ? req.body.content : '';
       if (!rawFile) {
@@ -2526,7 +2528,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
 
   app.post('/api/workspace/create', (req, res) => {
     try {
-      const rawCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : process.cwd();
+      const rawCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : defaultWorkspaceDir();
       const rawRel = typeof req.body?.relPath === 'string' ? req.body.relPath.trim() : '';
       const kind = req.body?.kind === 'dir' ? 'dir' : 'file';
       if (!rawRel) {
@@ -2554,7 +2556,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
   app.get('/api/workspace/git-status', (req, res) => {
     const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
       ? req.query.cwd.trim()
-      : process.cwd();
+      : defaultWorkspaceDir();
     let rootDir: string;
     try {
       rootDir = assertAuthorizedPath(rawCwd, '工作区目录');
@@ -2633,7 +2635,7 @@ export function createApp(options?: { distDir?: string; portHint?: number; host?
     try {
       const rawCwd = typeof req.query.cwd === 'string' && req.query.cwd.trim()
         ? req.query.cwd.trim()
-        : process.cwd();
+        : defaultWorkspaceDir();
       const rawFile = typeof req.query.file === 'string' ? req.query.file.trim() : '';
       let rootDir: string;
       try {

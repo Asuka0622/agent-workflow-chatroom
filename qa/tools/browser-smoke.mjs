@@ -33,6 +33,11 @@ test('production Chromium smoke: rooms, reply, recovery, canvas and settings', {
     await chat.waitFor();
     assert.equal(await page.title(), 'Multi-Agent 本地订阅工作流编排器');
     await page.locator('.thread-open[aria-current=true]').waitFor();
+    const health = await (await context.request.get(origin + '/api/health')).json();
+    const { runs } = await (await context.request.get(origin + '/api/runs')).json();
+    assert.notEqual(health.cwd, health.defaultWorkspace, 'fixture separates launcher and workspace directories');
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].repoPath, health.defaultWorkspace, 'first room must not use launcher cwd');
     assert.equal([...chunks].some(file => /WorkflowTemplateCanvas|xyflow-vendor/.test(file)), false);
     t.diagnostic('Loaded production shell and chat without deferred graph chunks');
 

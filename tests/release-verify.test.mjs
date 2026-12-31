@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { preflight, recordCandidate, verifyCandidate } from '../scripts/release-verify.mjs';
+import { assertBinaryMetadata, exportCandidate, preflight, recordCandidate, verifyCandidate } from '../scripts/release-verify.mjs';
 
 const script = fileURLToPath(new URL('../scripts/release-verify.mjs', import.meta.url));
 const artifact = 'Multi-Agent-Workflow-Portable.exe';
@@ -110,10 +110,49 @@ test('candidate verification works on only the two deliverables and will not ove
   assert.equal(issued.artifact.bytes, 96);
   assert.match(issued.artifact.sha256, /^[a-f0-9]{64}$/);
   await assert.rejects(recordCandidate(dir, source), { code: 'EEXIST' });
-  const downloads = temporary(t);
-  fs.copyFileSync(exe, path.join(downloads, path.basename(exe)));
-  fs.copyFileSync(manifest, path.join(downloads, path.basename(manifest)));
+  const downloads = path.join(temporary(t), 'download');
+  assert.deepEqual(await exportCandidate(dir, downloads, source), issued);
   assert.deepEqual(await verifyCandidate(downloads, source), issued);
+  assert.deepEqual(fs.readFileSync(path.join(downloads, path.basename(exe))), fs.readFileSync(exe));
+  assert.deepEqual(fs.readFileSync(path.join(downloads, path.basename(manifest))), fs.readFileSync(manifest));
+});
+
+test('only the reviewed pair is delivered, with builder diagnostics left private', async t => {
+  const { source, dir, manifest } = candidate(t);
+  const issued = await recordCandidate(dir, source);
+  const debug = path.join(dir, 'builder-debug.yml');
+  const privateText = 'from: C:\\Users\\fixture-dev\\source';
+  fs.writeFileSync(debug, privateText);
+  const incoming = path.join(temporary(t), 'candidate');
+  assert.deepEqual(await exportCandidate(dir, incoming, source), issued);
+  assert.deepEqual(fs.readdirSync(incoming).sort(), [artifact, 'package-review.json'].sort());
+  assert.equal(fs.readFileSync(debug, 'utf8'), privateText);
+  assert.equal(fs.existsSync(path.join(dir, 'win-unpacked')), true);
+
+  await assert.rejects(verifyCandidate(dir, source), /只能包含/);
+  fs.writeFileSync(path.join(incoming, 'local-debug.log'), privateText);
+  await assert.rejects(verifyCandidate(incoming, source), /只能包含/);
+  await assert.rejects(exportCandidate(dir, incoming, source), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(path.join(incoming, 'local-debug.log'), 'utf8'), privateText);
+  const empty = temporary(t);
+  await assert.rejects(exportCandidate(dir, empty, source), { code: 'EEXIST' });
+  assert.deepEqual(fs.readdirSync(empty), []);
+
+  // A manifest is also a shipped file, so unreviewed extra keys must not become a side channel.
+  fs.writeFileSync(manifest, JSON.stringify({ ...issued, toolchain: { ...issued.toolchain, buildPath: privateText } }));
+  const rejectPath = path.join(temporary(t), 'rejected');
+  await assert.rejects(exportCandidate(dir, rejectPath, source), /打包清单/);
+  assert.equal(fs.existsSync(rejectPath), false);
+});
+
+test('release metadata gate requires project version and both EXEs unsigned', () => {
+  const outer = { fileVersion: '1.0.0', signature: 'NotSigned' };
+  const inner = { fileVersion: '1.0.0.0', signature: 'NotSigned' };
+  assert.doesNotThrow(() => assertBinaryMetadata([outer, inner], '1.0.0'));
+  assert.throws(() => assertBinaryMetadata([outer, { ...inner, fileVersion: '45.5.0' }], '1.0.0'), /项目版本/);
+  assert.throws(() => assertBinaryMetadata([outer], '1.0.0'), /项目版本/);
+  assert.throws(() => assertBinaryMetadata([outer, { ...inner, signature: 'Valid' }], '1.0.0'), /未签名/);
+  assert.throws(() => assertBinaryMetadata([{ ...outer, signature: 'UnknownError' }, inner], '1.0.0'), /未签名/);
 });
 
 test('inventory requires new x64 application, bridge and app archive', async t => {
@@ -134,8 +173,12 @@ test('inventory requires new x64 application, bridge and app archive', async t =
 });
 
 test('verification rejects changed content, a forged manifest path and a different revision', async t => {
-  const { source, dir, exe, manifest } = candidate(t);
-  const info = await recordCandidate(dir, source);
+  const { source, dir: privateDir } = candidate(t);
+  await recordCandidate(privateDir, source);
+  const dir = path.join(temporary(t), 'downloads');
+  const info = await exportCandidate(privateDir, dir, source);
+  const exe = path.join(dir, artifact);
+  const manifest = path.join(dir, 'package-review.json');
   await assert.rejects(verifyCandidate(dir, { ...source, source: { ...source.source, commit: 'b'.repeat(40) } }), /清单/);
   fs.writeFileSync(manifest, JSON.stringify({ ...info, artifact: { ...info.artifact, name: '../other.exe' } }));
   await assert.rejects(verifyCandidate(dir, source), /清单/);
@@ -145,7 +188,7 @@ test('verification rejects changed content, a forged manifest path and a differe
   fs.writeFileSync(exe, changed);
   await assert.rejects(verifyCandidate(dir, source), /SHA-256/);
   fs.rmSync(exe);
-  await assert.rejects(verifyCandidate(dir, source), /常规文件/);
+  await assert.rejects(verifyCandidate(dir, source), /只能包含/);
 });
 
 test('verification refuses a linked artifact directory', async t => {

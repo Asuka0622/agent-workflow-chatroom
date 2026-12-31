@@ -346,8 +346,8 @@ export const App: React.FC = () => {
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [activeRun, setActiveRun] = useState<WorkflowRun | null>(null);
 
-  const [repoPath, setRepoPath] = useState('D:\\video');
-  const [defaultRepoPath, setDefaultRepoPath] = useState('D:\\video');
+  const [repoPath, setRepoPath] = useState('');
+  const [defaultRepoPath, setDefaultRepoPath] = useState('');
   // Paid-call confirmation waiting for the user's answer
   const [paidGuard, setPaidGuard] = useState<PaidGuard | null>(null);
   // Inline room rename in the sidebar (double-click a room title)
@@ -950,7 +950,7 @@ export const App: React.FC = () => {
     prevOnlineIdsRef.current = new Set(
       agentsRes.agents.filter((a) => a.online).map((a) => a.id),
     );
-    const defaultCwd = healthRes.cwd || 'D:\\video';
+    const defaultCwd = healthRes.defaultWorkspace || healthRes.cwd;
     setDefaultRepoPath(defaultCwd);
     setRepoPath(defaultCwd);
 

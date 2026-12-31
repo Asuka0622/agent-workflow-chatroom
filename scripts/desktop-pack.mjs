@@ -7,9 +7,13 @@ const [mode = 'dir', ...options] = process.argv.slice(2);
 const builderVersion = '26.18.0';
 const model = path.join(rootDir, 'public/models/prompt-qwen/model.gguf');
 const env = { ...process.env };
+const reviewOutputs = options.filter(arg => arg.startsWith('--review-output='));
+const reviewOutput = reviewOutputs[0]?.slice('--review-output='.length);
 
 try {
-  if (!['dev', 'dir', 'portable'].includes(mode) || options.some(arg => arg !== '--with-model')) {
+  if (!['dev', 'dir', 'portable'].includes(mode) || options.some(arg => arg !== '--with-model' && !arg.startsWith('--review-output='))
+      || reviewOutputs.length > 1 || (reviewOutputs.length && (mode !== 'portable' || options.includes('--with-model')
+        || !/^\.rinne-package-build-[a-z0-9]{6}$/i.test(reviewOutput)))) {
     throw new Error('用法：node scripts/desktop-pack.mjs dev|dir|portable [--with-model]');
   }
   checkNode();
@@ -35,12 +39,21 @@ try {
     const bridge = path.join(rootDir, 'bin/DoubaoRelay.exe');
     if (!fs.existsSync(bridge)) throw new Error('Windows 桌面适配器未生成，请检查 .NET Framework 编译器。');
     const pkg = readJson(path.join(rootDir, 'package.json'));
+    const output = path.join(rootDir, reviewOutput ?? pkg.build.directories.output);
+    if (reviewOutput && (!fs.lstatSync(output, { throwIfNoEntry: false })?.isDirectory() || fs.readdirSync(output).length)) {
+      throw new Error('候选包的独立构建目录必须已存在、为空且不是链接。');
+    }
     const artifact = mode === 'portable'
-      ? path.join(rootDir, 'release', pkg.build.portable.artifactName)
-      : path.join(rootDir, 'release', 'win-unpacked', `${pkg.build.productName}.exe`);
+      ? path.join(output, pkg.build.portable.artifactName)
+      : path.join(output, 'win-unpacked', `${pkg.build.productName}.exe`);
     const before = fs.existsSync(artifact) ? fs.statSync(artifact) : null;
     console.log(`[desktop] ${pkg.version} · electron-builder@${builderVersion} · Windows x64 · ${mode} · 本地模型 ${fs.existsSync(model) ? '包含' : '未包含'}`);
-    await runNpm(['exec', '--yes', `--package=electron-builder@${builderVersion}`, '--', 'electron-builder', '--win', ...(mode === 'portable' ? ['portable'] : ['--dir']), '--x64', '--publish', 'never'], { env });
+    await runNpm([
+      'exec', '--yes', `--package=electron-builder@${builderVersion}`, '--', 'electron-builder',
+      '--win', ...(mode === 'portable' ? ['portable'] : ['--dir']), '--x64', '--publish', 'never',
+      `-c.buildVersion=${pkg.version}`, // Do not substitute Electron's version or a CI build number.
+      ...(reviewOutput ? [`-c.directories.output=${reviewOutput}`] : []),
+    ], { env });
     const after = fs.statSync(artifact, { throwIfNoEntry: false });
     if (!after?.isFile() || after.size === 0 || (before && after.mtimeMs === before.mtimeMs && after.size === before.size)) {
       throw new Error('未检测到本次构建生成的桌面产物，未将旧版视为成功。');

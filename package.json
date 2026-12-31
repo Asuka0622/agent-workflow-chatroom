@@ -58,7 +58,9 @@
         }
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": true,
+      "signExecutable": false,
       "target": [
         {
           "target": "portable",
@@ -69,7 +71,8 @@
       ]
     },
     "portable": {
-      "artifactName": "Multi-Agent-Workflow-Portable.exe"
+      "artifactName": "Multi-Agent-Workflow-Portable.exe",
+      "requestExecutionLevel": "user"
     }
   },
   "dependencies": {

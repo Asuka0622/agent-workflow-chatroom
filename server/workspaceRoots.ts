@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { agentHub } from './agentHub.js';
@@ -21,7 +22,7 @@ export function authorizedRoots(): string[] {
   const add = (p?: string | null) => {
     if (p && p.trim()) roots.add(path.resolve(p.trim()));
   };
-  add(process.cwd());
+  add(defaultWorkspaceDir());
   add(process.env.AGENT_WORKFLOW_DATA_DIR || path.resolve(process.cwd(), 'data'));
   add(agentHub.getBridgeRootDir());
   for (const run of listRuns()) add(run.repoPath);

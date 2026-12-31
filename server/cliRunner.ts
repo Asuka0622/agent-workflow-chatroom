@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 import {workBuddyEntry,workBuddyArgs,workBuddyEnv,codeBuddyLimits} from './workBuddy.js';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -824,7 +825,7 @@ export function runProviderCli(
     const used = mcp.specs.filter((s) => !mcpSkipped.some((x) => x.startsWith(s.name))).map((s) => s.name);
     options.onLog?.(`[MCP] 接入 ${used.join('、') || '无'}${mcpSkipped.length ? `；跳过 ${mcpSkipped.join('、')}` : ''}\n`);
   }
-  const cwd = fs.existsSync(options.cwd) ? options.cwd : process.cwd();
+  const cwd = fs.existsSync(options.cwd) ? options.cwd : defaultWorkspaceDir();
 
   // Check the command exists first: with shell:true a missing command only shows up as exit code 1 plus a
   // message in the console code page (garbled GBK on Chinese Windows), which would look like a flaky failure.
@@ -1087,7 +1088,7 @@ export function runShellCommand(
   cwd: string,
   options: { signal?: AbortSignal; onLog?: (chunk: string) => void; timeoutSec?: number },
 ): Promise<RunCliResult> {
-  const safeCwd = fs.existsSync(cwd) ? cwd : process.cwd();
+  const safeCwd = fs.existsSync(cwd) ? cwd : defaultWorkspaceDir();
   return new Promise((resolve, reject) => {
     const child = spawn(command, {
       cwd: safeCwd,

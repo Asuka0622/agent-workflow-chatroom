@@ -1,3 +1,4 @@
+import { defaultWorkspaceDir } from './defaultWorkspace.js';
 import { HttpError } from './httpErrors.js';
 import { recoverInterruptedRun } from './runRecovery.js';
 import { isWebMember, webHistory, publicHistory } from './webDialogue.js';
@@ -589,7 +590,7 @@ export class WorkflowEngine extends EventEmitter {
         payload.title?.trim() ||
         (reqText ? reqText.split(/\r?\n/)[0].slice(0, 28) : `协作群聊 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`),
       requirement: reqText,
-      repoPath: payload.repoPath?.trim() || process.cwd(),
+      repoPath: payload.repoPath?.trim() || defaultWorkspaceDir(),
       branchName:
         payload.branchName?.trim() ||
         `feat/${id.replace('room_', '')}`,
@@ -3020,7 +3021,7 @@ ${promptBody}${editHint}`;
     node: WorkflowNodeConfig,
   ): Promise<void> {
     const state = run.nodes[node.id];
-    const rootDir = path.resolve(run.repoPath || process.cwd());
+    const rootDir = path.resolve(run.repoPath || defaultWorkspaceDir());
     const rawList = (node.filePaths || '')
       .split(/[\r\n,]+/)
       .map((s) => s.trim())
@@ -3058,7 +3059,7 @@ ${promptBody}${editHint}`;
     useMock = false,
   ): Promise<void> {
     const state = run.nodes[node.id];
-    const rootDir = path.resolve(run.repoPath || process.cwd());
+    const rootDir = path.resolve(run.repoPath || defaultWorkspaceDir());
     const relTarget = (node.targetFilePath || '').trim() || `workflow-output-${node.id}.md`;
     assertSafePathSegments(relTarget, '写入路径');
     const abs = path.isAbsolute(relTarget) ? path.resolve(relTarget) : path.resolve(rootDir, relTarget);

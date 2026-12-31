@@ -143,7 +143,7 @@ export async function runAction(
           const run = engine.createAndStartRun({
             title: action.title || '新协作会话',
             requirement: '',
-            repoPath: base?.repoPath || process.cwd(),
+            repoPath: base?.repoPath || '',
             executionMode: 'real',
             startWorkflow: false,
           });

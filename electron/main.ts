@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electro
 import fs from 'node:fs';
 import path from 'node:path';
 import type { StartedServer } from '../server/index.js';
+import { initializePackagedWorkspace } from '../server/defaultWorkspace.js';
 import { startServer } from '../server/index.js';
 import { initializeProtectedProviders } from '../server/store.js';
 import { setupSharedBrowser } from './browserView.js';
@@ -24,6 +25,7 @@ async function bootBackend(): Promise<StartedServer> {
     ? path.join(app.getPath('userData'), 'data')
     : path.join(appRoot, 'data');
 
+  if (app.isPackaged) initializePackagedWorkspace(app.getPath('userData'));
   fs.mkdirSync(resolvedDataDir, { recursive: true });
 
   // Do not use Electron's potentially weaker Linux fallback as if it were OS-backed.

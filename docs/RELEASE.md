@@ -30,7 +30,8 @@ npm run desktop:build -- --with-model # 校验或下载可选的本地提示词�
 
 - 普通桌面打包不主动从模型站点下载权重；如果已有 `model.gguf`，会校验后随包带入。制作不含模型的包时，从干净源码检出构建。
 - 打包会按需下载固定版本的 `electron-builder`，以及 Electron 或对应打包工具所需的二进制。Electron 的运行时版本来自仓库锁定依赖；不能把外层打包工具的传递依赖、签名时间等理解成逐字节可复现。网络受限时可以显式配置 `ELECTRON_MIRROR` 和 `ELECTRON_BUILDER_BINARIES_MIRROR`。
-- 生成文件不等于可发布。当前命令不上传、不发布、不签名，也不作正式发行验收断言。
+- 生成文件不等于可发布。当前命令不上传、不发布、不签名，也不作正式发行验收断言。Windows 可执行文件会写入项目版本和图标，不请求提升权限。
+- 普通开发者的 `release/` 可能含 `builder-debug.yml` 等调试文件，里面可能有本机绝对路径和用户名。不把整个开发打包目录压缩外发；需要交付时请使用下文独立候选包流程。
 
 ## 发布前逐项验证
 
@@ -67,8 +68,9 @@ node scripts/release-verify.mjs verify $commit release
 ```
 
 - `preflight` 只读取 Git，不安装依赖。已修改、未跟踪或被 Git 忽略的文件都会阻止构建；不能把已有 `node_modules`、模型或旧产物带进候选包。
-- `build` 只在 Windows x64 + x64 Node.js 运行，从 `npm ci` 开始，类型检查、离线测试、`desktop:build` 和生产 HTTP 检查全部通过后，才生成候选清单。检查便携外壳、解包目录中的 x64 主程序和桌面桥接程序，以及非空 `app.asar`。它不下载可选模型，不请求代码签名，不上传，也不发布。
-- 候选交付只有 `release/Multi-Agent-Workflow-Portable.exe` 与 `release/package-review.json`。`win-unpacked/` 是本地诊断目录，不放进交付。清单记录提交号、Git 树、提交内锁文件的 SHA-256、工具链和产物 SHA-256。`verify` 可在 Windows/Linux 用同一提交的检出验证这两个文件，单独下载的产物目录也可以；不会启动 EXE。清单不是签名或第三方构建证明，也不代表不同运行逐字节相同。
+- `build` 只在 Windows x64 + x64 Node.js 运行，从 `npm ci` 开始，类型检查、离线测试、打包和生产 HTTP 检查全部通过后，才核发候选包。检查便携外壳、解包目录中的 x64 主程序和桌面桥接程序，以及非空 `app.asar`；再通过系统 Windows PowerShell 核对外壳和内层主程序的文件版本均为项目版本、签名状态均为 `NotSigned`。它不下载可选模型，不请求代码签名，不上传，也不发布。
+- 候选构建先写入专用临时目录，只把 `Multi-Agent-Workflow-Portable.exe` 与 `package-review.json` 复制到新建的 `release/`，不覆盖已有目录。`builder-debug.yml`、`win-unpacked/` 等不会被复制；构建结束后只清理由本次调用创建的临时目录。
+- 清单记录提交号、Git 树、提交内锁文件的 SHA-256、工具链和产物 SHA-256。`verify` 可在 Windows/Linux 用同一提交的检出校对这两个文件，并拒绝混有其他文件的目录；它只读校验，不启动 EXE，也不替代构建时的 Windows 版本和签名检查。清单不是签名或第三方构建证明，也不代表不同运行逐字节相同。
 
 ### 可选：GitHub Actions
 
@@ -82,7 +84,7 @@ node scripts/release-verify.mjs verify $commit release
 
 | 检查 | 操作与通过条件 |
 | --- | --- |
-| 来源和签名 | 先向可信来源核对完整提交号和清单或 SHA-256。运行 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Multi-Agent-Workflow-Portable.exe`、`Get-AuthenticodeSignature -LiteralPath .\Multi-Agent-Workflow-Portable.exe`。有 SmartScreen/本机策略拦截时记录原提示并停止，不关闭防护。 |
+| 来源和签名 | 先向可信来源核对完整提交号和清单或 SHA-256。运行 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Multi-Agent-Workflow-Portable.exe`、`Get-AuthenticodeSignature -LiteralPath .\Multi-Agent-Workflow-Portable.exe`。候选包版本应与清单一致，在桌面启动后可从任务管理器定位内层主程序，在 PowerShell 用 `(Get-Item -LiteralPath $exe).VersionInfo.FileVersion` 复核（`$exe` 为内层程序实际路径）。有 SmartScreen/本机策略拦截时记录原提示并停止，不关闭防护。 |
 | 首次启动 | 在不装 Node.js/Git 的测试机，从普通的带空格或中文路径双击候选 EXE。窗口正常显示，非白屏，无需配置模型即可新建空白会话。可离线复验，验收过程不调用模型。 |
 | 本地服务与数据目录 | 按 F12，在 Console 查看 `location.origin` 和 `await window.desktopApi.getInfo()`。地址应是 `127.0.0.1`，桌面版本与清单一致，`dataDir` 位于当前 Windows 用户的应用数据目录，不在 EXE 或临时解包目录旁。按实际窗口地址访问 `/api/health`，确认 `ok: true`、地址和数据目录一致；备用端口以窗口地址为准。 |
 | 端口冲突 | 退出应用，在 PowerShell 用 `$hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 4310); $hold.Start()` 暂占端口。重新双击后窗口应使用另一个本机端口，数据目录保持不变；退出后运行 `$hold.Stop()`。 |

@@ -115,7 +115,7 @@ export interface AssistantView {
 
 export const api = {
   getHealth: () =>
-    request<{ ok: boolean; host: string; port: number; cwd: string }>('/api/health'),
+    request<{ ok: boolean; host: string; port: number; cwd: string; defaultWorkspace?: string }>('/api/health'),
 
   getAssistant: () => request<AssistantView>('/api/assistant'),
   saveAssistantSettings: (patch: { providerId?: string | null; briefing?: boolean }) =>
